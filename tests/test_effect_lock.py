@@ -1,0 +1,1054 @@
+"""부수효과 락 (`tools/effect_lock.py`, ``--lock-scope``) — docs/parallel-turns/PORT_DESIGN.md F2.
+
+규칙: X(배타)·W(P)(경로 쓰기)·R(P)(경로 읽기). 충돌은 X–X·X–W·W(P)–W(P)·W(P)–R(P) 이고 X–R 은 충돌이 아니다.
+입장은 충돌 순서(먼저 온 충돌 요청을 앞지르지 못한다) — 읽기는 같은 경로의 쓰기가 실행 중이거나 다음 차례일
+때만 기다린다.
+
+겹침은 sleep 이 아니라 Event 로 만든다. "막혔다" 는 대기열에 섰다(`queued_count`)로, "안 막혔다" 는 앞의 것이
+쥔 채로 들어왔다(Event)로 판정한다 — 시간으로 짐작하지 않는다.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import threading
+import time
+import unicodedata
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from rich.console import Console
+
+import agent_cli.render as render_mod
+from agent_cli import confirm, session_slots
+from agent_cli.loop.state import LoopState
+from agent_cli.loop.tool_bridge import ToolBridge
+from agent_cli.mcp.adapter import McpTool
+from agent_cli.render.minimal import MinimalRenderer
+from agent_cli.tools import TOOLS, _confine, effect_lock, shell
+from agent_cli.tools.effect import EffectIntent, EffectKind
+from agent_cli.tools.read_file import compute_line_hash
+from agent_cli.tools.result import ToolResult
+from agent_cli.tools.shell import ShellTool
+from agent_cli.tools.write_file import WriteFileTool
+from tests.loopkit import make_config
+
+W = EffectIntent(EffectKind.FILE_WRITE, "a.py")
+W2 = EffectIntent(EffectKind.FILE_WRITE, "b.py")
+R = EffectIntent(EffectKind.FILE_READ, "a.py")
+R2 = EffectIntent(EffectKind.FILE_READ, "b.py")
+SH = EffectIntent(EffectKind.SHELL)
+UNK = EffectIntent(EffectKind.UNKNOWN_WORKSPACE_EFFECT)
+NON_WS = EffectIntent(EffectKind.NON_WORKSPACE_OR_COMPOSITE)
+
+
+@pytest.fixture(autouse=True)
+def _conflict(tmp_path, monkeypatch):
+    """작업공간 = tmp_path, 범위 conflict (끝나면 conftest 가 off 로 되돌린다)."""
+    monkeypatch.chdir(tmp_path)
+    effect_lock.set_scope("conflict")
+
+
+def _until(pred, limit: float = 10.0) -> bool:
+    """상태가 서기를 기다린다(순서를 짐작하는 sleep 이 아니다)."""
+    end = time.monotonic() + limit
+    while not pred():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.005)
+    return True
+
+
+class _Holder:
+    """다른 스레드에서 ``hold`` 를 쥐고 ``finish`` 까지 놓지 않는다."""
+
+    def __init__(self, intent, *, stopped=None, holder=""):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.done = threading.Event()
+        self.error: BaseException | None = None
+        self.handle = None
+        self.t = threading.Thread(
+            target=self._run, args=(intent, stopped, holder), daemon=True
+        )
+        self.t.start()
+
+    def _run(self, intent, stopped, holder):
+        try:
+            with effect_lock.hold(intent, stopped=stopped, holder=holder) as h:
+                self.handle = h
+                self.entered.set()
+                self.release.wait(10)
+        except BaseException as e:  # 정지·예외는 테스트가 본다
+            self.error = e
+        finally:
+            self.done.set()
+
+    def finish(self):
+        self.release.set()
+        assert self.done.wait(10)
+
+
+def _holding(intent, **kw) -> _Holder:
+    h = _Holder(intent, **kw)
+    assert h.entered.wait(5), "should have entered at once"
+    return h
+
+
+def _queued(intent, n: int, **kw) -> _Holder:
+    """``intent`` 가 n 번째 대기자로 섰다 — 펌프는 놓기·서기에만 돌므로 앞이 놓기 전엔 들어오지 않는다."""
+    h = _Holder(intent, **kw)
+    assert _until(lambda: effect_lock.queued_count() == n), "should have queued"
+    assert not h.entered.is_set()
+    return h
+
+
+def _blocks(first, second):
+    a = _holding(first)
+    b = _queued(second, 1)
+    a.finish()
+    assert b.entered.wait(5), "should enter once the first released"
+    b.finish()
+
+
+def _passes(first, second):
+    a = _holding(first)
+    b = _holding(second)
+    b.finish()
+    a.finish()
+
+
+def _clean() -> bool:
+    return effect_lock.running_count() == 0 and effect_lock.queued_count() == 0
+
+
+class _Meet:
+    """두 일꾼의 읽고-고쳐-쓰기에서 쓰기 직전의 만남. 쓰기는 상대가 (a) 쓰기 직전까지 왔거나 (b) 락 줄에
+    섰거나 (c) 이미 썼을 때까지 기다린다 — 락이 없으면 둘 다 옛 내용을 읽은 뒤에 쓰므로 유실이 반드시 나고,
+    락이 있으면 상대는 줄에 설 수밖에 없어 유실이 없다."""
+
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.arrived = 0
+        self.departed = 0
+
+    def _near(self) -> bool:
+        return self.arrived >= 2 or self.departed > 0 or effect_lock.queued_count() > 0
+
+    @contextmanager
+    def write(self):
+        with self.cv:
+            self.arrived += 1
+            self.cv.notify_all()
+            end = time.monotonic() + 10
+            while not self._near() and time.monotonic() < end:
+                self.cv.wait(0.005)
+        try:
+            yield
+        finally:
+            with self.cv:
+                self.departed += 1
+                self.cv.notify_all()
+
+
+def _bridge(**kw) -> ToolBridge:
+    return ToolBridge(
+        make_config(tools_list=list(TOOLS.keys()), **kw),
+        LoopState(),
+        ctx=None,
+        provider=None,
+    )
+
+
+# ── 행렬 ───────────────────────────────────────────────
+
+
+class TestCompatibilityMatrix:
+    def test_different_paths_run_in_parallel(self):
+        _passes(W, W2)
+
+    def test_same_path_writes_serialise(self):
+        _blocks(W, W)
+
+    def test_read_and_write_on_one_path_serialise_both_ways(self):
+        _blocks(W, R)
+        _blocks(R, W)
+
+    def test_reads_of_one_path_are_parallel(self):
+        _passes(R, R)
+
+    def test_read_and_write_on_different_paths_are_parallel(self):
+        _passes(W, R2)
+
+    def test_shell_takes_the_workspace_from_writes(self):
+        _blocks(SH, W2)
+        _blocks(W2, SH)
+        _blocks(SH, SH)
+
+    def test_a_read_never_waits_for_shell(self):
+        _passes(SH, R)
+        _passes(R, SH)
+
+    def test_delete_package_and_unknown_are_exclusive(self):
+        for intent in (
+            EffectIntent(EffectKind.FILE_DELETE, "src"),
+            EffectIntent(EffectKind.PACKAGE),
+            UNK,
+        ):
+            _blocks(intent, W2)
+
+    def test_empty_path_falls_back_to_exclusive(self):
+        _blocks(EffectIntent(EffectKind.FILE_WRITE, " "), W2)
+
+    def test_relative_and_absolute_names_share_a_key(self, tmp_path):
+        _blocks(
+            EffectIntent(EffectKind.FILE_WRITE, "x.py"),
+            EffectIntent(EffectKind.FILE_WRITE, str(tmp_path / "sub" / ".." / "x.py")),
+        )
+
+    def test_symlink_aliases_share_a_key(self, tmp_path):
+        target = tmp_path / "target.txt"
+        target.write_text("x", encoding="utf-8")
+        (tmp_path / "alias.txt").symlink_to(target)
+        _blocks(
+            EffectIntent(EffectKind.FILE_WRITE, str(target)),
+            EffectIntent(EffectKind.FILE_WRITE, "alias.txt"),
+        )
+
+    def test_new_paths_through_a_symlinked_parent_share_a_key(self, tmp_path):
+        (tmp_path / "real").mkdir()
+        (tmp_path / "alias").symlink_to(tmp_path / "real", target_is_directory=True)
+        assert effect_lock.lock_key("real/new.txt") == effect_lock.lock_key(
+            "alias/new.txt"
+        )
+
+    def test_a_hard_linked_write_takes_the_workspace(self, tmp_path):
+        target = tmp_path / "target.txt"
+        target.write_text("x", encoding="utf-8")
+        os.link(target, tmp_path / "hard.txt")
+        hard = EffectIntent(EffectKind.FILE_WRITE, "hard.txt")
+        _blocks(hard, W2)  # 다른 경로의 쓰기도 막는다
+        _passes(hard, EffectIntent(EffectKind.FILE_READ, "target.txt"))
+
+    def test_cyclic_symlink_fails_closed(self, tmp_path):
+        (tmp_path / "first").symlink_to(tmp_path / "second")
+        (tmp_path / "second").symlink_to(tmp_path / "first")
+        assert effect_lock.lock_key("first") == ""
+        _blocks(EffectIntent(EffectKind.FILE_WRITE, "first"), W2)
+
+    def test_rename_after_key_construction_is_a_toctou_boundary(self, tmp_path):
+        """키는 파일시스템 트랜잭션이 아니다 — 키를 만든 뒤 이름이 바뀌면 다른 키다."""
+        old, new = tmp_path / "old.txt", tmp_path / "new.txt"
+        old.write_text("x", encoding="utf-8")
+        before = effect_lock.lock_key(str(old))
+        old.rename(new)
+        assert before != effect_lock.lock_key(str(new))
+
+
+class TestLockKey:
+    def test_case_only_names_are_one_key(self):
+        assert effect_lock.lock_key("Notes/NEW.md") == effect_lock.lock_key(
+            "notes/new.md"
+        )
+
+    def test_nfc_and_nfd_names_are_one_key(self):
+        nfc = unicodedata.normalize("NFC", "café.md")
+        nfd = unicodedata.normalize("NFD", "café.md")
+        assert nfc != nfd
+        assert effect_lock.lock_key(nfc) == effect_lock.lock_key(nfd)
+
+    def test_such_names_of_files_that_do_not_exist_yet_block_each_other(self, tmp_path):
+        name = unicodedata.normalize("NFD", "Résumé.md")
+        assert not (tmp_path / name).exists()
+        _blocks(
+            EffectIntent(EffectKind.FILE_WRITE, name),
+            EffectIntent(
+                EffectKind.FILE_WRITE, unicodedata.normalize("NFC", "rÉsumÉ.MD")
+            ),
+        )
+
+    def test_the_key_is_the_path_the_tools_open(self, tmp_path, monkeypatch):
+        """도구는 ``Path(path)`` 그대로 연다 — cwd 기준, ``~`` 를 펼치지 않는다. 키도 그렇다."""
+        monkeypatch.setenv("AGENT_CLI_WORKSPACE_ROOT", str(tmp_path / "elsewhere"))
+        assert effect_lock.lock_key("x.py") == effect_lock.lock_key(
+            str(tmp_path / "x.py")
+        )
+        assert effect_lock.lock_key("~/x.py") == effect_lock.lock_key(
+            str(tmp_path / "~" / "x.py")
+        )
+
+    def test_unresolvable_path_has_no_key(self):
+        assert effect_lock.lock_key("a\0b") == ""
+
+
+# ── 입장 ───────────────────────────────────────────────
+
+
+class TestAdmission:
+    def test_an_unrelated_write_passes_a_blocked_one(self):
+        a = _holding(W)
+        b = _queued(W, 1)
+        c = _holding(W2)  # W(P) 가 실행 중이고 W(P) 가 기다려도 W(Q) 는 바로
+        c.finish()
+        a.finish()
+        assert b.entered.wait(5)
+        b.finish()
+
+    def test_a_later_write_cannot_pass_a_waiting_shell(self):
+        order: list[str] = []
+        a = _holding(W)
+        x = _queued(SH, 1)
+        c = _queued(W2, 2)  # X 가 기다리면 뒤에 온 W 는 앞지르지 못한다
+        a.finish()
+        assert x.entered.wait(5)
+        order.append("shell")
+        assert not c.entered.is_set()
+        x.finish()
+        assert c.entered.wait(5)
+        order.append("other-file")
+        c.finish()
+        assert order == ["shell", "other-file"]
+
+    def test_a_stream_of_reads_cannot_starve_a_write(self):
+        r1 = _holding(R)
+        w = _queued(W, 1)
+        r2 = _queued(R, 2)  # 읽기만 기다리는 쓰기(다음 차례) 뒤에 선다
+        r1.finish()
+        assert w.entered.wait(5)
+        assert not r2.entered.is_set()
+        w.finish()
+        assert r2.entered.wait(5)
+        r2.finish()
+
+    def test_a_read_passes_a_write_held_up_by_shell(self):
+        """X 가 돌고 W(P) 가 그 뒤에 섰을 때 R(P) 는 바로 들어간다 — 읽기는 셸을 기다리지 않는다."""
+        x = _holding(SH, holder="`shell` (main)")
+        w = _queued(W, 1)
+        r = _holding(R)
+        x.finish()
+        # X 가 끝나도 W(P) 는 돌고 있는 읽기가 끝나야 들어간다. 그 사이 온 R(P) 는 W(P) 뒤에 선다.
+        assert not w.entered.is_set()
+        r2 = _queued(R, 2)
+        r.finish()
+        assert r.handle.overlap == "`shell` (main)"
+        assert w.entered.wait(5)
+        assert not r2.entered.is_set()
+        w.finish()
+        assert r2.entered.wait(5)
+        r2.finish()
+        assert r2.handle.overlap == ""
+
+    def test_a_read_waits_for_a_running_write_and_for_the_next_one(self):
+        w1 = _holding(W)
+        w2 = _queued(W, 1)
+        r = _queued(R, 2)
+        w1.finish()
+        assert w2.entered.wait(5)  # 도착 순서 — 쓰기가 먼저
+        assert not r.entered.is_set()
+        w2.finish()
+        assert r.entered.wait(5)
+        r.finish()
+
+    def test_a_read_passes_a_write_queued_behind_a_waiting_shell(self):
+        q = _holding(W2)
+        x = _queued(SH, 1)
+        w = _queued(W, 2)
+        r = _holding(R)  # 도는 X 가 없다 — 표시도 없다
+        r.finish()
+        assert r.handle.overlap == ""
+        q.finish()
+        assert x.entered.wait(5)
+        x.finish()
+        assert w.entered.wait(5)
+        w.finish()
+        assert _clean()
+
+
+class TestReadOverlap:
+    def test_a_shell_admitted_during_a_read_marks_that_read(self):
+        r = _holding(R)
+        x = _holding(SH, holder="`shell` (agent:k1)")
+        x.finish()
+        r.finish()
+        assert r.handle.overlap == "`shell` (agent:k1)"
+
+    def test_the_first_overlap_wins(self):
+        x1 = _holding(SH, holder="first")
+        r = _holding(R)
+        x1.finish()
+        x2 = _holding(SH, holder="second")
+        x2.finish()
+        r.finish()
+        assert r.handle.overlap == "first"
+
+    def test_a_read_alone_has_no_overlap(self):
+        with effect_lock.hold(R) as h:
+            pass
+        assert h.overlap == ""
+
+    def test_the_note_is_one_line(self):
+        note = effect_lock.overlap_note("`shell` (main)")
+        assert note == (
+            "[Read while `shell` (main) was running — the file may have been "
+            "changing; read it again if that matters.]"
+        )
+
+
+# ── 범위 ───────────────────────────────────────────────
+
+
+class TestScopes:
+    def test_scopes_and_unknown_value(self):
+        assert effect_lock.SCOPES == ("off", "conflict", "workspace")
+        with pytest.raises(ValueError, match="unknown lock scope 'bogus'"):
+            effect_lock.set_scope("bogus")
+        assert effect_lock.get_scope() == "conflict"
+
+    def test_off_does_not_lock_and_creates_nothing(self):
+        effect_lock.set_scope("off")
+        with effect_lock.released():
+            pass
+        with effect_lock.hold(W) as h:
+            assert h is None
+            with effect_lock.hold(W) as inner:  # 겹쳐도 아무 일 없다
+                assert inner is None
+                assert _clean()
+
+    def test_workspace_serialises_every_gated_effect(self):
+        effect_lock.set_scope("workspace")
+        _blocks(W, W2)
+        _blocks(R, R2)
+        _blocks(SH, R)
+
+    def test_unknown_workspace_effect_fails_closed(self):
+        _blocks(UNK, UNK)
+
+    def test_explicit_non_workspace_effect_does_not_lock(self):
+        x = _holding(SH)
+        with effect_lock.hold(NON_WS) as h:
+            assert h is None
+        x.finish()
+
+
+# ── 정지·정리 ──────────────────────────────────────────
+
+
+class TestStopWhileWaiting:
+    def test_a_stopped_waiter_leaves_and_a_later_one_proceeds(self):
+        stop = threading.Event()
+        a = _holding(W)
+        x = _queued(SH, 1, stopped=stop.is_set)
+        c = _queued(W2, 2)  # 기다리는 X 뒤
+        stop.set()
+        assert x.done.wait(5)
+        assert isinstance(x.error, effect_lock.WaitStopped) and not x.entered.is_set()
+        assert c.entered.wait(
+            5
+        )  # X 가 빠지자 펌프가 W(Q) 를 들였다 — W(P) 는 아직 돈다
+        c.finish()
+        a.finish()
+        assert _clean()
+
+    def test_a_stop_seen_right_after_admission_withdraws_from_running(self):
+        a = _holding(W)
+
+        def stopped():
+            # 참이 되는 것은 a 가 놓고 b 가 들어간(대기열 0·실행 1) 뒤뿐 — 들어간 직후의 판정이 본다
+            return (
+                a.release.is_set()
+                and effect_lock.queued_count() == 0
+                and effect_lock.running_count() == 1
+            )
+
+        b = _queued(W, 1, stopped=stopped)
+        a.finish()
+        assert b.done.wait(5)
+        assert isinstance(b.error, effect_lock.WaitStopped) and not b.entered.is_set()
+        assert _clean()
+        _passes(W, W2)
+
+    def test_a_stop_before_the_holder_releases_never_runs_the_call(self):
+        """정지가 서고 나서 앞의 것이 놓아도(들어가는 폴링 구간과 겹쳐도) 그 호출은 실행되지 않는다."""
+        bridge = _bridge()
+        a = _holding(SH)
+        t, out = _in_thread(
+            bridge._dispatch_tool_with_hooks,
+            "write_file",
+            {"path": "late.txt", "content": "x"},
+        )
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        bridge.state.stop_event.set()
+        a.finish()
+        t.join(5)
+        assert out[0].stopped and not out[0].success
+        assert not Path("late.txt").exists()
+        assert _clean()
+
+    def test_released_does_not_requeue_a_stopped_run(self):
+        """확인을 기다리는 사이 런이 멈췄으면 다시 줄을 서지 않는다 — 줄 서기 전에 정지를 본다."""
+        stop = threading.Event()
+        seen: list[int] = []
+
+        def stopped():
+            seen.append(effect_lock.queued_count())
+            return stop.is_set()
+
+        with (
+            pytest.raises(effect_lock.WaitStopped),
+            effect_lock.hold(W, stopped=stopped),
+            effect_lock.released(),
+        ):
+            other = _holding(W)  # 다시 서면 이 뒤에서 기다려야 할 자리
+            stop.set()
+        assert seen == [0, 0, 0]  # 줄 서기 전·들어간 직후(hold), 줄 서기 전(released)
+        assert not other.done.is_set()
+        other.finish()
+        assert _clean()
+
+    def test_an_exception_while_waiting_leaves_no_waiter(self):
+        calls = []
+
+        def stopped():
+            calls.append(1)
+            if len(calls) > 1:  # 줄 서기 전 판정은 지나고, 기다리는 중에 난다
+                raise KeyboardInterrupt
+            return False
+
+        a = _holding(W)
+        b = _Holder(W, stopped=stopped)
+        assert b.done.wait(5)
+        assert isinstance(b.error, KeyboardInterrupt)
+        assert effect_lock.queued_count() == 0
+        c = _queued(W, 1)
+        a.finish()
+        assert c.entered.wait(5)
+        c.finish()
+        assert _clean()
+
+
+class TestReleaseAndCleanup:
+    def test_an_exception_in_the_block_still_releases(self):
+        with pytest.raises(RuntimeError, match="boom"), effect_lock.hold(W):
+            raise RuntimeError("boom")
+        assert _clean()
+        _passes(W, W2)
+
+    def test_state_is_observable_and_cleaned_up(self):
+        with effect_lock.hold(W):
+            assert effect_lock.running_count() == 1
+        assert _clean()
+
+    def test_a_nested_hold_in_one_thread_raises(self):
+        with effect_lock.hold(W):
+            with (
+                pytest.raises(RuntimeError, match="already holds"),
+                effect_lock.hold(W2),
+            ):
+                pass  # pragma: no cover
+            assert effect_lock.running_count() == 1
+        assert _clean()
+
+    def test_released_without_a_hold_does_nothing(self):
+        with effect_lock.released():
+            assert _clean()
+
+    def test_released_lets_others_in_and_requeues(self):
+        with effect_lock.hold(W):
+            with effect_lock.released():
+                other = _holding(W)  # 같은 경로의 쓰기가 들어온다
+                # 블록이 끝나면 큐 끝에 다시 선다 — 선 것을 본 뒤에 other 를 놓는다
+                waiter = threading.Thread(
+                    target=lambda: (
+                        _until(lambda: effect_lock.queued_count() == 1)
+                        and other.finish()
+                    )
+                )
+                waiter.start()
+            assert other.done.is_set() and effect_lock.running_count() == 1
+        waiter.join(5)
+        assert _clean()
+
+    def test_an_exception_in_released_does_not_requeue(self):
+        with (
+            pytest.raises(RuntimeError, match="boom"),
+            effect_lock.hold(W),
+            effect_lock.released(),
+        ):
+            raise RuntimeError("boom")
+        assert _clean()
+
+
+class TestAblationLostUpdate:
+    """두 일꾼의 읽고-고쳐-쓰기. 락이 없으면 하나가 사라지고(대조군), conflict 에서는 0 건."""
+
+    def _run(self, tmp_path, scope) -> int:
+        effect_lock.set_scope(scope)
+        target = tmp_path / "counter.txt"
+        target.write_text("0", encoding="utf-8")
+        intent = EffectIntent(EffectKind.FILE_WRITE, str(target))
+        meet = _Meet()
+
+        def bump():
+            with effect_lock.hold(intent):
+                n = int(target.read_text(encoding="utf-8"))
+                with meet.write():
+                    target.write_text(str(n + 1), encoding="utf-8")
+
+        ts = [threading.Thread(target=bump) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(15)
+        return int(target.read_text(encoding="utf-8"))
+
+    def test_conflict_scope_loses_nothing(self, tmp_path):
+        assert self._run(tmp_path, "conflict") == 2
+
+    def test_off_scope_loses_an_update(self, tmp_path):
+        assert self._run(tmp_path, "off") == 1
+
+    def test_many_writers_never_overlap(self, tmp_path):
+        target = tmp_path / "n.txt"
+        target.write_text("0", encoding="utf-8")
+        intent = EffectIntent(EffectKind.FILE_WRITE, "n.txt")
+        live = peak = 0
+        guard = threading.Lock()
+
+        def bump():
+            nonlocal live, peak
+            for _ in range(10):
+                with effect_lock.hold(intent):
+                    with guard:
+                        live += 1
+                        peak = max(peak, live)
+                    n = int(target.read_text(encoding="utf-8"))
+                    target.write_text(str(n + 1), encoding="utf-8")
+                    with guard:
+                        live -= 1
+
+        ts = [threading.Thread(target=bump) for _ in range(6)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(15)
+        assert peak == 1 and target.read_text(encoding="utf-8") == "60"
+
+
+class TestNoDeadlockWithNestedTools:
+    """합성 도구가 락을 잡으면 자식 잎 호출(다른 스레드)과 교착한다 — 합성 도구는 관문을 지나지 않는다."""
+
+    def test_composite_tools_declare_no_orderable_effect(self):
+        for name in ("agent", "run_skill", "ask", "complete", "message", "wait"):
+            intent = TOOLS[name].effect_intent({})
+            assert intent.kind is EffectKind.NON_WORKSPACE_OR_COMPOSITE, name
+
+    def test_a_child_leaf_call_proceeds_under_a_composite_parent(self):
+        parent = TOOLS["agent"].effect_intent({"mode": "run", "task": "x"})
+        with effect_lock.hold(parent) as h:
+            assert h is None
+            child = _holding(SH)
+            child.finish()
+
+
+class TestCooperativeProcessBoundary:
+    def test_detached_work_outlives_the_shell_gate(self):
+        """관문은 전경 호출을 덮을 뿐, 그 호출이 떼어 낸 일(백그라운드 프로세스)은 덮지 않는다."""
+        go = threading.Event()
+        done = threading.Event()
+        with effect_lock.hold(SH):
+            t = threading.Thread(target=lambda: go.wait(5) and done.set())
+            t.start()
+        assert _clean()
+        go.set()
+        t.join(5)
+        assert done.is_set()
+
+
+# ── 브리지 배선 ─────────────────────────────────────────
+
+
+class _BlockingShell:
+    """``ShellTool._run`` 대역 — 들어왔다고 알리고 풀어 줄 때까지 돈다."""
+
+    def __init__(self, monkeypatch):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+        def run(tool, args, *, ctx=None):
+            self.entered.set()
+            self.release.wait(10)
+            return ToolResult(True, output="shell done")
+
+        monkeypatch.setattr(ShellTool, "_run", run)
+
+
+def _in_thread(fn, *args):
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(fn(*args)), daemon=True)
+    t.start()
+    return t, out
+
+
+class TestLoopIntegration:
+    def test_write_file_takes_a_scoped_write(self, tmp_path, monkeypatch):
+        seen = []
+        real = effect_lock.hold
+
+        def spy(intent, **kw):
+            seen.append((intent, kw["holder"]))
+            return real(intent, **kw)
+
+        monkeypatch.setattr(effect_lock, "hold", spy)
+        res = _bridge()._invoke_regular(
+            "write_file", {"path": "out.txt", "content": "hi"}
+        )
+        assert res.success, res.error
+        assert seen == [
+            (EffectIntent(EffectKind.FILE_WRITE, "out.txt"), "`write_file` (main)")
+        ]
+        assert _clean()
+
+    def test_off_computes_no_intent_and_creates_no_state(self, monkeypatch):
+        effect_lock.set_scope("off")
+        calls = []
+        monkeypatch.setattr(
+            WriteFileTool, "effect_intent", lambda self, a: calls.append(a)
+        )
+        monkeypatch.setattr(effect_lock, "hold", lambda *a, **k: calls.append(a))
+        res = _bridge()._dispatch_tool_with_hooks(
+            "write_file", {"path": "out.txt", "content": "hi"}
+        )
+        assert res.success and calls == [] and _clean()
+        assert Path("out.txt").read_text(encoding="utf-8") == "hi"
+
+    def test_composite_tool_bypasses_the_gated_path(self, monkeypatch):
+        bridge = _bridge()
+        routed = []
+        monkeypatch.setattr(
+            bridge,
+            "_invoke_agent",
+            lambda ti: routed.append("agent") or ToolResult(True, output="ok"),
+        )
+        monkeypatch.setattr(
+            bridge,
+            "_invoke_regular",
+            lambda name, ti: routed.append(name) or ToolResult(True, output=""),
+        )
+        bridge._dispatch_tool_with_hooks("agent", {"mode": "run", "task": "x"})
+        bridge._dispatch_tool_with_hooks("shell", {"command": "true"})
+        assert routed == ["agent", "shell"]
+
+    def test_an_mcp_call_is_exclusive(self, monkeypatch):
+        manager = MagicMock()
+        manager.call_tool.return_value = None
+        tool = McpTool(manager, "github", "search", "Search", {})
+        monkeypatch.setitem(TOOLS, tool.name, tool)
+        a = _holding(W2)  # 다른 경로의 쓰기가 돌고 있다
+        t, out = _in_thread(_bridge()._invoke_regular, tool.name, {"query": "x"})
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        manager.call_tool.assert_not_called()
+        a.finish()
+        t.join(5)
+        assert out[0].success and out[0].output == "(no output)"
+        manager.call_tool.assert_called_once()
+
+    def test_a_read_during_shell_ends_at_once_with_the_note(self, monkeypatch):
+        Path("a.txt").write_text("one\n", encoding="utf-8")
+        sh = _BlockingShell(monkeypatch)
+        t, out = _in_thread(
+            _bridge()._dispatch_tool_with_hooks, "shell", {"command": "make"}
+        )
+        assert sh.entered.wait(5)
+        res = _bridge()._dispatch_tool_with_hooks("read_file", {"path": "a.txt"})
+        assert res.success
+        assert res.output.endswith("\n" + effect_lock.overlap_note("`shell` (main)"))
+        sh.release.set()
+        t.join(5)
+        assert out[0].output == "shell done"  # 셸 결과에는 표시가 없다
+
+    def test_a_read_alone_carries_no_note(self):
+        Path("a.txt").write_text("one\n", encoding="utf-8")
+        res = _bridge()._dispatch_tool_with_hooks("read_file", {"path": "a.txt"})
+        assert res.success and "[Read while" not in res.output
+
+    def test_a_failed_read_carries_the_note_in_its_error(self, monkeypatch):
+        sh = _BlockingShell(monkeypatch)
+        t, _ = _in_thread(
+            _bridge()._dispatch_tool_with_hooks, "shell", {"command": "x"}
+        )
+        assert sh.entered.wait(5)
+        res = _bridge()._dispatch_tool_with_hooks("read_file", {"path": "missing.txt"})
+        sh.release.set()
+        t.join(5)
+        assert not res.success
+        assert res.error.endswith(effect_lock.overlap_note("`shell` (main)"))
+
+    def test_a_read_during_a_same_path_write_sees_the_written_content(self):
+        Path("a.txt").write_text("before\n", encoding="utf-8")
+        w = _holding(EffectIntent(EffectKind.FILE_WRITE, "a.txt"))
+        t, out = _in_thread(
+            _bridge()._dispatch_tool_with_hooks, "read_file", {"path": "a.txt"}
+        )
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        Path("a.txt").write_text("after\n", encoding="utf-8")
+        w.finish()
+        t.join(5)
+        assert "after" in out[0].output and "before" not in out[0].output
+        assert "[Read while" not in out[0].output
+
+    def test_a_waiting_call_stopped_does_not_run(self):
+        bridge = _bridge()
+        a = _holding(SH)
+        t, out = _in_thread(
+            bridge._dispatch_tool_with_hooks,
+            "write_file",
+            {"path": "never.txt", "content": "x"},
+        )
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        bridge.state.stop_event.set()
+        t.join(5)
+        res = out[0]
+        assert (res.success, res.stopped, res.error) == (
+            False,
+            True,
+            (
+                "This run was stopped while this call was waiting for the workspace "
+                "lock — it did not run."
+            ),
+        )
+        assert not Path("never.txt").exists()
+        # `PRE_HOOK_STOPPED` 와 같은 계약 — 실행되지 않은 호출은 기록하지 않는다
+        assert bridge.recent_tool_history == [] and bridge.turn_calls == []
+        a.finish()
+        assert _clean()
+
+
+def _ref(n: int, line: str) -> str:
+    return f"{n}#{compute_line_hash(n, line)}"
+
+
+class TestEditBatchPath:
+    """같은 파일 묶음은 ``_invoke_regular`` 를 지나지 않는다 — 물리 적용 한 번을 따로 감싼다."""
+
+    LINES = ("a", "b", "c", "d")
+
+    def _edits(self):
+        return [
+            {"op": "replace", "pos": _ref(2, "b"), "lines": ["B"]},
+            {"op": "replace", "pos": _ref(4, "d"), "lines": ["D"]},
+        ]
+
+    def _file(self):
+        p = Path("batch.txt")
+        p.write_text("\n".join(self.LINES) + "\n", encoding="utf-8")
+        return p
+
+    def test_the_batch_takes_the_single_edits_write(self, monkeypatch):
+        p = self._file()
+        seen = []
+        real = effect_lock.hold
+
+        def spy(intent, **kw):
+            seen.append((intent, kw["holder"]))
+            return real(intent, **kw)
+
+        monkeypatch.setattr(effect_lock, "hold", spy)
+        result, _ = _bridge().dispatch_edit_batch(str(p), self._edits())
+        assert result.success, result.error
+        single = TOOLS["edit_file"].effect_intent({"path": str(p)})
+        assert seen == [(single, "`edit_file` (main)")]
+
+    def test_a_batch_waits_for_a_single_edit_on_the_same_file(self):
+        p = self._file()
+        a = _holding(TOOLS["edit_file"].effect_intent({"path": "batch.txt"}))
+        t, out = _in_thread(
+            _bridge().dispatch_edit_batch, str(p.resolve()), self._edits()
+        )
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        a.finish()
+        t.join(5)
+        assert out[0][0].success
+        assert p.read_text(encoding="utf-8").splitlines() == ["a", "B", "c", "D"]
+
+    def test_a_stopped_batch_applies_nothing_and_records_nothing(self):
+        p = self._file()
+        bridge = _bridge()
+        a = _holding(SH)
+        t, out = _in_thread(bridge.dispatch_edit_batch, str(p), self._edits())
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        bridge.state.stop_event.set()
+        t.join(5)
+        result, parts = out[0]
+        assert result.stopped and result.error == effect_lock.STOPPED_WHILE_WAITING
+        assert (
+            parts == [{"success": False, "content": result.error, "stopped": True}] * 2
+        )
+        assert p.read_text(encoding="utf-8").splitlines() == list(self.LINES)
+        # 블록된 묶음과 같은 계약 — 실행 기록·이력 없음
+        assert bridge.recent_tool_history == [] and bridge.turn_calls == []
+        a.finish()
+
+
+# ── 사람의 확인을 기다리는 동안 (D6) ──────────────────────
+
+
+class _Surface(MinimalRenderer):
+    def __init__(self):
+        super().__init__(Console(file=io.StringIO(), width=200))
+        self.opened = threading.Event()
+
+    def can_prompt(self) -> bool:
+        return True
+
+    def open_confirms(self, confirms):
+        if confirms:
+            self.opened.set()
+
+
+class TestConfirmReleasesTheLock:
+    CMD = "rm -f nothing.txt && echo ran > marker.txt"
+
+    @pytest.fixture(autouse=True)
+    def _room(self, tmp_path, monkeypatch):
+        from tests.test_agents_live import make_registry
+
+        surface = _Surface()
+        monkeypatch.setattr(render_mod, "get_renderer", lambda: surface)
+        monkeypatch.setattr(_confine, "temp_targets_only", lambda c, k: False)
+        monkeypatch.setattr(shell, "_session_allowlist", set())
+        reg = make_registry(tmp_path / "s")
+        session_slots.set_agent_registry(reg)
+        self.surface, self.reg = surface, reg
+        yield
+        session_slots.set_agent_registry(None)
+        reg.shutdown_all()
+
+    def _ask(self):
+        """위험 셸을 다른 스레드에서 — 확인이 열려 그 자리에서 기다릴 때까지."""
+        bridge = _bridge()
+        t, out = _in_thread(
+            bridge._dispatch_tool_with_hooks, "shell", {"command": self.CMD}
+        )
+        assert self.surface.opened.wait(5)
+        assert _clean(), "the shell call holds nothing while the person is asked"
+        # 확인이 열려 있는 동안 다른 경로의 쓰기가 막히지 않는다
+        res = _bridge()._dispatch_tool_with_hooks(
+            "write_file", {"path": "other.txt", "content": "x"}
+        )
+        assert res.success
+        (c,) = self.reg.open_human_confirms()
+        return bridge, t, out, c
+
+    def test_the_call_requeues_after_the_answer_and_then_runs(self):
+        _, t, out, c = self._ask()
+        w = _holding(EffectIntent(EffectKind.FILE_WRITE, "other.txt"))
+        self.reg.answer_confirm(c.id, confirm.APPROVE, "", by="user")
+        assert _until(lambda: effect_lock.queued_count() == 1)  # 다시 줄에 섰다
+        assert not Path("marker.txt").exists()
+        w.finish()
+        t.join(10)
+        assert out[0].success, out[0].error
+        assert Path("marker.txt").exists()
+        assert _clean()
+
+    def test_stopped_while_requeued_the_command_does_not_run(self):
+        bridge, t, out, c = self._ask()
+        w = _holding(EffectIntent(EffectKind.FILE_WRITE, "other.txt"))
+        self.reg.answer_confirm(c.id, confirm.APPROVE, "", by="user")
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        bridge.state.stop_event.set()
+        t.join(10)
+        res = out[0]
+        assert (res.success, res.stopped, res.error) == (
+            False,
+            True,
+            confirm.stopped_while_waiting(c.id),
+        )
+        assert not Path("marker.txt").exists()
+        assert effect_lock.queued_count() == 0
+        w.finish()
+        assert _clean()
+
+
+# ── 실제 상주 에이전트 둘 ─────────────────────────────────
+
+
+class _TwoEditors:
+    """에이전트마다(첫 사용자 글의 태그로) 첫 호출은 ``edit_file`` 하나, 그 뒤는 ``complete``."""
+
+    def __init__(self, path: Path, edits: dict[str, dict]):
+        self.path, self.edits = path, edits
+        self.lock = threading.Lock()
+        self.done: set[str] = set()
+
+    def call(self, messages, system, model, capabilities, **kw):
+        from agent_cli.providers.base import LLMResponse
+
+        first = next(str(m.get("content")) for m in messages if m["role"] == "user")
+        tag = next(t for t in self.edits if t in first)
+        with self.lock:
+            fresh = tag not in self.done
+            self.done.add(tag)
+        if fresh:
+            step = {"action": "edit_file", "path": str(self.path), **self.edits[tag]}
+        else:
+            step = {"action": "complete", "result": "edited", "answers": []}
+        return LLMResponse(content=json.dumps(step))
+
+
+class TestResidentAgents:
+    """상주 에이전트 둘(실제 `AgentRegistry` 스레드·실제 루프)이 같은 파일의 다른 줄을 고친다."""
+
+    @pytest.mark.parametrize(("scope", "survivors"), [("conflict", 2), ("off", 1)])
+    def test_two_resident_agents_editing_one_file(
+        self, tmp_path, monkeypatch, scope, survivors
+    ):
+        from agent_cli.context.manager import ContextManager
+        from agent_cli.providers.capabilities import ModelCapabilities
+        from agent_cli.subagent.agents_live import AgentRegistry
+        from agent_cli.tools import edit_file
+        from tests.binding_support import make_binding
+
+        effect_lock.set_scope(scope)
+        target = tmp_path / "shared.txt"
+        target.write_text("a\nb\nc\nd\n", encoding="utf-8")
+        meet = _Meet()
+
+        class _MeetingPath(type(Path())):
+            def write_text(self, *a, **kw):
+                if Path(self) != target:
+                    return super().write_text(*a, **kw)
+                with meet.write():
+                    return super().write_text(*a, **kw)
+
+        monkeypatch.setattr(edit_file, "Path", _MeetingPath)
+        provider = _TwoEditors(
+            target,
+            {
+                "EDIT-TWO": {"op": "replace", "pos": _ref(2, "b"), "lines": ["B"]},
+                "EDIT-FOUR": {"op": "replace", "pos": _ref(4, "d"), "lines": ["D"]},
+            },
+        )
+        caps = ModelCapabilities(
+            context_window=32768, max_output_tokens=4096, supports_thinking=False
+        )
+        binding = make_binding(provider=provider, capabilities=caps)
+        reg = AgentRegistry(
+            tmp_path / "s", runtime={"binding": binding, "max_turns": 4}
+        )
+        parent = ContextManager(tmp_path / "s", binding=binding)
+        try:
+            for tag in provider.edits:
+                key, err = reg.spawn(parent_ctx=parent)
+                assert not err
+                assert reg.request(key, f"{tag}: edit shared.txt") == ""
+            assert _until(lambda: meet.departed == 2, 20)
+            lines = target.read_text(encoding="utf-8").splitlines()
+            kept = (lines[1] == "B") + (lines[3] == "D")
+            assert kept == survivors, lines
+        finally:
+            reg.shutdown_all()

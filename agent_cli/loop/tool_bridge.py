@@ -5,13 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from contextlib import nullcontext
 
 from agent_cli import media as _media
 from agent_cli.loop.state import LoopConfig, LoopState
 from agent_cli.paths import display_path
 from agent_cli.providers.capabilities import MIN_CONTEXT_WINDOW
 from agent_cli.token_estimator import estimate_tokens
-from agent_cli.tools import TOOLS, RunContext, _execute_tool, human_note
+from agent_cli.tools import TOOLS, RunContext, _execute_tool, effect_lock, human_note
 from agent_cli.tools.base import (
     GENERIC_RETRY_HINT,
     oversized_nudge,
@@ -188,6 +189,12 @@ class ToolBridge:
                 result = self._invoke_agent(tool_input)
             else:
                 result = self._invoke_regular(tool_name, tool_input)
+        except effect_lock.WaitStopped:
+            # 부수효과 락을 기다리다 런이 멈췄다 — 실행되지 않았다. `PRE_HOOK_STOPPED` 와 같은 계약:
+            # 실행 기록(turn_calls)·사람이 남긴 말·PostToolUse·이력을 남기지 않는다.
+            return ToolResult(
+                False, error=effect_lock.STOPPED_WHILE_WAITING, stopped=True
+            )
         except Exception as e:
             import traceback as _tb
 
@@ -228,6 +235,8 @@ class ToolBridge:
           - **PostToolUse 는 1회**(물리 실행이 1회 — 포매터류 훅이 edit 수만큼
             중복 실행되지 않게), **이력은 edit 별**(B1 이 각 편집을 보게).
           - 예외 안전망·문구는 단건 오케스트레이터와 동일.
+          - 부수효과 락을 기다리다 멈추면 블록과 같다 — 아무것도 적용하지 않고 조각마다 정지 문구,
+            post-hook/이력은 기록하지 않는다.
 
         반환: 합친 ToolResult 와 **edit 별 결과 조각** (v10.23.0 — 호출마다
         자기 결과를 받는다; ``apply_edits_batch_parts``). 블록·예외는 조각이
@@ -258,9 +267,29 @@ class ToolBridge:
         started = time.monotonic()
         try:
             run_ctx = self._run_ctx()
-            result, parts = apply_edits_batch_parts(
-                path, processed, owner=run_ctx.owner, stopped=run_ctx.stopped
+            # 부수효과 락: 물리 적용 한 번을 그 경로의 쓰기로 — 인텐트는 단건 `edit_file` 의 것 하나
+            gate = (
+                nullcontext()
+                if effect_lock.get_scope() == "off"
+                else effect_lock.hold(
+                    TOOLS["edit_file"].effect_intent({"path": path}),
+                    stopped=self.run_stopped,
+                    holder=f"`edit_file` ({run_ctx.owner})",
+                )
             )
+            with gate:
+                result, parts = apply_edits_batch_parts(
+                    path, processed, owner=run_ctx.owner, stopped=run_ctx.stopped
+                )
+        except effect_lock.WaitStopped:
+            # 락을 기다리다 멈췄다 — 적용하지 않았다. 블록된 묶음과 같은 계약(실행 기록·PostToolUse·이력 없음)
+            stopped = ToolResult(
+                False, error=effect_lock.STOPPED_WHILE_WAITING, stopped=True
+            )
+            return stopped, [
+                {"success": False, "content": stopped.error, "stopped": True}
+                for _ in edits
+            ]
         except Exception as e:  # 단건 경로와 동일 안전망 (KeyboardInterrupt 전파)
             import traceback as _tb
 
@@ -457,8 +486,29 @@ class ToolBridge:
         already validated tool_name + action_input. The leaf primitive
         ``_execute_tool`` trusts that contract and would raise KeyError
         on a missing name.
+
+        부수효과 락(``tools/effect_lock``)이 실행을 감싼다 — 잎 지점이라서다(``agent`` 는
+        ``_invoke_agent`` 로 갈라져 지나지 않고, 그 자식 루프의 잎 호출이 각자 지난다). 범위가
+        ``off`` 면 인텐트도 계산하지 않고 종전 그대로 실행한다. 배타 효과와 겹친 읽기면 결과 끝에
+        그 사실 한 줄(사람이 남긴 말보다 앞). 기다리다 런이 멈추면 ``WaitStopped`` 가 그대로 나간다 —
+        ``_dispatch_tool_with_hooks`` 가 받아 실행하지 않은 호출의 계약(``PRE_HOOK_STOPPED`` 와 같다:
+        실행 기록·PostToolUse·이력 없음)으로 돌려준다.
         """
-        return _execute_tool(tool_name, tool_input, ctx=self._run_ctx())
+        if effect_lock.get_scope() == "off":
+            return _execute_tool(tool_name, tool_input, ctx=self._run_ctx())
+        run_ctx = self._run_ctx()
+        intent = TOOLS[tool_name].effect_intent(
+            tool_input if isinstance(tool_input, dict) else {}
+        )
+        with effect_lock.hold(
+            intent,
+            stopped=self.run_stopped,
+            holder=f"`{tool_name}` ({run_ctx.owner})",
+        ) as held:
+            result = _execute_tool(tool_name, tool_input, ctx=run_ctx)
+        if held is not None and held.overlap:
+            result = human_note.attach(result, [effect_lock.overlap_note(held.overlap)])
+        return result
 
     # ── 4. PostToolUse hooks ───────────────────────────────────────
     def _run_post_hooks(

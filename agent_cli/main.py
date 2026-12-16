@@ -414,6 +414,17 @@ def _setup_mcp():
     return manager, mcp_tools
 
 
+def _apply_lock_scope(scope: str) -> None:
+    """부수효과 락 범위를 프로세스에 한 번 정한다(`tools.effect_lock`) — 모르는 값은 종료 코드 2."""
+    from agent_cli.tools import effect_lock
+
+    try:
+        effect_lock.set_scope(scope)
+    except ValueError as e:
+        console.print(str(e), style=C["error"], markup=False, highlight=False)
+        raise typer.Exit(2) from None
+
+
 def _apply_style(style: str | None) -> None:
     """Apply renderer style if specified."""
     if style:
@@ -1155,6 +1166,16 @@ _ALLOWED_HOST_OPTION = typer.Option(
     "against DNS rebinding. Give the name the browser uses, e.g. a "
     "gateway's name.",
 )
+_LOCK_SCOPE_OPTION = typer.Option(
+    "off",
+    "--lock-scope",
+    help="Side-effect lock between loops sharing this workspace (main and "
+    "resident agents): off | conflict | workspace. 'conflict' makes writes to "
+    "the same file wait for each other, a read wait only for a write to the same "
+    "file, and shell, MCP and other unclassified tools take the whole workspace; "
+    "'workspace' makes every file or shell call take the whole workspace; 'off' "
+    "does not lock. Fixed at startup.",
+)
 # run·web 이 같은 글을 쓴다 — 화면에는 아무것도 보이지 않고 세션 폴더에 기록한다
 _VERBOSE_HELP = "Record raw LLM responses to verbose.jsonl in the session folder."
 _RECORD_TURNS_HELP = (
@@ -1232,12 +1253,14 @@ def run(
     video: list[str] | None = _VIDEO_OPTION,
     title: str = _TITLE_OPTION,
     endpoint: str | None = _ENDPOINT_OPTION,
+    lock_scope: str = _LOCK_SCOPE_OPTION,
     knob_args: dict | None = None,  # `@knob_options` 가 채운다 (v10.43.0)
 ):
     """Execute a task in single-shot mode. The agent uses tools (read_file, shell, etc.) to complete the task and returns the result.
 
     Exit status: 0 the run succeeded, 1 it failed (LLM error, max turns, failed skill, unknown command), 2 configuration or usage error, 130 interrupted. "/sh <cmd>" exits with the command's own status (124 on timeout).
     """
+    _apply_lock_scope(lock_scope)
     _apply_style(style)
     # 그림들 다음 영상들 — 두 플래그 사이의 순서는 typer 가 넘기지 않는다
     query_media = _stage_query_media(image, "image", "--image") + _stage_query_media(
@@ -2341,6 +2364,7 @@ def web(
     allowed_host: list[str] | None = _ALLOWED_HOST_OPTION,
     title: str = _TITLE_OPTION,
     endpoint: str | None = _ENDPOINT_OPTION,
+    lock_scope: str = _LOCK_SCOPE_OPTION,
 ) -> None:
     """Start a browser room for one agent session.
 
@@ -2349,6 +2373,7 @@ def web(
     generated at startup unless --token is given, and the URL carrying it is
     printed (and opened in a local browser unless --no-browser).
     """
+    _apply_lock_scope(lock_scope)
     # Lazy imports — optional ``web`` extra. Surface a friendlier error
     # when the dependency is missing rather than a raw ImportError out
     # of the network stack.

@@ -1,6 +1,7 @@
 """도구 부수효과 인텐트 분류 (docs/parallel-turns/PORT_DESIGN.md F1).
 
-락이 아니라 **분류가 맞는지**만 고정한다 — 이 값을 읽는 효과 락은 F2 다.
+락이 아니라 **분류가 맞는지**만 고정한다 — 이 값을 읽는 부수효과 락의 규칙은
+``tests/test_effect_lock.py`` 가 본다.
 모든 내장 도구가 인텐트를 선언했는지 보는 가드가 있어서, upstream 병합으로
 새 도구가 들어오면 분류하기 전까지 이 파일이 실패한다.
 """
@@ -208,18 +209,12 @@ class TestShell:
 
 
 class TestCompatibilityMatrix:
-    """``tools/effect.py`` 머리말의 행렬을 술어 수준에서 고정한다."""
+    """``tools/effect.py`` 머리말의 ``is_exclusive`` 표를 술어 수준에서 고정한다."""
 
-    def test_different_paths_are_both_parallelizable(self):
+    def test_path_effects_are_not_exclusive(self):
         a = EffectIntent(EffectKind.FILE_WRITE, "a.py")
         b = EffectIntent(EffectKind.FILE_READ, "b.py")
         assert not a.is_exclusive and not b.is_exclusive
-        assert a.path != b.path
-
-    def test_same_path_shares_one_key(self):
-        a = EffectIntent(EffectKind.FILE_WRITE, "a.py")
-        b = EffectIntent(EffectKind.FILE_READ, "a.py")
-        assert a.path == b.path
 
     def test_delete_and_package_are_exclusive(self):
         assert EffectIntent(EffectKind.FILE_DELETE, "src/").is_exclusive

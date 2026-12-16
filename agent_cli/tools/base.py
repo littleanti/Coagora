@@ -676,8 +676,8 @@ class Tool(ABC):
     def effect_intent(self, action_input: dict) -> EffectIntent:
         """이 호출이 작업공간에 일으키는 부수효과의 선언 (:mod:`agent_cli.tools.effect`).
 
-        **선언만 한다** — 아직 이 값을 읽는 곳은 없고, 충돌하는 효과를 직렬화하는
-        효과 락이 다음 단계에서 읽는다(docs/parallel-turns/PORT_DESIGN.md F2).
+        부수효과 락(:mod:`agent_cli.tools.effect_lock`)이 이 값으로 충돌하는 호출만
+        직렬화한다 — 선언은 읽기만 하고 아무것도 만들지 않는다.
 
         Default: :attr:`non_workspace_or_composite` 이면 ``NON_WORKSPACE_OR_COMPOSITE``,
         아니면 ``UNKNOWN_WORKSPACE_EFFECT``(작업공간 배타). 자기 효과를 증명할 수

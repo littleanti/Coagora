@@ -141,3 +141,50 @@ def test_verbose_and_record_turns_help_say_what_they_do():
     )
     for option in ("--verbose", "--record-turns"):
         assert _option_help("web", option) == _option_help("run", option) != ""
+
+
+class TestLockScopeOption:
+    """``--lock-scope`` (부수효과 락) — run·web 둘 다, 시작할 때 가장 먼저 한 번 정한다. 모르는 값은 종료 코드 2."""
+
+    def _invoke(self, tmp_path, monkeypatch, *args):
+        import typer
+        from typer.testing import CliRunner
+
+        import agent_cli.main as m
+
+        def boot_stops_here(*a, **k):
+            raise typer.Exit(7)
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(m, "_bootstrap_provider", boot_stops_here)
+        return CliRunner().invoke(m.app, list(args))
+
+    def test_unknown_value_exits_2_on_run_and_web(self, tmp_path, monkeypatch):
+        from agent_cli.tools import effect_lock
+
+        for args in (["run", "hi"], ["web", "--no-browser"]):
+            r = self._invoke(tmp_path, monkeypatch, *args, "--lock-scope", "worksapce")
+            assert r.exit_code == 2, r.output
+            assert (
+                "unknown lock scope 'worksapce' (expected: off | conflict | workspace)"
+                in r.output
+            )
+            assert effect_lock.get_scope() == "off"
+
+    def test_the_scope_is_set_before_boot(self, tmp_path, monkeypatch):
+        from agent_cli.tools import effect_lock
+
+        for args in (["run", "hi"], ["web", "--no-browser"]):
+            r = self._invoke(tmp_path, monkeypatch, *args, "--lock-scope", "conflict")
+            assert r.exit_code == 7, r.output
+            assert effect_lock.get_scope() == "conflict"
+            # 주지 않으면 off — 앞선 값이 남지 않는다
+            assert self._invoke(tmp_path, monkeypatch, *args).exit_code == 7
+            assert effect_lock.get_scope() == "off"
+
+    def test_run_and_web_share_the_help(self):
+        assert _option_help("run", "--lock-scope") == _option_help(
+            "web", "--lock-scope"
+        )
+        assert "off | conflict | workspace" in _option_help("run", "--lock-scope")

@@ -1,20 +1,17 @@
 """도구 부수효과 인텐트 — 도구 호출 하나가 작업공간에 무엇을 하는지의 어휘.
 
-병렬 턴 이식(docs/parallel-turns/PORT_DESIGN.md)의 F1 이다. 여기서 정의하는 것은
-**분류 어휘뿐**이고, 모든 도구는 :meth:`Tool.effect_intent` 로 자기 인텐트를
-**선언만** 한다. 아직 이 값을 읽는 곳은 없다 — 읽어서 충돌하는 효과만 직렬화하는
-효과 락은 F2 다. 선언만 하고 배선이 없는 속성은 v8.37.0 전 ``parallel_safe``
-크래시의 원인이었으므로(``tools/base.py`` 의 루프 정책 주석), 이 값으로 동작을
-바꾸는 코드는 F2 에서 락과 함께 들어온다.
+모든 도구는 :meth:`Tool.effect_intent` 로 자기 인텐트를 선언하고, 부수효과 락
+(:mod:`agent_cli.tools.effect_lock`, ``--lock-scope``)이 그 값을 읽어 충돌하는 효과만
+직렬화한다. 여기는 어휘와 "작업공간 배타인가" 술어뿐이다 — 경로 단위 모드(읽기·쓰기),
+충돌 관계, 입장 순서는 락의 것이다(그 모듈 머리말).
 
 왜 도구가 자기 인텐트를 아는가: :meth:`Tool.touched_paths` 와 같은 소유권
 원칙이다 — 도구만이 자기 ``action_input`` 의 모양을 안다. 분류를 중앙 표에 두면
 도구를 더할 때 두 곳을 고쳐야 한다.
 
-호환성 행렬(락이 따를 규칙):
+``is_exclusive`` 의 뜻:
 
-    FILE_WRITE/READ(경로 P) ↔ FILE_WRITE/READ(경로 Q≠P) : 병렬
-    FILE_WRITE/READ(P)      ↔ FILE_WRITE/READ(P)        : 직렬
+    FILE_WRITE/READ(비어 있지 않은 경로)                   : 경로 단위(락이 쓰기·읽기로 나눈다)
     그 밖(SHELL/PACKAGE/FILE_DELETE/UNKNOWN_WORKSPACE_EFFECT): 작업공간 배타
     NON_WORKSPACE_OR_COMPOSITE                            : 락 대상 아님
 
@@ -68,7 +65,7 @@ class EffectIntent:
 
     @property
     def is_exclusive(self) -> bool:
-        """작업공간 전체 배타가 필요한가 — 위 호환성 행렬의 술어.
+        """작업공간 전체 배타가 필요한가 — 위 표의 술어.
 
         경로 단위 병렬은 ``FILE_READ``·``FILE_WRITE`` 가 **비어 있지 않은** 경로를
         가질 때만이다. 빈 경로는 락 키로 믿을 수 없어 배타로 떨어진다.

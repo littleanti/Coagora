@@ -324,6 +324,16 @@ def _reset_verbose_recorder():
     verbose.reset()
 
 
+@pytest.fixture(autouse=True)
+def _reset_effect_lock():
+    """부수효과 락 범위(``--lock-scope``)는 프로세스 전역이고 시작할 때 한 번 정한다 — 켠 테스트가
+    다음 테스트로 새지 않게 범위를 ``off`` 로, 상태를 비운다."""
+    from agent_cli.tools import effect_lock
+
+    yield
+    effect_lock.reset()
+
+
 # ── Phase 5 등가성 코퍼스 수집 (옵트인) ──────────────────────────────
 # ``AGENT_CLI_EQUIV_RECORD=<file>`` 로 스위트를 돌리면 등록된 모든 dialect 의
 # ``parse_turn`` 입력을 그 파일에 한 줄씩 남긴다 — 테스트가 손으로 만든 드리프트·

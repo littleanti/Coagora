@@ -415,6 +415,29 @@ agent-cli run "task" -m gpt-4o-mini
 - **루트**: 기본은 프로세스 실행 디렉토리. `AGENT_CLI_WORKSPACE_ROOT` 로 override.
   agent-board 는 각 인스턴스를 그 게시물 워크스페이스에서 spawn 하므로 그대로 맞습니다.
 
+### 부수효과 락 (`--lock-scope`)
+
+main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `--lock-scope conflict` 를 주면(`run`·`web`) 서로
+**충돌하는 도구 호출만** 차례로 돌립니다. 기본값은 `off` 이고 그때는 아무것도 잠그지 않습니다(예전 동작).
+
+- **무엇이 충돌인가**: 같은 파일의 쓰기끼리, 같은 파일의 쓰기와 읽기. 다른 파일의 쓰기·읽기, 읽기끼리는 함께 돕니다.
+- **작업공간 전체를 잡는 것**: `shell`(명령이 무엇을 만질지 알 수 없어서), 작업공간 전체 효과로 선언된 `code_index`·`snapshot`·`browser`,
+  효과를 선언하지 않은 도구(MCP 도구가 기본으로 여기에 든다), 하드링크 이름이 여럿인 파일의 쓰기, 경로를 해석하지 못한 호출. 이것들은 모든 쓰기와 서로를 기다립니다.
+- **읽기는 셸을 기다리지 않습니다**: 읽기는 같은 파일의 쓰기가 실행 중이거나 다음 차례일 때만 기다립니다. 셸 같은 작업공간 전체
+  효과가 돌던 중에 읽었으면 결과 끝에 한 줄이 붙습니다 —
+  `` [Read while `shell` (main) was running — the file may have been changing; read it again if that matters.] ``
+- **순서**: 먼저 기다린 충돌 요청을 뒤에 온 요청이 앞지르지 않습니다 — 파일 쓰기가 계속 들어와도 셸은 자기 차례에 돌고,
+  읽기가 계속 들어와도 같은 파일의 쓰기는 자기 차례에 돕니다. 충돌하지 않는 요청은 막힌 요청을 기다리지 않습니다.
+- **같은 파일로 치는 이름**: 실행 디렉터리 기준의 상대·절대 경로, symlink, 대소문자만 다른 이름, 유니코드 정규화(NFC·NFD)만 다른 이름은 한 파일로 봅니다
+  (대소문자를 구분하는 파일시스템에서 그런 두 파일은 차례로 돌 뿐입니다).
+- **기다리는 호출은 멈출 수 있습니다**: 락을 기다리는 동안 런을 멈추면 그 호출은 실행되지 않고
+  `This run was stopped while this call was waiting for the workspace lock — it did not run.` 이 결과가 됩니다.
+- **확인을 기다리는 동안은 락을 쥐지 않습니다**: 위험 셸 명령·작업공간 밖 경로의 확인이 열려 있는 동안 그 호출은 락을 내려놓고,
+  답이 오면 다시 줄을 섭니다. 다시 서 있는 동안 멈추면 그 호출은 실행되지 않습니다.
+- **락 밖에 있는 것**: 훅(PreToolUse·PostToolUse 등)이 실행하는 명령, `shell` 의 백그라운드 작업처럼 떼어 낸 프로세스 — 락은
+  시작 호출만 덮습니다. 한 호출의 진입만 정하므로, 읽어 둔 옛 내용으로 `write_file` 을 하면 그 사이 다른 루프의 변경은 사라질 수 있습니다.
+- `workspace` 는 읽기까지 모든 파일·셸 호출이 작업공간 전체를 잡습니다(비교용).
+
 ### 🔔 monitor — 조건 감시
 
 오래 도는 작업을 백그라운드로 띄워 놓고 **조건이 맞으면 보고받습니다.** (명령의 **끝**만 기다리는 거라면 v10.47.0 의 백그라운드 작업(`shell` `background: true`, 아래 🧵)이 맞습니다 — 종료 코드까지 통지됩니다.)
@@ -637,6 +660,7 @@ agent-cli run "task description" [options]
 | `-v, --verbose` | 모든 LLM 호출을 세션 폴더의 `verbose.jsonl` 에 기록 (화면 출력 없음) — 아래 **verbose 기록** 참고 | |
 | `--style` | 렌더러 스타일 (minimal 또는 커스텀 — `agent_cli/render/<name>.py` 플러그인. 커스텀 렌더러의 필수 구현은 **9개**(출력 코어 7 + 입력 2, v4.50.0)로 축소 — 디버그/장식 메서드는 안전한 기본값) | `minimal` |
 | `--record-turns / --no-record-turns` | 세션 디렉토리에 `turns.jsonl` 기록 — 턴별 parse 결과·실패 신호·회복 primitive 에 더해 **프로바이더 토큰 사용량**(`input_tokens`/`output_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens`, `TokenUsage` 와 동일 의미 — 세션 비용·캐시 적중률은 행 합산으로 산출, v8.49.0). v10.129.0 부터 줄마다 `harness_version`·`dialect` 와 클라이언트가 잰 `llm_ms`·`ttft_ms`·`tool_ms`(사람 승인 대기 포함)·`tools`(`[이름, 성공, ms]`)·`output_chars`·`thinking_chars`·`reasoning_tokens` — 못 잰 값은 0 이 아니라 키가 없다(필드 표: docs/ARCHITECTURE.md §7.7). prompt·응답 본문·도구 인자·경로 미포함 | `--record-turns` |
+| `--lock-scope` | **부수효과 락** — 같은 작업공간을 만지는 루프(main·상주 에이전트) 사이에서 충돌하는 도구 효과만 차례로 돌린다. `off`·`conflict`·`workspace`, 시작할 때 고정(노브 아님). 모르는 값은 종료 코드 `2`. 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` |
 
 **종료 코드 (v10.124.0)** — `--result-file` 과 **같은 판정**입니다(플래그를 줬는지와 무관):
 
@@ -749,6 +773,7 @@ agent-cli 인스턴스 하나를 단일 세션으로 브라우저 UI 에 노출.
 | `--trust-local` | **loopback(127.0.0.1/::1) 요청은 토큰 인증 생략.** 앞단에 인증을 직접 하는 신뢰된 로컬 게이트웨이/프록시를 둘 때 — 게이트웨이가 토큰을 매 요청 주입할 필요 없음. **localhost 바인드(`--host 127.0.0.1`)일 때만 안전.** 비-loopback 요청과 끈 상태에선 토큰 그대로 요구. | `false` |
 | `--base-path` | **리버스 프록시가 `/<prefix>/*` 를 이 인스턴스로 라우팅(+prefix strip)할 때의 URL 경로 prefix** (예 `/s/doom`). UI 의 모든 URL 은 상대경로이고 serve 되는 index.html 에 `<base href="<prefix>/">` 가 주입돼 prefix 하위로 resolve 됩니다. 기본 `''` = 루트(`<base href="/">`, 기존과 동일). | `''` (루트) |
 | `--allowed-host NAME` | **`Host` 로 받을 이름을 더한다**(반복 가능, v10.189.0). IP 주소·`localhost`·이 컴퓨터의 이름(과 그 `.local` 꼴)은 언제나 받는다 — 그 밖의 이름은 403. 브라우저가 방을 부르는 이름(예: 게이트웨이의 이름)을 적는다. 아래 "요청 출처" | (없음) |
+| `--lock-scope` | **부수효과 락** — `run` 과 같다(`off`·`conflict`·`workspace`, 시작할 때 고정, 모르는 값은 종료 코드 `2`). 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` |
 | `--title` | **방 제목** (v10.71.0) — 헤더 첫 줄(제목만의 줄 — 칩·노브·아이콘은 그 아래 줄, v10.74.1)과 브라우저 탭(`<제목> · agent-cli`), 배너 `Title:` 줄, `web.json` 의 `title`. 세션 메타에 남아 `--resume` 이 지킨다. agent-board 는 글의 topic 을 spawn 마다 넘기므로 보드에서 고친 제목은 다음 재시작에 들어온다. 없으면 제목 줄 없이 탭은 `agent-cli` | (없음) |
 | `--endpoint NAME` | 쓸 모델 서버 이름 (v10.144.0; env `AGENT_CLI_ENDPOINT`) — `run` 과 같은 순서로 고르고 세션에 기록한다. 배너 `Server:` 줄, 머리 줄의 서버 칩, `web.json` 의 `endpoint`. 방이 뜬 뒤에는 바뀌지 않는다(다른 서버는 보드에서 복제). agent-board 는 글에 기록된 서버를 spawn 마다 넘긴다 | 세션 기록 → config `endpoint` |
 

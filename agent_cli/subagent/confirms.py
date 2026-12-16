@@ -19,6 +19,7 @@ from agent_cli.confirm import (
     Decision,
 )
 from agent_cli.subagent.agent_mail import is_human_addr
+from agent_cli.tools import effect_lock
 
 
 class ConfirmsMixin:
@@ -34,27 +35,35 @@ class ConfirmsMixin:
         표면은 둘이다: 터미널의 확인 줄(`Renderer.confirm_line`)과 웹 트레이의 목록(`open_confirms`). 깨우는 것은
         답(`answer_confirm` 이 조건변수를 깨운다)과 ``stopped()`` — 그 런의 정지이고, 세션 종료도 정지를 세운다.
         ``wait_input(timeout)`` 은 기다리는 동안 터미널에서 친 한 줄을 읽는 법(`run` — 확인 명령은 읽는 그 자리에서
-        답이 된다), 없으면(웹) 조건변수만 본다. 판정은 한 락 아래 "답 → 정지" 순서다."""
+        답이 된다), 없으면(웹) 조건변수만 본다. 판정은 한 락 아래 "답 → 정지" 순서다.
+
+        사람을 기다리는 동안 이 스레드가 쥔 부수효과 락(`tools.effect_lock`)은 내려놓는다 — 쥔 채 기다리면 방의
+        쓰기가 사람을 기다린다. 확인을 여는 도구는 모두 효과를 내기 전에 묻는다. 답이 오면 큐 끝에 다시 서고, 다시
+        서 있는 동안 런이 멈추면 ``STOPPED`` 다(그 호출은 효과를 내지 않는다)."""
         renderer = render_surface.get_renderer()
         c.provenance = renderer.prompt_meta()
-        self._post.open_confirm(c.id, c.asker, c.title, meta=c)
-        renderer.confirm_line(self.confirm_label(c), c)
-        self._notify_confirms()
         try:
-            while True:
-                with self._cv:
-                    if c.decision is not None:
-                        return c.decision
-                    if stopped is not None and stopped():
-                        self._post.close_confirm(c.id, "undeliverable")
-                        return Decision(STOPPED)
-                    self._cv.wait(timeout=STOP_POLL_S)
-                if wait_input is not None:
-                    wait_input(STOP_POLL_S)
-        finally:
-            # 예외로 떠나도(SIGTERM 의 풀기 등) 줄을 남기지 않는다 — 이미 닫혔으면 아무것도 안 한다
-            self._post.close_confirm(c.id, "undeliverable")
-            self._notify_confirms()
+            with effect_lock.released():
+                self._post.open_confirm(c.id, c.asker, c.title, meta=c)
+                renderer.confirm_line(self.confirm_label(c), c)
+                self._notify_confirms()
+                try:
+                    while True:
+                        with self._cv:
+                            if c.decision is not None:
+                                return c.decision
+                            if stopped is not None and stopped():
+                                self._post.close_confirm(c.id, "undeliverable")
+                                return Decision(STOPPED)
+                            self._cv.wait(timeout=STOP_POLL_S)
+                        if wait_input is not None:
+                            wait_input(STOP_POLL_S)
+                finally:
+                    # 예외로 떠나도(SIGTERM 의 풀기 등) 줄을 남기지 않는다 — 이미 닫혔으면 아무것도 안 한다
+                    self._post.close_confirm(c.id, "undeliverable")
+                    self._notify_confirms()
+        except effect_lock.WaitStopped:
+            return Decision(STOPPED)
 
     def answer_confirm(self, cid: str, action: str, note: str, *, by: str) -> str:
         """사람이 ``cid`` 에 답한다(명령·트레이) — 에러 또는 빈 문자열. 답을 채우는 것과 줄을 닫는 것이 한 락

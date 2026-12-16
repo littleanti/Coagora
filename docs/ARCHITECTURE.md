@@ -179,6 +179,7 @@ agent_cli/
 │   ├── registry.py          `TOOLS` 인스턴스화, 도구 설명 렌더, 입력 검증, 액션 추론, 기록에서 건드린 파일 뽑기
 │   ├── result.py            `ToolResult` 데이터클래스
 │   ├── effect.py            부수효과 인텐트 어휘 — `EffectKind`·`EffectIntent`(작업공간 배타 판정)
+│   ├── effect_lock.py       부수효과 락 — 충돌하는 도구 효과만 직렬화하는 프로세스 전역 관문(`--lock-scope`)
 │   ├── virtual.py           루프가 가로채는 스키마 전용 도구 — `complete`·`wait`·`ask`·`message`·`reply`·`run_skill`
 │   ├── read_file.py         `read_file` — 해시라인(`LINE#HASH`) 형식 읽기
 │   ├── write_file.py        `write_file` — 파일 생성·덮어쓰기, 결과는 해시라인
@@ -494,7 +495,7 @@ class ParsedTurn:              # 응답 하나
 - **지연 설명 `deferred`**: 지연 도구는 프롬프트에 한 줄 요약과 인자 뼈대만 싣고, 전문은 `tool_help` 가 관찰로 준다 (docs/tool-help/DESIGN.md).
 - **`RunContext`** (frozen): 루프가 도구 호출마다 아는 값(`session_dir`·`oversized_cap` 등)을 한 객체로 넘긴다. `ToolBridge._run_ctx()` 가 단일 생성점이다.
 - **가상 도구** (`tools/virtual.py`): `complete`·`wait`·`ask`·`message`·`reply`·`run_skill` 은 스키마만 있고 루프가 이름으로 가로채 처리한다.
-- **효과 인텐트 `effect_intent`** (`tools/effect.py`): 도구 호출 하나가 작업공간에 하는 일을 `EffectKind` 하나(+경로)로 선언한다. 기본값은 `UNKNOWN_WORKSPACE_EFFECT`(작업공간 배타, fail-closed)이고, 도구가 override 해 좁히거나 `non_workspace_or_composite = True` 로 `NON_WORKSPACE_OR_COMPOSITE` 를 밝힌다. 지금은 선언만 있고 읽는 곳이 없다(docs/parallel-turns/PORT_DESIGN.md F2 의 효과 락이 읽는다). 분류는 §6.1.
+- **효과 인텐트 `effect_intent`** (`tools/effect.py`): 도구 호출 하나가 작업공간에 하는 일을 `EffectKind` 하나(+경로)로 선언한다. 기본값은 `UNKNOWN_WORKSPACE_EFFECT`(작업공간 배타, fail-closed)이고, 도구가 override 해 좁히거나 `non_workspace_or_composite = True` 로 `NON_WORKSPACE_OR_COMPOSITE` 를 밝힌다. 부수효과 락(`tools/effect_lock.py`, §6.7)이 이 값을 읽어 충돌하는 호출만 직렬화한다. 분류는 §6.1.
 
 ---
 
@@ -773,6 +774,30 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
 2. `action_input` 이 문자열이면 dict 변환 시도
 3. 필수 필드 확인(`missing_fields_message`)
 4. 타입 검증 + 자동 변환(`_try_coerce`): `"30"` → `30`(integer·number), `{}`·`"x"` → `[…]`(array), `42` → `"42"`(string)
+
+### 6.7 부수효과 락 (`tools/effect_lock.py`)
+
+같은 작업공간을 main 과 상주 에이전트 스레드가 동시에 만진다. 락은 프로세스에 하나이고(프로세스 하나 = 작업공간 하나),
+범위는 `run`·`web` 의 `--lock-scope` 가 시작할 때 한 번 정한다(`effect_lock.set_scope`, 기본 `off`).
+
+- **요청 모드**: 인텐트(§4.4)에서 나온다. X(배타) — `is_exclusive` 인 인텐트, 하드링크 이름이 여럿인 파일에 쓰기, 락 키를 구하지 못한 경로.
+  W(P) — 경로 쓰기, R(P) — 경로 읽기. `NON_WORKSPACE_OR_COMPOSITE` 는 지나지 않는다. 범위 `workspace` 는 모든 요청을 X 로 만든다.
+- **충돌**: X–X·X–W·W(P)–W(P)·W(P)–R(P). X–R 은 충돌이 아니다 — 읽기는 셸을 기다리지 않고, X 와 겹친 읽기는 그 X 의 이름표를 받는다.
+- **입장**: 대기열을 도착 순서로 훑어, 실행 중인 것과도 앞선 막힌 대기자와도 충돌하지 않는 요청을 들인다 — 먼저 온 충돌 요청을 앞지르지 못한다.
+  읽기는 같은 경로의 쓰기가 실행 중이거나 다음 차례일 때만 기다린다(읽기가 아닌 이유로 막힌 앞선 W(P) 는 지나간다).
+  실행 중인 읽기만 기다리는 W(P) 뒤에는 새 읽기가 선다.
+- **락 키**: 도구가 여는 경로 그대로(프로세스 cwd 기준, `~` 를 펼치지 않는다) → `resolve(strict=False)` → NFC → `casefold`.
+- **자리**: `ToolBridge._invoke_regular` 가 `_execute_tool` 한 번을, `ToolBridge.dispatch_edit_batch` 가 `apply_edits_batch_parts` 한 번을
+  감싼다(묶음의 인텐트는 `edit_file` 의 것). `_invoke_agent` 는 지나지 않는다 — 자식 루프의 잎 호출이 각자 지난다. 훅(Pre/PostToolUse)은 락 밖이다.
+  범위가 `off` 면 브리지는 인텐트도 계산하지 않는다. 정지는 줄 서기 전·기다리는 동안·들어간 직후에 본다. 멈추면 그 호출은 실행되지 않고
+  (`STOPPED_WHILE_WAITING`) PreToolUse 뒤 정지와 같은 계약이다 — 실행 기록·PostToolUse·이력을 남기지 않는다.
+  X 와 겹친 읽기면 결과 끝에 한 줄(`overlap_note`, 사람이 남긴 말보다 앞).
+- **사람을 기다릴 때**: `ConfirmsMixin.ask_confirm` 이 `effect_lock.released()` 로 이 스레드가 쥔 것을 내려놓고, 답이 오면 큐 끝에 다시 선다.
+  다시 서 있는 동안 정지되면 확인은 `STOPPED` 로 끝난다. `confirm.py` 는 `tools/` 보다 아래층이라 락을 모른다.
+- **락 순서**: 이 관문이 가장 바깥이다 — 관문 안에서 도구가 잡는 락(렌더러의 `_lock`, 작업 표의 `JobRegistry._lock`, 쓰기 뒤 색인의 `code_index._BUILD_LOCK` 등)은
+  모두 그 안쪽이다. 관문 구간에는 도구 실행만 있고 ContextManager 를 만지지 않는다(관찰 기록은 놓은 뒤). 관문을 쥔 스레드가 다시
+  관문을 요구하면 `RuntimeError` 다.
+- **밖에 있는 것**: 훅이 실행하는 명령, `shell` 의 백그라운드 작업처럼 떼어 낸 프로세스 — 관문은 시작 호출만 덮는다.
 
 ---
 
@@ -1230,7 +1255,7 @@ AgentLoop.run()
   │   ├─ ToolBridge 실행 경로
   │   │   ├─ PreToolUse
   │   │   ├─ OnAgentStart / OnSkillStart (agent run·스킬)
-  │   │   ├─ 도구 실행
+  │   │   ├─ 도구 실행 (잎 도구는 부수효과 락 안 — §6.7)
   │   │   ├─ OnAgentEnd / OnSkillEnd
   │   │   └─ PostToolUse
   │   └─ OnTurnEnd
