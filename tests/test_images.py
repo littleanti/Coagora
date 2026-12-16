@@ -500,7 +500,50 @@ class TestFreshUploadPath:
         assert a.name.endswith("-shot.png")
         a.write_bytes(b"x")
         b = fresh_upload_path(tmp_path, "shot.png")
-        assert b != a and not b.exists()
+        # 이름은 빈 파일로 잡혀 나온다(배타 생성) — 부르는 쪽이 그 위에 쓴다
+        assert b != a and b.read_bytes() == b"" and a.read_bytes() == b"x"
+
+    def test_the_naming_scheme_is_unchanged(self, tmp_path, monkeypatch):
+        from agent_cli import media
+        from agent_cli.media import UPLOAD_DIR, fresh_upload_path
+
+        monkeypatch.setattr(media.time, "time", lambda: 1700000000.5)
+        names = [fresh_upload_path(tmp_path, "a.png").name for _ in range(3)]
+        assert names == ["1700000000-a.png", "1700000000-2-a.png", "1700000000-3-a.png"]
+        assert sorted(p.name for p in (tmp_path / UPLOAD_DIR).iterdir()) == sorted(
+            names
+        )
+
+    def test_two_uploads_of_one_name_in_one_second_get_two_files(
+        self, tmp_path, monkeypatch
+    ):
+        """같은 초에 같은 이름 두 개 — 두 스레드를 쓰기 직전에 맞세우므로 둘 다 이름을 고른 뒤에야 쓴다.
+        옛 ``while exists`` 는 둘 다 같은 이름을 돌려줘 하나가 다른 하나를 덮었다."""
+        import threading
+
+        from agent_cli import media
+        from agent_cli.media import fresh_upload_path
+
+        monkeypatch.setattr(media.time, "time", lambda: 1700000000.0)
+        meet = threading.Barrier(2, timeout=5)
+        got: list = []
+
+        def upload(body: bytes):
+            dest = fresh_upload_path(tmp_path, "image.png")
+            meet.wait()  # 둘 다 이름을 받았고 아직 아무도 쓰지 않았다
+            dest.write_bytes(body)  # 호출자처럼 잡아 둔 빈 파일 위에 쓴다
+            got.append((dest, body))
+
+        ts = [threading.Thread(target=upload, args=(b,)) for b in (b"A", b"B")]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(10)
+        assert sorted(d.name for d, _ in got) == [
+            "1700000000-2-image.png",
+            "1700000000-image.png",
+        ]
+        assert all(d.read_bytes() == body for d, body in got)
 
 
 class TestInjectedMessageImages:

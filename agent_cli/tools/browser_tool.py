@@ -152,8 +152,14 @@ class BrowserTool(Tool):
         return f"{mode} {rest}".strip()
 
     def effect_intent(self, action_input: dict) -> EffectIntent:
-        """작업공간 배타를 밝힌다 — ``open`` 은 로컬 파일을 읽고 ``screenshot`` 은
-        ``.agent-cli/tmp/`` 에 쓰며, 페이지 동작이 무엇을 내려받을지 미리 알 수 없다."""
+        """작업공간 배타를 밝힌다. 작업공간 파일에 쓰지는 않는다 — 내려받기는 거부하고
+        (``accept_downloads=False``) 프로필은 메모리에만 있으며, 스크린샷은 하니스 임시 자리에
+        잡아 둔 이름(``media.fresh_upload_path``)에 쓴다. 그래도 작업공간 전체 읽기
+        (``WORKSPACE_READ``)로 좁히지 않는다: 로컬 ``file:`` 페이지는 그 파일과 거기서 부르는
+        로컬 파일을 읽지만 원격 페이지는 작업공간을 읽지 않고, 지금 페이지가 어느 쪽인지는 세션
+        상태라(``click``·``back`` 도 로컬 페이지로 갈 수 있다) 인자만 보는 선언이 가르지 못한다 —
+        읽기로 두면 셸과 겹친 원격 페이지 조작에도 "파일들이 바뀌는 중이었을 수 있다" 는 표시가
+        붙는다."""
         return EffectIntent(EffectKind.UNKNOWN_WORKSPACE_EFFECT)
 
     def _run(self, args: dict, *, ctx=None) -> ToolResult:
@@ -224,7 +230,12 @@ class BrowserTool(Tool):
         dest = _media.fresh_upload_path(
             Path.cwd(), "shot.png", subdir=_images.SCREENSHOT_DIR
         )
-        header = session.screenshot(str(dest), full_page=full_page)
+        try:
+            header = session.screenshot(str(dest), full_page=full_page)
+        except BaseException:
+            # 잡아 둔 빈 이름 — 찍지 못했으면 남기지 않는다
+            dest.unlink(missing_ok=True)
+            raise
         ref = _media.make_ref(dest)
         # 그림이 보이는지는 공급자 경계가 사실대로 붙인다(못 보는 모델엔 "image not shown").
         info = f"{header} — {ref.mime}, {ref.bytes:,} bytes, saved to {ref.path}."

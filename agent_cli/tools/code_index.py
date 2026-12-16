@@ -1072,10 +1072,23 @@ class CodeIndexTool(Tool):
         return [p] if isinstance(p, str) and p else []
 
     def effect_intent(self, action_input: dict) -> EffectIntent:
-        """작업공간 배타를 밝힌다 — 질의 중 지연 갱신이 ``.agent-cli/code_index.db``
-        에 쓰고, 경로 없는 모드도 있다. 자체 빌드 락은 인덱스 쓰기끼리만 막을 뿐
-        셸·다른 도구의 효과와는 맞추지 못한다."""
-        return EffectIntent(EffectKind.UNKNOWN_WORKSPACE_EFFECT)
+        """작업공간 전체 읽기 — 질의마다 증분 갱신(``build``)이 색인 대상 파일을 훑으므로
+        어느 경로를 읽을지 미리 모른다. 쓰기를 막지 않아도 되는 까닭 셋:
+
+        - 부수효과 락이 켜지면 파일 도구의 쓰기는 교체다(``fsio.write_target``). ``build`` 는
+          파일 하나를 한 번만 읽어(``raw_of``) sha1 과 파싱에 같이 쓰므로 옛 파일이나 새 파일 중
+          하나를 통째로 본다. 교체 대신 바로 쓰는 경우가 있다 — 하드링크 파일의 쓰기는 배타라
+          겹치면 표시가 붙지만, 다른 사용자의 파일이나 그룹·권한을 옮길 수 없거나 tmp 를 만들 수
+          없거나 교체가 거절된 파일은
+          경로 쓰기 그대로라 그 질의가 반쯤 쓴 파일을 표시 없이 읽을 수 있다. 틀리는 것은 그 질의의 결과뿐이다(아래).
+        - ``write_file``·``edit_file`` 은 쓴 뒤 그 파일을 다시 색인한다(``post_hook``) — 옛 내용을
+          색인한 질의가 있었어도 쓰기 끝에 바로잡힌다. ``fetch`` 의 ``download_to`` 는 다시 색인하지
+          않지만 다음 질의의 ``build`` 가 크기·mtime 으로 바뀐 파일을 다시 읽는다.
+        - 색인 DB 쓰기는 이 프로세스 안에서 ``_BUILD_LOCK`` 이 직렬화한다(``_ensure_index``·
+          ``post_hook`` 둘 다 그 안에서 ``build``). DB 교체 자체도 원자다(``write_sqlite_index``).
+
+        셸과 겹친 질의는 기다리지 않고 결과에 표시가 붙는다. 범위 ``workspace`` 에서는 배타다."""
+        return EffectIntent(EffectKind.WORKSPACE_READ)
 
     def summary_arg(self, action_input: dict) -> str:
         std = self.strip_prefix(action_input)

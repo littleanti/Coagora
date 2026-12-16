@@ -30,6 +30,7 @@ from agent_cli.loop.tool_bridge import ToolBridge
 from agent_cli.mcp.adapter import McpTool
 from agent_cli.render.minimal import MinimalRenderer
 from agent_cli.tools import TOOLS, _confine, effect_lock, shell
+from agent_cli.tools.code_index import CodeIndexTool
 from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.read_file import compute_line_hash
 from agent_cli.tools.result import ToolResult
@@ -43,6 +44,7 @@ R = EffectIntent(EffectKind.FILE_READ, "a.py")
 R2 = EffectIntent(EffectKind.FILE_READ, "b.py")
 SH = EffectIntent(EffectKind.SHELL)
 UNK = EffectIntent(EffectKind.UNKNOWN_WORKSPACE_EFFECT)
+WSR = EffectIntent(EffectKind.WORKSPACE_READ)
 NON_WS = EffectIntent(EffectKind.NON_WORKSPACE_OR_COMPOSITE)
 
 
@@ -192,6 +194,12 @@ class TestCompatibilityMatrix:
     def test_a_read_never_waits_for_shell(self):
         _passes(SH, R)
         _passes(R, SH)
+
+    def test_a_workspace_read_conflicts_with_nothing(self):
+        """키 없는 읽기 — 어떤 쓰기·배타 효과·읽기와도 서로 기다리지 않는다."""
+        for other in (W, R, SH, UNK, WSR):
+            _passes(other, WSR)
+            _passes(WSR, other)
 
     def test_delete_package_and_unknown_are_exclusive(self):
         for intent in (
@@ -368,6 +376,27 @@ class TestAdmission:
         assert _clean()
 
 
+class TestWorkspaceReadAdmission:
+    def test_it_passes_writes_queued_on_a_path(self):
+        w = _holding(W)
+        q = _queued(W, 1)
+        r = _holding(WSR)  # 막힌 쓰기도, 돌고 있는 쓰기도 기다리지 않는다
+        r.finish()
+        w.finish()
+        assert q.entered.wait(5)
+        q.finish()
+
+    def test_it_passes_a_waiting_shell(self):
+        w = _holding(W)
+        x = _queued(SH, 1)
+        r = _holding(WSR)
+        r.finish()
+        w.finish()
+        assert x.entered.wait(5)
+        x.finish()
+        assert _clean()
+
+
 class TestReadOverlap:
     def test_a_shell_admitted_during_a_read_marks_that_read(self):
         r = _holding(R)
@@ -385,6 +414,25 @@ class TestReadOverlap:
         r.finish()
         assert r.handle.overlap == "first"
 
+    def test_a_workspace_read_is_marked_like_a_path_read(self):
+        x = _holding(SH, holder="`shell` (main)")
+        r = _holding(WSR)
+        r.finish()
+        x.finish()
+        assert r.handle.overlap == "`shell` (main)"
+        r2 = _holding(WSR)
+        x2 = _holding(SH, holder="`shell` (agent:k1)")
+        x2.finish()
+        r2.finish()
+        assert r2.handle.overlap == "`shell` (agent:k1)"
+
+    def test_a_workspace_read_beside_a_path_write_has_no_overlap(self):
+        w = _holding(W)
+        r = _holding(WSR)
+        r.finish()
+        w.finish()
+        assert r.handle.overlap == ""
+
     def test_a_read_alone_has_no_overlap(self):
         with effect_lock.hold(R) as h:
             pass
@@ -396,6 +444,26 @@ class TestReadOverlap:
             "[Read while `shell` (main) was running — the file may have been "
             "changing; read it again if that matters.]"
         )
+
+    def test_a_workspace_read_has_its_own_wording(self):
+        assert effect_lock.overlap_note("`shell` (main)", files=True) == (
+            "[Read while `shell` (main) was running — files may have been "
+            "changing; run it again if that matters.]"
+        )
+        x = _holding(SH, holder="`shell` (main)")
+        path_read, ws_read = _holding(R), _holding(WSR)
+        path_read.finish()
+        ws_read.finish()
+        x.finish()
+        assert path_read.handle.note == effect_lock.overlap_note("`shell` (main)")
+        assert ws_read.handle.note == effect_lock.overlap_note(
+            "`shell` (main)", files=True
+        )
+
+    def test_no_overlap_no_note(self):
+        with effect_lock.hold(WSR) as h:
+            pass
+        assert h.note == ""
 
 
 # ── 범위 ───────────────────────────────────────────────
@@ -423,6 +491,8 @@ class TestScopes:
         _blocks(W, W2)
         _blocks(R, R2)
         _blocks(SH, R)
+        _blocks(WSR, W2)
+        _blocks(W2, WSR)
 
     def test_unknown_workspace_effect_fails_closed(self):
         _blocks(UNK, UNK)
@@ -770,6 +840,62 @@ class TestLoopIntegration:
         t.join(5)
         assert out[0].output == "shell done"  # 셸 결과에는 표시가 없다
 
+    def _stub_index(self, monkeypatch) -> list:
+        ran: list = []
+
+        def run(tool, args, *, ctx=None):
+            ran.append(args)
+            return ToolResult(True, output="index result")
+
+        monkeypatch.setattr(CodeIndexTool, "_run", run)
+        return ran
+
+    def test_code_index_enters_beside_a_running_path_write(self, monkeypatch):
+        ran = self._stub_index(monkeypatch)
+        w = _holding(EffectIntent(EffectKind.FILE_WRITE, "a.py"))
+        res = _bridge()._dispatch_tool_with_hooks(
+            "code_index", {"mode": "list", "path": "a.py"}
+        )
+        assert res.success and res.output == "index result"  # 표시 없음
+        assert len(ran) == 1 and effect_lock.running_count() == 1
+        w.finish()
+        assert _clean()
+
+    def test_code_index_does_not_wait_for_shell_and_carries_the_note(self, monkeypatch):
+        self._stub_index(monkeypatch)
+        sh = _BlockingShell(monkeypatch)
+        t, out = _in_thread(
+            _bridge()._dispatch_tool_with_hooks, "shell", {"command": "make"}
+        )
+        assert sh.entered.wait(5)
+        res = _bridge()._dispatch_tool_with_hooks(
+            "code_index", {"mode": "lookup", "name": "f"}
+        )
+        assert res.success
+        assert res.output == (
+            "index result\n" + effect_lock.overlap_note("`shell` (main)", files=True)
+        )
+        assert "files may have been changing; run it again" in res.output
+        sh.release.set()
+        t.join(5)
+        assert out[0].output == "shell done"
+
+    def test_code_index_is_exclusive_under_workspace(self, monkeypatch):
+        effect_lock.set_scope("workspace")
+        ran = self._stub_index(monkeypatch)
+        w = _holding(EffectIntent(EffectKind.FILE_WRITE, "b.py"))
+        t, out = _in_thread(
+            _bridge()._dispatch_tool_with_hooks,
+            "code_index",
+            {"mode": "lookup", "name": "f"},
+        )
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        assert ran == []
+        w.finish()
+        t.join(5)
+        assert out[0].success and out[0].output == "index result"
+        assert len(ran) == 1 and _clean()
+
     def test_a_read_alone_carries_no_note(self):
         Path("a.txt").write_text("one\n", encoding="utf-8")
         res = _bridge()._dispatch_tool_with_hooks("read_file", {"path": "a.txt"})
@@ -1018,14 +1144,16 @@ class TestResidentAgents:
         target.write_text("a\nb\nc\nd\n", encoding="utf-8")
         meet = _Meet()
 
-        class _MeetingPath(type(Path())):
-            def write_text(self, *a, **kw):
-                if Path(self) != target:
-                    return super().write_text(*a, **kw)
-                with meet.write():
-                    return super().write_text(*a, **kw)
+        real_write = edit_file.write_target
 
-        monkeypatch.setattr(edit_file, "Path", _MeetingPath)
+        def meeting_write(path, data, **kw):
+            # 쓰기 직전의 만남 — 락 off 는 바로 쓰기, conflict 는 교체지만 둘 다 이 한 자리를 지난다
+            if Path(path) != target:
+                return real_write(path, data, **kw)
+            with meet.write():
+                return real_write(path, data, **kw)
+
+        monkeypatch.setattr(edit_file, "write_target", meeting_write)
         provider = _TwoEditors(
             target,
             {

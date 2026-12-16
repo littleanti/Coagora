@@ -30,9 +30,11 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import requests
 
+from agent_cli.fsio import reserve_first_free, write_target
 from agent_cli.net_errors import exception_chain as _chain
 from agent_cli.net_errors import one_line as _one_line
 from agent_cli.net_errors import tls_detail as _tls_detail
+from agent_cli.tools import effect_lock
 from agent_cli.tools.base import Tool
 from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.result import ToolResult
@@ -662,7 +664,11 @@ def _auto_dest(url: str, content_type: str) -> Path:
     """바이너리 자동 저장 경로 — URL 경로의 마지막 조각, 없거나 이미 있으면
     번호를 붙인다. 이름 끝이 content-type 의 확장자가 아니면 붙인다 —
     arXiv ``/pdf/1706.03762`` 는 ``1706.03762.pdf`` (``.03762`` 는 확장자가
-    아니다). ``application/octet-stream`` 은 아무것도 말하지 않아 이름 그대로."""
+    아니다). ``application/octet-stream`` 은 아무것도 말하지 않아 이름 그대로.
+
+    이름은 ``fsio.reserve_first_free`` 로 잡는다 — 빈 파일이 생기고, 같은 이름을 고른
+    동시 호출(같은 URL 두 번)은 다음 번호로 간다. 이 자리는 하니스 임시 자리라 부수효과
+    락 밖이다. 폴더를 만들거나 이름을 잡지 못하면 ``OSError``."""
     seg = unquote(urlparse(url).path.rstrip("/").rsplit("/", 1)[-1])
     name = re.sub(r"[^\w.-]+", "_", seg).lstrip(".") or "download"
     ct = content_type.split(";", 1)[0].strip().lower()
@@ -676,12 +682,16 @@ def _auto_dest(url: str, content_type: str) -> Path:
         suffix = f".{ext}"
     else:
         stem, suffix = name, ""
-    dest = DOWNLOAD_DIR / f"{stem}{suffix}"
-    n = 1
-    while dest.exists():
-        dest = DOWNLOAD_DIR / f"{stem}-{n}{suffix}"
-        n += 1
-    return dest
+    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+    def names():
+        yield DOWNLOAD_DIR / f"{stem}{suffix}"
+        n = 0
+        while True:
+            n += 1
+            yield DOWNLOAD_DIR / f"{stem}-{n}{suffix}"
+
+    return reserve_first_free(names())
 
 
 def _excerpt(data: bytes) -> str | None:
@@ -700,10 +710,13 @@ def _excerpt(data: bytes) -> str | None:
 
 
 def _save(data: bytes, dest: Path, url: str, content_type: str, *, asked: bool):
-    """``data`` 를 ``dest`` 에 쓰고 결과 문구를 돌려준다 — (문구, 실패 문구)."""
+    """``data`` 를 ``dest`` 에 쓰고 결과 문구를 돌려준다 — (문구, 실패 문구).
+
+    ``asked`` 면 모델이 고른 경로(``download_to``)라 경로 쓰기다 — 부수효과 락이 켜졌으면
+    교체로 쓴다(``fsio`` 패턴 3). 자동 저장은 :func:`_auto_dest` 가 잡아 둔 이름에 바로 쓴다."""
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
+        write_target(dest, data, replace=asked and effect_lock.get_scope() != "off")
     except OSError as e:
         return "", f"Could not save {url} to {dest}: {e}"
     ct = content_type.split(";", 1)[0].strip() or "unknown type"
@@ -718,6 +731,16 @@ def _save(data: bytes, dest: Path, url: str, content_type: str, *, asked: bool):
     if excerpt:
         note += f"\n\nFirst lines:\n{excerpt}"
     return note, None
+
+
+def _save_auto(data: bytes, url: str, final: str, content_type: str):
+    """자동 저장 — ``final``(돌아간 뒤의 주소)로 이름을 잡고 :func:`_save` 로 쓴다.
+    이름을 잡지 못한 것도 저장 실패 문구다."""
+    try:
+        dest = _auto_dest(final, content_type)
+    except OSError as e:
+        return "", f"Could not save {url} to {DOWNLOAD_DIR}: {e}"
+    return _save(data, dest, url, content_type, asked=False)
 
 
 def _download(
@@ -765,10 +788,7 @@ def _fetch_single(
     content_type = resp.headers.get("content-type", "")
     kind = _body_kind(content_type)
     if kind is None:
-        data = resp.content or b""
-        dest = _auto_dest(_final_url(resp, url), content_type)
-        note, err = _save(data, dest, url, content_type, asked=False)
-        return note, err
+        return _save_auto(resp.content or b"", url, _final_url(resp, url), content_type)
 
     text = _decode(resp, content_type, kind)
     if kind == "json":
@@ -787,9 +807,7 @@ def _fetch_single(
         try:
             return raw.decode("utf-8"), None
         except UnicodeDecodeError:  # 바이너리 파일 — 깨진 글자 대신 내려받는다
-            dest = _auto_dest(_final_url(resp, url), "")
-            note, err = _save(raw, dest, url, "", asked=False)
-            return note, err
+            return _save_auto(raw, url, _final_url(resp, url), "")
 
     # 본문은 자르지 않는다(v10.56.2). 종전엔 페이지마다 20만 자에서 **표시 없이**
     # 잘랐다 — 줄바꿈한 JSON 은 중간에서 끊겨 깨진 채로(PyPI `requests` 193KB),

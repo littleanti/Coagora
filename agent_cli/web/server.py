@@ -1448,7 +1448,12 @@ def create_app(server: WebServer) -> FastAPI:
         dest = await loop.run_in_executor(
             None, _media.fresh_upload_path, server.workspace, name
         )
-        await _stream_body_to(request, dest)
+        try:
+            await _stream_body_to(request, dest)
+        except BaseException:
+            # 잡아 둔 빈 이름 — 끊긴 업로드는 아무것도 남기지 않는다. 취소 중이라 await 없이 지운다
+            dest.unlink(missing_ok=True)
+            raise
         try:
             ref = await loop.run_in_executor(None, _media.make_ref, dest)
         except ValueError as e:

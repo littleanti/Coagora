@@ -9,13 +9,16 @@
 - **X(배타)**: ``is_exclusive`` 인 인텐트(``SHELL``·``FILE_DELETE``·``PACKAGE``·``UNKNOWN_WORKSPACE_EFFECT``·빈 경로),
   하드링크 이름이 여럿인 파일(``st_nlink > 1``)에 쓰기, 락 키를 구하지 못한 경로.
 - **W(P)**: 키를 구한 경로 P 에 ``FILE_WRITE``. **R(P)**: 키를 구한 경로 P 의 ``FILE_READ``.
+- **R(키 없음)**: ``WORKSPACE_READ`` — 작업공간을 통째로 읽는 요청(``code_index``). 키가 빈 문자열이라 어떤 W(P) 의
+  키와도 같지 않다 — 아무것도 기다리지 않고 아무것도 이것을 기다리지 않는다. 읽기이므로 X 와 겹치면 표시를 받는다.
 - ``NON_WORKSPACE_OR_COMPOSITE`` 는 관문을 지나지 않는다 — 합성 도구(``agent``·``run_skill``)의 자식 잎 호출이
   스스로 관문을 지나므로 부모가 잡으면 교착이다.
 
 범위 ``workspace`` 는 관문을 지나는 모든 요청(읽기 포함)을 X 로 만든다. 범위 ``off``(기본)는 아무것도 하지 않고
 상태도 만들지 않는다 — 브리지는 그때 인텐트조차 계산하지 않는다.
 
-충돌(대칭): X–X, X–W, W(P)–W(P), W(P)–R(P). 충돌 아님: W(P)–W(Q), W(P)–R(Q), R–R, **X–R**.
+충돌(대칭): X–X, X–W, W(P)–W(P), W(P)–R(P). 충돌 아님: W(P)–W(Q), W(P)–R(Q), R–R, **X–R**(키 없는 R 은 그래서 어떤
+요청과도 충돌하지 않는다).
 
 입장(충돌 순서 — 엄격 FIFO 가 아니다): 펌프마다 대기열을 도착 순서로 훑어, 실행 중인 것과도 아직 막혀 있는 앞선
 대기자와도 충돌하지 않는 요청을 들인다(같은 훑기에서 먼저 들어간 것은 뒤의 것에게 실행 중이다). 먼저 온 충돌
@@ -25,7 +28,8 @@
 R(P) 가 그 뒤에 선다 — 읽기가 쓰기를 굶기지 못한다. 단단함은 펌프마다 새로 따지고 저장하지 않는다.
 
 읽기는 X 를 기다리지 않는다. 그래서 X 가 도는 중에 들어간 읽기, 또는 읽기가 도는 중에 들어간 X 가 있으면 그
-읽기에 X 의 이름표를 남긴다(첫 것). 브리지가 그 읽기의 결과 끝에 :func:`overlap_note` 한 줄을 붙인다.
+읽기에 X 의 이름표를 남긴다(첫 것). 브리지가 그 읽기의 결과 끝에 ``Hold.note`` 한 줄을 붙인다 — 경로 읽기는 "그
+파일", 키 없는 읽기는 "파일들 … 다시 실행" 문구다(:func:`overlap_note`).
 
 락 키(:func:`lock_key`): 도구가 여는 경로 그대로(프로세스 cwd 기준, ``~`` 를 펼치지 않는다 — 파일 도구들이
 ``Path(path)``·``open(path)`` 로 연다) → ``resolve(strict=False)`` → NFC → ``casefold``. 늘 접는다 — 대소문자를 구분하지 않는 파일시스템에서 아직 없는 파일의 ``NEW.md``·``new.md`` 가 같은
@@ -68,6 +72,11 @@ OVERLAP_NOTE = (
     "[Read while {holder} was running — the file may have been changing; "
     "read it again if that matters.]"
 )
+#: 같은 한 줄의 작업공간 전체 읽기(키 없는 R — ``code_index``) 판 — 파일 하나가 아니라 질의 하나다
+OVERLAP_NOTE_FILES = (
+    "[Read while {holder} was running — files may have been changing; "
+    "run it again if that matters.]"
+)
 
 _NESTED = (
     "effect lock: this thread already holds the workspace lock — a gated tool "
@@ -100,6 +109,13 @@ class Hold:
     overlap: str = ""
     admitted: threading.Event = field(default_factory=threading.Event)
 
+    @property
+    def note(self) -> str:
+        """결과 끝에 붙일 한 줄 — 겹친 X 가 없으면 ``""``. 문구는 :func:`overlap_note` 가 고른다."""
+        if not self.overlap:
+            return ""
+        return overlap_note(self.overlap, files=self.mode == _R and not self.key)
+
 
 def set_scope(scope: str) -> None:
     """범위를 정한다. 모르는 값은 ``ValueError`` — 조용히 다른 범위로 떨어지지 않는다."""
@@ -121,8 +137,9 @@ def lock_key(path: str) -> str:
     return "" if resolved is None else _fold(resolved)
 
 
-def overlap_note(holder: str) -> str:
-    return OVERLAP_NOTE.format(holder=holder)
+def overlap_note(holder: str, *, files: bool = False) -> str:
+    """겹침 표시 한 줄 — ``files`` 면 작업공간 전체 읽기의 문구(파일 여럿, 다시 실행)."""
+    return (OVERLAP_NOTE_FILES if files else OVERLAP_NOTE).format(holder=holder)
 
 
 @contextmanager
@@ -213,6 +230,9 @@ def _resolve(path: str) -> Path | None:
 def _mode_of(intent: EffectIntent) -> tuple[str, str]:
     if _scope == "workspace" or intent.is_exclusive:
         return _X, ""
+    if intent.kind is EffectKind.WORKSPACE_READ:
+        # 키 없는 읽기 — W 의 키는 늘 비어 있지 않으니 어떤 쓰기와도 맞물리지 않는다
+        return _R, ""
     resolved = _resolve(intent.path)
     if resolved is None:
         return _X, ""

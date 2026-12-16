@@ -3,6 +3,7 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
@@ -781,6 +782,54 @@ class TestDownload:
             url="https://e.com/a.tar.gz",
         )
         assert "downloads/a.tar.gz" in c  # octet-stream 은 이름 그대로
+
+    def test_two_saves_of_one_url_at_once_get_their_own_files(
+        self, tmp_path, monkeypatch
+    ):
+        """같은 URL 두 번이 동시에 이름을 고른다 — 두 스레드를 쓰기 직전에 맞세우므로 둘 다 이름을 고른 뒤에야
+        쓴다. 이름을 배타 생성으로 잡으니 하나는 다음 번호로 간다(옛 ``while exists`` 였으면 둘 다 ``x.pdf``)."""
+        from agent_cli.tools import fetch as fetch_mod
+
+        monkeypatch.chdir(tmp_path)
+        meet = threading.Barrier(2, timeout=5)
+        real_write = fetch_mod.write_target
+
+        def write_after_both_chose(dest, data, **kw):
+            meet.wait()
+            return real_write(dest, data, **kw)
+
+        monkeypatch.setattr(fetch_mod, "write_target", write_after_both_chose)
+        out: dict[str, tuple] = {}
+
+        def save(body: bytes):
+            out[body.decode()] = fetch_mod._save_auto(
+                body, "https://e.com/x.pdf", "https://e.com/x.pdf", "application/pdf"
+            )
+
+        ts = [threading.Thread(target=save, args=(b,)) for b in (b"AAAA", b"BBBB")]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(10)
+        downloads = tmp_path / ".agent-cli/tmp/downloads"
+        assert sorted(p.name for p in downloads.iterdir()) == ["x-1.pdf", "x.pdf"]
+        assert sorted(p.read_bytes() for p in downloads.iterdir()) == [
+            b"AAAA",
+            b"BBBB",
+        ]
+        for body, (note, err) in out.items():
+            assert err is None
+            name = note.split("→ ", 1)[1].split(" (", 1)[0]
+            assert Path(name).read_bytes() == body.encode()
+
+    def test_auto_save_reports_a_folder_it_cannot_make(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".agent-cli").write_text("not a folder", encoding="utf-8")
+        c, err = _get(_resp("image/png", b"\x89PNG\xff"), url="https://e.com/a.png")
+        assert c == ""
+        assert err.startswith(
+            "Could not save https://e.com/a.png to .agent-cli/tmp/downloads: "
+        )
 
     def test_touched_paths_names_the_target(self):
         t = FetchTool()

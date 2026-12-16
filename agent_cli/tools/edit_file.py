@@ -15,6 +15,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import ClassVar
 
+from agent_cli.fsio import write_target
+from agent_cli.tools import effect_lock
 from agent_cli.tools._change_echo import render_change_echo
 from agent_cli.tools.base import Tool
 from agent_cli.tools.effect import EffectIntent, EffectKind
@@ -396,7 +398,8 @@ def apply_edits_batch_parts(
             part["content"] += "\n\n" + msg
         return ToolResult(True, output=msg), parts
     try:
-        Path(path).write_text(result_text, encoding="utf-8")
+        # 부수효과 락이 켜졌으면 교체로 — 밖의 독자가 쓰는 중간을 보지 않는다(``fsio`` 패턴 3)
+        write_target(Path(path), result_text, replace=effect_lock.get_scope() != "off")
     except Exception as e:
         return _all(f'edit_file: cannot write "{path}": {e}')
 

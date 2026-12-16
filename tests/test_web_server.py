@@ -3440,6 +3440,26 @@ class TestImageUpload:
         uploads = tmp_path / ".agent-cli" / "tmp" / "uploads"
         assert not uploads.exists() or not list(uploads.iterdir())
 
+    def test_a_broken_upload_leaves_no_empty_file(
+        self, server_and_client, tmp_path, monkeypatch
+    ):
+        """이름은 빈 파일로 잡아 둔다 — 본문을 받지 못하면(끊긴 업로드) 그 빈 파일도 남기지 않는다."""
+        import agent_cli.web.server as server_mod
+
+        server, _, client = server_and_client
+        self._setup(server, tmp_path)
+
+        async def broken(request, dest):
+            raise OSError("client went away")
+
+        monkeypatch.setattr(server_mod, "_stream_body_to", broken)
+        with pytest.raises(OSError, match="client went away"):
+            client.post(
+                "/api/media/upload?token=testtoken&name=a.png", content=_png_bytes()
+            )
+        uploads = tmp_path / ".agent-cli" / "tmp" / "uploads"
+        assert list(uploads.iterdir()) == []
+
     def test_name_must_be_one_segment(self, server_and_client, tmp_path):
         server, _, client = server_and_client
         self._setup(server, tmp_path)

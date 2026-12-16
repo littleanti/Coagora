@@ -6,6 +6,8 @@ import difflib
 from pathlib import Path
 from typing import ClassVar
 
+from agent_cli.fsio import write_target
+from agent_cli.tools import effect_lock
 from agent_cli.tools._change_echo import render_change_echo
 from agent_cli.tools.base import Tool
 from agent_cli.tools.effect import EffectIntent, EffectKind
@@ -105,7 +107,8 @@ def tool_write_file(args: dict, *, owner: str = "main", stopped=None) -> ToolRes
         # Judge small-overwrite BEFORE writing — the old content is gone after.
         is_small, old_content, nudge = _small_overwrite_analysis(path, content)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        # 부수효과 락이 켜졌으면 교체로 — 밖의 독자가 쓰는 중간을 보지 않는다(``fsio`` 패턴 3)
+        write_target(p, content, replace=effect_lock.get_scope() != "off")
         all_lines = content.split("\n")
         total = len(all_lines)
         header = f"File saved: {path} ({total} lines, {len(content):,} bytes)"

@@ -12,6 +12,7 @@
 ``is_exclusive`` 의 뜻:
 
     FILE_WRITE/READ(비어 있지 않은 경로)                   : 경로 단위(락이 쓰기·읽기로 나눈다)
+    WORKSPACE_READ                                        : 경로 없는 읽기(락이 아무것과도 맞물리지 않게 둔다)
     그 밖(SHELL/PACKAGE/FILE_DELETE/UNKNOWN_WORKSPACE_EFFECT): 작업공간 배타
     NON_WORKSPACE_OR_COMPOSITE                            : 락 대상 아님
 
@@ -40,6 +41,10 @@ class EffectKind(str, Enum):
 
     FILE_READ = "FILE_READ"
     FILE_WRITE = "FILE_WRITE"
+    #: 작업공간을 통째로 읽는다 — 어떤 경로를 읽을지 미리 모른다(``code_index``). 작업공간을
+    #: 바꾸지 않으므로 배타가 아니다: 락에서 아무것도 기다리지 않고 아무것도 이것을 기다리지
+    #: 않으며, 배타 효과와 겹치면 경로 읽기처럼 결과에 표시가 붙는다.
+    WORKSPACE_READ = "WORKSPACE_READ"
     FILE_DELETE = "FILE_DELETE"
     SHELL = "SHELL"
     PACKAGE = "PACKAGE"
@@ -69,7 +74,11 @@ class EffectIntent:
 
         경로 단위 병렬은 ``FILE_READ``·``FILE_WRITE`` 가 **비어 있지 않은** 경로를
         가질 때만이다. 빈 경로는 락 키로 믿을 수 없어 배타로 떨어진다.
+        ``WORKSPACE_READ`` 는 처음부터 경로가 없는 읽기라 배타가 아니다.
         """
         if self.kind in (EffectKind.FILE_READ, EffectKind.FILE_WRITE):
             return not self.path.strip()
-        return self.kind is not EffectKind.NON_WORKSPACE_OR_COMPOSITE
+        return self.kind not in (
+            EffectKind.NON_WORKSPACE_OR_COMPOSITE,
+            EffectKind.WORKSPACE_READ,
+        )

@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_cli import images, paths, video
+from agent_cli.fsio import reserve_first_free
 from agent_cli.paths import display_path
 
 #: 사용자가 건넨 파일(CLI ``--image`` 의 워크스페이스 밖 파일, 웹 업로드)을 들여오는
@@ -378,18 +379,25 @@ def stage_upload(src: str | Path, workspace: Path | None = None) -> MediaRef:
 
 
 def fresh_upload_path(workspace: Path, name: str, *, subdir: str = UPLOAD_DIR) -> Path:
-    """``<workspace>/<subdir>/<epoch>-<name>`` — 비어 있는 새 자리(디렉토리는
-    만든다). CLI ``--image`` 복사와 웹 업로드는 ``UPLOAD_DIR``, browser 스크린샷은
-    ``images.SCREENSHOT_DIR``, MCP 그림은 ``images.MCP_IMAGE_DIR`` — 전부 같은 규칙으로
-    이름을 짓는다; ``name`` 은 호출자가 한 조각(경로 없음)으로 준다."""
+    """``<workspace>/<subdir>/<epoch>-<name>`` — 빈 파일로 잡아 둔 새 자리(디렉토리는
+    만든다). 이미 있으면 ``<epoch>-2-<name>``, ``-3-`` …. CLI ``--image`` 복사와 웹 업로드는
+    ``UPLOAD_DIR``, browser 스크린샷은 ``images.SCREENSHOT_DIR``, MCP 그림은
+    ``images.MCP_IMAGE_DIR`` — 전부 같은 규칙으로 이름을 짓는다; ``name`` 은 호출자가 한
+    조각(경로 없음)으로 준다.
+
+    이름은 ``fsio.reserve_first_free`` 로 잡는다 — 같은 초에 같은 이름을 올린 두 호출이 서로를
+    덮지 않는다. 부르는 쪽은 그 빈 파일에 쓰고, 쓰기 전에 실패하면 지운다."""
     dest_dir = workspace / subdir
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / f"{int(time.time())}-{name}"
-    n = 1
-    while dest.exists():
-        n += 1
-        dest = dest_dir / f"{int(time.time())}-{n}-{name}"
-    return dest
+
+    def names():
+        yield dest_dir / f"{int(time.time())}-{name}"
+        n = 1
+        while True:
+            n += 1
+            yield dest_dir / f"{int(time.time())}-{n}-{name}"
+
+    return reserve_first_free(names())
 
 
 # ── 토큰 ──────────────────────────────────────────────────────────

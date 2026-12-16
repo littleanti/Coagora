@@ -1424,6 +1424,23 @@ class TestScreenshot:
         assert r2.success and "(full page)" in r2.output
         assert ("screenshot", True) in page.actions
 
+    def test_a_failed_shot_leaves_no_empty_file(self, monkeypatch, fake, tmp_path):
+        """이름은 빈 파일로 잡아 둔다(``media.fresh_upload_path``) — 찍지 못하면 지운다."""
+        session, page = fake
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(B, "get_browser", lambda create=False: session)
+        t = TOOLS["browser"]
+        t.run({"mode": "open", "url": "http://shop.test/"})
+
+        def broken(*, path, full_page=False):
+            raise RuntimeError("Target page, context or browser has been closed")
+
+        monkeypatch.setattr(page, "screenshot", broken)
+        r = t.run({"mode": "screenshot"})
+        assert not r.success
+        shots = tmp_path / ".agent-cli" / "tmp" / "screenshots"
+        assert list(shots.iterdir()) == []
+
     def test_before_open_is_an_observation(self, monkeypatch):
         monkeypatch.setattr(B, "_SESSION", None)
         r = TOOLS["browser"].run({"mode": "screenshot"})

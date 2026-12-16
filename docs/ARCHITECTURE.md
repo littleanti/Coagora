@@ -70,7 +70,7 @@ agent_cli/
 ├── knobs.py                 세션 노브 선언 `KNOBS` 하나에서 env·CLI 플래그·web 칩 표면을 파생 (docs/knobs/DESIGN.md)
 ├── constants.py             공용 상수와 작은 판정 함수(`parse_duration`·`format_duration`·`open_debts`·env 노브 읽기)
 ├── paths.py                 `.agent-cli` 경로의 단일 소스 — 프로젝트·유저·세션·그림 보관소·스크래치 디렉터리, 모델에게 보이는 경로 표기(`display_path`)
-├── fsio.py                  파일 저장 패턴 셋의 소유자 — 원자 교체(`atomic_write_*`)·가드 append(`append_line`)
+├── fsio.py                  파일 저장 패턴 셋과 이름 잡기의 소유자 — 원자 교체(`atomic_write_*`)·가드 append(`append_line`)·도구 대상 쓰기(`write_target` — 바로 쓰기, 부수효과 락이 켜졌으면 교체)·하니스가 짓는 새 파일 이름의 배타 생성(`reserve_first_free`)
 ├── resource_loader.py       여러 경로에서 frontmatter 있는 .md 를 우선순위로 찾는 `ResourceLoader` (스킬·에이전트·지시사항)
 ├── extras.py                선택 의존성(extra) 설치 안내 — 빠진 패키지 이름을 설치 메타데이터에서 읽어 직접 댄다
 ├── net_errors.py            `requests` 예외 사슬 순회와 TLS 사유 한 줄 — 도구 층·공급자 층이 같이 쓴다(표준 라이브러리만 import)
@@ -689,7 +689,7 @@ fork 모드 서브에이전트는 부모의 history.jsonl 과 compaction.json �
 
 MCP 도구는 `mcp/adapter.py` 가 `Tool` 로 감싸 `TOOLS` 에 등록한다.
 
-**효과 인텐트**(§4.4): 경로 단위 — `read_file`·`view_image`·`view_video` 는 `FILE_READ(path)`, `write_file`·`edit_file`(줄 삭제 포함)은 `FILE_WRITE(path)`, `fetch` 는 `download_to` 가 있으면 `FILE_WRITE(download_to)` 이고 없으면 `NON_WORKSPACE_OR_COMPOSITE`. 작업공간 배타 — `shell` 은 `SHELL`(경로를 추측하지 않는다), `code_index`·`snapshot`·`browser` 는 `UNKNOWN_WORKSPACE_EFFECT` 를 명시하고, MCP 도구는 기본값으로 같다. 경로가 비어 있으면 `FILE_*` 도 배타다. 나머지(`monitor`·`schedule`·`history`·`memory`·`tool_help`·가상 도구·`agent`)는 `NON_WORKSPACE_OR_COMPOSITE` 다. `tests/test_effect_intent.py` 가 모든 내장 도구의 선언을 강제한다.
+**효과 인텐트**(§4.4): 경로 단위 — `read_file`·`view_image`·`view_video` 는 `FILE_READ(path)`, `write_file`·`edit_file`(줄 삭제 포함)은 `FILE_WRITE(path)`, `fetch` 는 `download_to` 가 있으면 `FILE_WRITE(download_to)` 이고 없으면 `NON_WORKSPACE_OR_COMPOSITE`(바이너리 자동 저장 `.agent-cli/tmp/downloads/` 는 하니스 임시 자리라 분류 밖 — 이름은 `fsio.reserve_first_free` 로 잡는다). 작업공간 전체 읽기 — `code_index` 는 `WORKSPACE_READ`(질의마다 증분 갱신이 색인 대상 파일을 훑어 경로를 미리 모른다; 배타가 아니다). 작업공간 배타 — `shell` 은 `SHELL`(경로를 추측하지 않는다), `snapshot`·`browser` 는 `UNKNOWN_WORKSPACE_EFFECT` 를 명시하고(`browser` 는 작업공간에 쓰지 않지만 지금 페이지가 로컬 파일인지 인자로 알 수 없다), MCP 도구는 기본값으로 같다. 경로가 비어 있으면 `FILE_*` 도 배타다. 나머지(`monitor`·`schedule`·`history`·`memory`·`tool_help`·가상 도구·`agent`)는 `NON_WORKSPACE_OR_COMPOSITE` 다. `tests/test_effect_intent.py` 가 모든 내장 도구의 선언을 강제한다.
 
 ### 6.2 agent 프로파일 로딩
 
@@ -781,8 +781,9 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
 범위는 `run`·`web` 의 `--lock-scope` 가 시작할 때 한 번 정한다(`effect_lock.set_scope`, 기본 `off`).
 
 - **요청 모드**: 인텐트(§4.4)에서 나온다. X(배타) — `is_exclusive` 인 인텐트, 하드링크 이름이 여럿인 파일에 쓰기, 락 키를 구하지 못한 경로.
-  W(P) — 경로 쓰기, R(P) — 경로 읽기. `NON_WORKSPACE_OR_COMPOSITE` 는 지나지 않는다. 범위 `workspace` 는 모든 요청을 X 로 만든다.
+  W(P) — 경로 쓰기, R(P) — 경로 읽기, 키 없는 R — `WORKSPACE_READ`(작업공간 전체 읽기). `NON_WORKSPACE_OR_COMPOSITE` 는 지나지 않는다. 범위 `workspace` 는 모든 요청을 X 로 만든다.
 - **충돌**: X–X·X–W·W(P)–W(P)·W(P)–R(P). X–R 은 충돌이 아니다 — 읽기는 셸을 기다리지 않고, X 와 겹친 읽기는 그 X 의 이름표를 받는다.
+  키 없는 R 은 어떤 W(P) 의 키와도 같지 않아 아무것과도 충돌하지 않는다 — 이름표는 경로 읽기와 같은 길로 받는다.
 - **입장**: 대기열을 도착 순서로 훑어, 실행 중인 것과도 앞선 막힌 대기자와도 충돌하지 않는 요청을 들인다 — 먼저 온 충돌 요청을 앞지르지 못한다.
   읽기는 같은 경로의 쓰기가 실행 중이거나 다음 차례일 때만 기다린다(읽기가 아닌 이유로 막힌 앞선 W(P) 는 지나간다).
   실행 중인 읽기만 기다리는 W(P) 뒤에는 새 읽기가 선다.
@@ -791,13 +792,25 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
   감싼다(묶음의 인텐트는 `edit_file` 의 것). `_invoke_agent` 는 지나지 않는다 — 자식 루프의 잎 호출이 각자 지난다. 훅(Pre/PostToolUse)은 락 밖이다.
   범위가 `off` 면 브리지는 인텐트도 계산하지 않는다. 정지는 줄 서기 전·기다리는 동안·들어간 직후에 본다. 멈추면 그 호출은 실행되지 않고
   (`STOPPED_WHILE_WAITING`) PreToolUse 뒤 정지와 같은 계약이다 — 실행 기록·PostToolUse·이력을 남기지 않는다.
-  X 와 겹친 읽기면 결과 끝에 한 줄(`overlap_note`, 사람이 남긴 말보다 앞).
+  X 와 겹친 읽기면 결과 끝에 `Hold.note` 한 줄(사람이 남긴 말보다 앞) — 문구는 `overlap_note` 가 고른다(경로 읽기는 "그 파일", 키 없는 읽기는 "파일들 … 다시 실행").
 - **사람을 기다릴 때**: `ConfirmsMixin.ask_confirm` 이 `effect_lock.released()` 로 이 스레드가 쥔 것을 내려놓고, 답이 오면 큐 끝에 다시 선다.
   다시 서 있는 동안 정지되면 확인은 `STOPPED` 로 끝난다. `confirm.py` 는 `tools/` 보다 아래층이라 락을 모른다.
 - **락 순서**: 이 관문이 가장 바깥이다 — 관문 안에서 도구가 잡는 락(렌더러의 `_lock`, 작업 표의 `JobRegistry._lock`, 쓰기 뒤 색인의 `code_index._BUILD_LOCK` 등)은
   모두 그 안쪽이다. 관문 구간에는 도구 실행만 있고 ContextManager 를 만지지 않는다(관찰 기록은 놓은 뒤). 관문을 쥔 스레드가 다시
   관문을 요구하면 `RuntimeError` 다.
 - **밖에 있는 것**: 훅이 실행하는 명령, `shell` 의 백그라운드 작업처럼 떼어 낸 프로세스 — 관문은 시작 호출만 덮는다.
+- **쓰기 방식**: 범위가 `off` 가 아니면 `write_file`·`edit_file`(단건·묶음)·`fetch` 의 `download_to` 가 마지막 쓰기를 `fsio.write_target(…, replace=True)`
+  로 한다 — 같은 폴더 tmp 에 쓰고 `os.replace`(symlink 는 실제 파일 자리에서, 그룹과 권한 비트는 옮긴다 — 그룹 먼저, `chown` 이
+  setuid/setgid 를 지울 수 있어서). 규칙은 "off 에서 되는 쓰기는 on 에서도 된다" 다: 있는 파일이 하드링크 이름 여럿·보통 파일 아님·
+  다른 사용자 소유이거나 그룹·권한을 옮길 수 없으면, 그리고 새 파일이든 있는 파일이든 tmp 를 만들 수 없거나(이름 한도 — tmp 이름은
+  14 바이트 길다) 교체가 거절되면(`PermissionError` 는 0.1 초 안에서 다시 해 본 뒤) 바로 쓴다 — off 의 쓰기와 똑같이(쓰다 실패하면 잘린
+  파일이 남을 수 있다). 실패로 내는 것은 off 에서도 실패할 것(쓰기 권한이 없는 대상의 `PermissionError` — 교체하지 않는다 — 와 바로
+  쓰다 난 오류)과 tmp 에 데이터를 쓰지 못한 것(대상은 옛 내용, 새 파일은 생기지 않는다)뿐이다. WSL 의 `/mnt/<드라이브>` 에서는
+  대소문자만 다른 옛 항목의 이름이 호출의 철자가 된다(측정; Windows 에서 바로 돈 NTFS 는 `realpath` 가 디스크의 철자를 돌려줘 옛
+  철자가 남는다).
+  어느 단계가 실패했는지는 교체 구현 하나(`fsio._swap`)가 가르고, 상태 파일(`atomic_write_*`)은 같은 구현을 쓰되 어느 단계든 실패로 낸다.
+  "락이 켜졌는가" 는 도구(`tools/`)가 판단하고 `fsio`(0층)는 락을 모른다. 그래서 `code_index`(키 없는 R)가 교체된 쓰기와 함께 돌아도
+  파일 하나를 옛 것이나 새 것으로 통째로 읽는다(바로 쓴 경우는 그렇지 않다 — 하드링크 쓰기는 X 라 표시가 붙지만 나머지 경우는 표시가 없다).
 
 ---
 

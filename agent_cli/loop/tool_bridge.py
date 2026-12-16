@@ -506,8 +506,8 @@ class ToolBridge:
             holder=f"`{tool_name}` ({run_ctx.owner})",
         ) as held:
             result = _execute_tool(tool_name, tool_input, ctx=run_ctx)
-        if held is not None and held.overlap:
-            result = human_note.attach(result, [effect_lock.overlap_note(held.overlap)])
+        if held is not None and held.note:
+            result = human_note.attach(result, [held.note])
         return result
 
     # ── 4. PostToolUse hooks ───────────────────────────────────────

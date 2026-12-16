@@ -24,6 +24,7 @@ from agent_cli.tools.result import ToolResult
 BUILTIN = {t.name: t for t in _ALL_TOOLS}
 NON_WS = EffectKind.NON_WORKSPACE_OR_COMPOSITE
 UNKNOWN = EffectKind.UNKNOWN_WORKSPACE_EFFECT
+WS_READ = EffectKind.WORKSPACE_READ
 
 
 class _PluginThatForgotIntent(Tool):
@@ -52,7 +53,7 @@ class TestEveryToolDeclares:
         "read_file": EffectKind.FILE_READ,
         "edit_file": EffectKind.FILE_WRITE,
         "write_file": EffectKind.FILE_WRITE,
-        "code_index": UNKNOWN,
+        "code_index": WS_READ,
         "view_image": EffectKind.FILE_READ,
         "view_video": EffectKind.FILE_READ,
         "shell": EffectKind.SHELL,
@@ -116,7 +117,7 @@ class TestDefaultIsExclusive:
             if kind is NON_WS:
                 assert not BUILTIN[name].effect_intent({}).is_exclusive, name
 
-    @pytest.mark.parametrize("name", ["code_index", "snapshot", "browser"])
+    @pytest.mark.parametrize("name", ["snapshot", "browser"])
     def test_explicitly_exclusive_tools(self, name):
         intent = BUILTIN[name].effect_intent({"mode": "restore", "path": "a.py"})
         assert intent == EffectIntent(UNKNOWN)
@@ -124,6 +125,22 @@ class TestDefaultIsExclusive:
 
     def test_wait_is_non_workspace(self):
         assert BUILTIN["wait"].effect_intent({}) == EffectIntent(NON_WS)
+
+
+class TestWorkspaceRead:
+    """``code_index`` 는 작업공간을 통째로 읽는다 — 경로가 없고 배타도 아니다(F2.1)."""
+
+    @pytest.mark.parametrize(
+        "args", [{}, {"mode": "lookup", "name": "f"}, {"mode": "list", "path": "a.py"}]
+    )
+    def test_code_index_reads_the_workspace_whatever_the_mode(self, args):
+        intent = BUILTIN["code_index"].effect_intent(args)
+        assert intent == EffectIntent(WS_READ)
+        assert not intent.is_exclusive
+
+    def test_only_code_index_declares_it(self):
+        got = [n for n, k in TestEveryToolDeclares.EXPECTED.items() if k is WS_READ]
+        assert got == ["code_index"]
 
 
 class TestFileTools:
@@ -225,6 +242,20 @@ class TestCompatibilityMatrix:
 
     def test_non_workspace_is_never_exclusive(self):
         assert not EffectIntent(NON_WS).is_exclusive
+
+    def test_every_kind_is_classified(self):
+        """머리말 표 전부 — 종류를 더하면 여기서 배타 여부를 정해야 한다."""
+        exclusive = {k: EffectIntent(k, "a.py").is_exclusive for k in EffectKind}
+        assert exclusive == {
+            EffectKind.FILE_READ: False,
+            EffectKind.FILE_WRITE: False,
+            EffectKind.WORKSPACE_READ: False,
+            EffectKind.FILE_DELETE: True,
+            EffectKind.SHELL: True,
+            EffectKind.PACKAGE: True,
+            EffectKind.UNKNOWN_WORKSPACE_EFFECT: True,
+            EffectKind.NON_WORKSPACE_OR_COMPOSITE: False,
+        }
 
     def test_intent_is_frozen(self):
         intent = EffectIntent(EffectKind.SHELL)
