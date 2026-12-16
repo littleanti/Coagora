@@ -76,6 +76,7 @@ agent_cli/
 ├── net_errors.py            `requests` 예외 사슬 순회와 TLS 사유 한 줄 — 도구 층·공급자 층이 같이 쓴다(표준 라이브러리만 import)
 ├── token_estimator.py       토큰 추정(chars/4)과 `utf8_len` — import 없는 잎
 ├── instance_file.py         세션별 `web.json`·`status.json` 쓰기·읽기·지우기 — 서버와 렌더러가 같이 쓴다(`fsio` 만 import)
+├── concurrency_metrics.py   동시성 계측 `--concurrency-metrics` — 프로세스 전역 `<session>/concurrency.jsonl` 기록(`emit`)과 계측 시계 `now_ms`(`fsio` 만 import)
 ├── main_input.py            main 앞 사람의 입력 `MainInput` — 창구의 main 상자에 봉투로 넣기·보이기·취소·런을 열 것 기다리기
 ├── item_ids.py              열린 항목 id `<접두>-<토큰>` 의 할당·해석 — 접두가 닫는 법을 말한다 (docs/ledger/DESIGN.md)
 ├── images.py                그림 종류에 고유한 것 — 형식·크기 판정, 자리표시, 축소, 손상본 판정, 공급자 조각 모양, 능력 프로브 그림 (docs/vision/DESIGN.md)
@@ -376,7 +377,7 @@ agent-cli.py                 하위 호환 래퍼 — `agent_cli.main.app` 실�
 | 4 | `context/` · `prompts/` · `providers/` (한 묶음) |
 | 3 | `dialects/` · `mcp/` · `web/` |
 | 2 | `tools/` · `render/` · `pump` · `actor` · `setup` |
-| 1 | `session/` · `config` · `hooks/` · `media` · `memory` · `monitor/` · `schedule/` · `verbose` · `main_input` · `browser` · `web_sources` · `instance_file` · `wake` |
+| 1 | `session/` · `config` · `hooks/` · `media` · `memory` · `monitor/` · `schedule/` · `verbose` · `main_input` · `browser` · `web_sources` · `instance_file` · `concurrency_metrics` · `wake` |
 | 0 | `post/` · `paths` · `images` · `video` · `fsio` · `constants` · `item_ids` · `thinking_tags` · `net_errors` · `jobs` · `snapshot` · `snapshot_nested` · `code_index/` · `knobs` · `command_table` · `extras` · `model_check` · `resource_loader` · `token_estimator` · `agent_icon` · `session_slots` · `terminate` · `agents/` |
 
 `context/`·`prompts/`·`providers/` 는 패키지 단위로 서로를 모듈 수준에서 import 한다(모듈 단위로는 순환이 없다).
@@ -646,6 +647,7 @@ assistant 턴 하나는 세 형태를 지난다 — (A) 모델이 낸 원문 · 
 ├── history.jsonl            ← main 대화
 ├── compaction.json          ← 압축 상태(요약·파일 목록·dynamic_start_index)
 ├── turns.jsonl · failures.jsonl · verbose.jsonl   ← §7.6·§7.7
+├── concurrency.jsonl        ← 동시성 계측(`--concurrency-metrics` 일 때만, §7.8)
 ├── memory.jsonl             ← 세션 메모리
 ├── agents/<key>/            ← 에이전트(run·spawn) — history.jsonl·conversation.jsonl
 ├── skill_<name>_<hash>_<ts>/← 스킬 런
@@ -793,13 +795,18 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
   설정 파일의 훅 명령(`hooks_config` — `run_hooks`)은 `ToolBridge._run_config_hooks` 가 `SHELL` 인텐트로 감싼다 — 그 사건·도구에 돌 명령이
   있을 때만(`hooks.shell.matching_hooks`, `run_hooks` 가 도는 명령과 같은 판정). 도구의 보유와 겹치지 않는다: PreToolUse 의 보유는
   `_run_pre_hooks` 안에서 끝나고 도구가 따로 잡으며, Post 는 도구가 놓은 뒤 `_run_post_hooks` 가 따로 잡는다(묶음은 편집마다의 Pre 와 한 번의 Post).
-  Python 훅(`HookRunner.fire`)은 락 밖이다. 이름표는 `ToolBridge._holder` 한 곳이 만든다 — 도구는 `` `shell` (main) ``, 훅 명령은 `` `PostToolUse hook` (main) ``.
+  Python 훅(`HookRunner.fire`)은 락 밖이다. 브리지는 세 자리 모두 도구 이름(훅 명령은 사건 — `PostToolUse hook`)과 이 루프의 주인(`RunContext.owner`)을
+  `hold(tool=…, owner=…)` 로 넘기고, 이름표는 `Hold.holder` 가 만든다 — 도구는 `` `shell` (main) ``, 훅 명령은 `` `PostToolUse hook` (main) ``.
   범위가 `off` 면 브리지는 인텐트도, 훅 명령이 맞는지도 계산하지 않는다. 정지는 줄 서기 전·기다리는 동안·들어간 직후에 본다. 멈추면 그 호출은 실행되지 않고
   (`STOPPED_WHILE_WAITING`) PreToolUse 뒤 정지와 같은 계약이다 — 실행 기록·PostToolUse·이력을 남기지 않는다. PreToolUse 훅 명령이 기다리다
   멈춰도 같다(같은 문구, 막힌 호출로 돌아간다 — 같은 파일 묶음은 막힌 반환 한 곳이 까닭이 정지일 때(`PRE_HOOK_STOPPED` 포함) 조각마다 `stopped` 를 붙여 관찰이 정지가 된다). Post 훅 명령이 기다리다 멈추면 그 훅만 건너뛰고 결과·이력은 그대로다.
   X 와 겹친 읽기면 결과 끝에 `Hold.note` 한 줄(사람이 남긴 말보다 앞) — 문구는 `overlap_note` 가 고른다(경로 읽기는 "그 파일", 키 없는 읽기는 "파일들 … 다시 실행").
 - **사람을 기다릴 때**: `ConfirmsMixin.ask_confirm` 이 `effect_lock.released()` 로 이 스레드가 쥔 것을 내려놓고, 답이 오면 큐 끝에 다시 선다.
   다시 서 있는 동안 정지되면 확인은 `STOPPED` 로 끝난다. `confirm.py` 는 `tools/` 보다 아래층이라 락을 모른다.
+- **계측**: `--concurrency-metrics` 가 켜져 있으면 `hold` 가 요청마다 `_Times` 를 달고 단계(대기·보유·내려놓음)가 바뀔 때 시각 하나씩 적는다 —
+  들임(`_admit_locked`)은 `_lock` 아래에서 시각만 적고, 처음 줄을 설 때의 대기열 길이와 막은 요청(`_pump_locked` 의 `arriving`)도 그 아래에서
+  참조만 모은다. 줄은 `hold` 를 나가며 **놓은 뒤에** `concurrency_metrics.emit("lock", …)` 한 번으로 쓴다(§7.8) — 기록하는 동안 다른 요청이
+  들어갈 수 있다. 대기열에 서기 전에 정지로 떠난 요청은 기록하지 않는다. 꺼져 있으면 요청의 `times` 가 `None` 이고 시각을 재지 않는다.
 - **락 순서**: 이 관문이 가장 바깥이다 — 관문 안에서 도구가 잡는 락(렌더러의 `_lock`, 작업 표의 `JobRegistry._lock`, 쓰기 뒤 색인의 `code_index._BUILD_LOCK` 등)은
   모두 그 안쪽이다. 관문 구간에는 도구 실행이나 훅 명령 실행만 있고 ContextManager 를 만지지 않는다(관찰 기록은 놓은 뒤). 관문을 쥔 스레드가 다시
   관문을 요구하면 `RuntimeError` 다.
@@ -915,6 +922,28 @@ OpenAIProvider 하나로 OpenAI·vLLM·LM Studio·omlx 를 `--base-url` 만 바�
 에 같은 `harness_version`·`dialect` 를 싣는다. 쓰는 자리: 디스패치한 턴은 `loop/dispatch.py`, 잘린 턴은 `loop/core.py` 의 `_on_output_truncated`·`_on_server_error`·`_on_runaway`, 압축은 `context/manager.py`.
 
 `agent-cli stats`(`recovery/stats.py`)는 이 파일만 읽어 숫자로 접는다 — 문자열은 닫힌 어휘로, 어휘 밖은 `other` (§11.3).
+
+### 7.8 동시성 계측 `concurrency.jsonl` (`concurrency_metrics.py`)
+
+`--concurrency-metrics`(`run`·`web`, 기본 끔)가 세션 폴더를 안 뒤에 `concurrency_metrics.enable(<session>)` 을 한 번 부른다. 상태는 프로세스에 하나다 —
+기록하는 자리(도구 스레드의 효과 락)가 세션 객체를 모른다. 꺼져 있으면 `emit` 은 한 번 보고 돌아가고 파일을 만들지 않는다. 줄마다 `event`·`timestamp`(ISO UTC)·`mono_ms`
+(`now_ms` — 단조 밀리초, 같은 프로세스의 스레드끼리 비교할 수 있다)가 붙고 `fsio.append_line` 으로 덧붙인다 — 그 호출 하나를 모듈 락 `_append_lock` 이
+차례로 감싼다(`O_APPEND` 한 번 쓰기가 원자적이지 않은 WSL 의 `/mnt/<드라이브>`·Windows 에서 줄이 섞이거나 사라지지 않게; 줄 만들기는 락 밖, 꺼져 있으면 잡지 않는다).
+기록 실패 — 쓰기 오류(`OSError`), 직렬화·인코딩할 수 없는 필드(`TypeError`·`ValueError`) — 는 삼킨다.
+`turns.jsonl`·`agent-cli stats` 와는 다른 파일이다. 모델 호출마다의 토큰(캐시 적중·쓰기 포함)은 이미 §7.7 의 줄마다 있어 여기에 다시 쓰지 않는다
+(에이전트의 호출은 `agents/<key>/turns.jsonl`).
+
+지금 쓰는 사건은 `lock` 하나다 — 효과 락(§6.7)에 줄을 선 요청 하나가 끝나면 한 줄, 놓은 뒤에 쓴다. 범위 `off` 에는 관문이 없어 줄도 없다.
+
+| 필드 | 뜻 |
+|---|---|
+| `owner` · `tool` | 브리지가 넘긴 루프의 주인(`main`·`agent:<key>` — 스레드 이름이 아니다)과 도구 이름(훅 명령은 `PreToolUse hook` 꼴) |
+| `kind` · `mode` · `scope` | 효과 종류(`EffectKind` 값) · 관문의 모드 `X`·`W`·`R`(키 없는 읽기도 `R`) · 범위 |
+| `wait_ms` · `held_ms` · `released_ms` | 도착→들임(확인 뒤 다시 선 대기 포함) · 쥔 시간(내려놓은 동안 제외) · 사람의 확인 동안 내려놓은 시간 |
+| `queued_on_arrival` · `blocked_by` | 처음 줄을 설 때 앞의 대기자 수 · 그때 막은 요청 `[[종류, "running"\|"queued"], …]`(바로 들어갔으면 `[]`) |
+| `overlap` · `outcome` | 배타 효과와 겹친 읽기(결과 끝 표시가 붙는 경우) · `ran`·`stopped`(기다리다 정지)·`error`(기다리다 다른 예외) |
+
+락 키(경로)는 싣지 않는다. 대기열에 서기 전에 정지로 떠난 요청(이미 멈춘 런)은 기록하지 않는다.
 
 ---
 
@@ -1051,6 +1080,7 @@ Task Guidelines(`TASK_GUIDELINES`)는 이 파일이 단일 소스지만 꼬리�
 | omlx 통합 (E2E) | `omlx_integration` 마커 | `pytest tests/ -m omlx_integration` — 서버가 없으면 skip |
 | 실브라우저 | `tests/browser/` | `AGENT_CLI_BROWSER_TESTS=1 pytest tests/browser/` — 기본 수트에서는 skip |
 | 하니스 벤치 어댑터 | `bench/harbor/` | `pytest bench/harbor` |
+| 마이크로 벤치(CI 밖) | `scripts/bench_effect_lock.py` — 경합 없는 효과 락 한 번의 비용(계측 끔·켬) | `python scripts/bench_effect_lock.py` |
 
 - **실브라우저 테스트**는 실서버(`WebRenderer`+`WebServer`+uvicorn)와 헤드리스 Chromium 으로 유닛이 못 보는 것 — 연결 풀, CSS 렌더링,
   실 SSE 타이밍, 서버↔프런트 계약 — 을 본다. 파일 하나가 화면의 한 부분(카드·띠·서랍·칩·스크롤·재생)이다. CI 의 브라우저 잡이 옵트인으로 돈다.

@@ -72,20 +72,20 @@ def _until(pred, limit: float = 10.0) -> bool:
 class _Holder:
     """다른 스레드에서 ``hold`` 를 쥐고 ``finish`` 까지 놓지 않는다."""
 
-    def __init__(self, intent, *, stopped=None, holder=""):
+    def __init__(self, intent, *, stopped=None, tool="", owner=""):
         self.entered = threading.Event()
         self.release = threading.Event()
         self.done = threading.Event()
         self.error: BaseException | None = None
         self.handle = None
         self.t = threading.Thread(
-            target=self._run, args=(intent, stopped, holder), daemon=True
+            target=self._run, args=(intent, stopped, tool, owner), daemon=True
         )
         self.t.start()
 
-    def _run(self, intent, stopped, holder):
+    def _run(self, intent, stopped, tool, owner):
         try:
-            with effect_lock.hold(intent, stopped=stopped, holder=holder) as h:
+            with effect_lock.hold(intent, stopped=stopped, tool=tool, owner=owner) as h:
                 self.handle = h
                 self.entered.set()
                 self.release.wait(10)
@@ -338,7 +338,7 @@ class TestAdmission:
 
     def test_a_read_passes_a_write_held_up_by_shell(self):
         """X 가 돌고 W(P) 가 그 뒤에 섰을 때 R(P) 는 바로 들어간다 — 읽기는 셸을 기다리지 않는다."""
-        x = _holding(SH, holder="`shell` (main)")
+        x = _holding(SH, tool="shell", owner="main")
         w = _queued(W, 1)
         r = _holding(R)
         x.finish()
@@ -404,28 +404,28 @@ class TestWorkspaceReadAdmission:
 class TestReadOverlap:
     def test_a_shell_admitted_during_a_read_marks_that_read(self):
         r = _holding(R)
-        x = _holding(SH, holder="`shell` (agent:k1)")
+        x = _holding(SH, tool="shell", owner="agent:k1")
         x.finish()
         r.finish()
         assert r.handle.overlap == "`shell` (agent:k1)"
 
     def test_the_first_overlap_wins(self):
-        x1 = _holding(SH, holder="first")
+        x1 = _holding(SH, tool="shell", owner="first")
         r = _holding(R)
         x1.finish()
-        x2 = _holding(SH, holder="second")
+        x2 = _holding(SH, tool="shell", owner="second")
         x2.finish()
         r.finish()
-        assert r.handle.overlap == "first"
+        assert r.handle.overlap == "`shell` (first)"
 
     def test_a_workspace_read_is_marked_like_a_path_read(self):
-        x = _holding(SH, holder="`shell` (main)")
+        x = _holding(SH, tool="shell", owner="main")
         r = _holding(WSR)
         r.finish()
         x.finish()
         assert r.handle.overlap == "`shell` (main)"
         r2 = _holding(WSR)
-        x2 = _holding(SH, holder="`shell` (agent:k1)")
+        x2 = _holding(SH, tool="shell", owner="agent:k1")
         x2.finish()
         r2.finish()
         assert r2.handle.overlap == "`shell` (agent:k1)"
@@ -454,7 +454,7 @@ class TestReadOverlap:
             "[Read while `shell` (main) was running — files may have been "
             "changing; run it again if that matters.]"
         )
-        x = _holding(SH, holder="`shell` (main)")
+        x = _holding(SH, tool="shell", owner="main")
         path_read, ws_read = _holding(R), _holding(WSR)
         path_read.finish()
         ws_read.finish()
@@ -773,7 +773,7 @@ class TestLoopIntegration:
         real = effect_lock.hold
 
         def spy(intent, **kw):
-            seen.append((intent, kw["holder"]))
+            seen.append((intent, f"`{kw['tool']}` ({kw['owner']})"))
             return real(intent, **kw)
 
         monkeypatch.setattr(effect_lock, "hold", spy)
@@ -983,7 +983,7 @@ class TestEditBatchPath:
         real = effect_lock.hold
 
         def spy(intent, **kw):
-            seen.append((intent, kw["holder"]))
+            seen.append((intent, f"`{kw['tool']}` ({kw['owner']})"))
             return real(intent, **kw)
 
         monkeypatch.setattr(effect_lock, "hold", spy)
@@ -1083,7 +1083,7 @@ def _spy_holds(monkeypatch) -> list:
     real = effect_lock.hold
 
     def spy(intent, **kw):
-        seen.append((intent, kw["holder"]))
+        seen.append((intent, f"`{kw['tool']}` ({kw['owner']})"))
         return real(intent, **kw)
 
     monkeypatch.setattr(effect_lock, "hold", spy)

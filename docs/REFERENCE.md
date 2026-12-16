@@ -474,6 +474,48 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
   호출의 진입만 정하므로, 읽어 둔 옛 내용으로 `write_file` 을 하면 그 사이 다른 루프의 변경은 사라질 수 있습니다.
 - `workspace` 는 읽기까지 모든 파일·셸 호출이 작업공간 전체를 잡습니다(비교용).
 
+### 동시성 계측 (`--concurrency-metrics`)
+
+`--concurrency-metrics` 를 주면(`run`·`web`, 기본 끔) 부수효과 락에 줄을 선 요청 하나가 끝날 때마다 세션 폴더의
+`concurrency.jsonl` 에 한 줄을 남깁니다 — 락을 기다린 시간과 쥔 시간을 재서 `--lock-scope` 기본값 같은 결정을 숫자로 하려는
+기록입니다. `--lock-scope off`(기본)에는 락이 없으므로 줄도 없고, 플래그를 주지 않으면 파일이 생기지 않습니다. 줄은 락을 놓은
+**뒤에** 쓰므로 기록하는 시간은 보유 시간에도 남의 대기 시간에도 들지 않습니다. 디스크에 쓰지 못하면(또는 쓸 수 없는 값이면) 그 줄만 버리고 런은 그대로입니다.
+
+```json
+{"event": "lock", "timestamp": "2026-12-17T05:14:34.512345+00:00", "mono_ms": 81234567.125,
+ "owner": "agent:k1", "tool": "write_file", "kind": "FILE_WRITE", "mode": "W", "scope": "conflict",
+ "wait_ms": 1520.4, "held_ms": 3.871, "released_ms": 0.0, "queued_on_arrival": 1,
+ "blocked_by": [["SHELL", "running"]], "overlap": false, "outcome": "ran"}
+```
+
+| 필드 | 뜻 · 단위 |
+|---|---|
+| `event` | 지금은 `lock` 하나 |
+| `timestamp` · `mono_ms` | 줄을 쓴 때(락을 놓은 직후) — ISO-8601 UTC(다른 기록과 맞춰 볼 때), 단조 시계 밀리초(같은 프로세스 안에서 구간을 잴 때) |
+| `owner` | 누구의 호출인가 — 루프의 주인 `main`·`agent:<key>`(스레드 이름이 아니다) |
+| `tool` | 도구 이름(`write_file`·`shell` …). 같은 파일 `edit_file` 묶음은 한 줄 `edit_file`, 훅 명령은 `PreToolUse hook`·`PostToolUse hook`·`PostToolUseFailure hook` |
+| `kind` | 도구가 선언한 효과 — `FILE_READ`·`FILE_WRITE`·`WORKSPACE_READ`·`SHELL`·`UNKNOWN_WORKSPACE_EFFECT`(MCP 도구 기본) 등 |
+| `mode` | 락이 본 모드 — `X` 작업공간 전체, `W` 파일 쓰기, `R` 읽기(`code_index` 같은 작업공간 전체 읽기도 `R`). `workspace` 범위는 모두 `X` |
+| `scope` | `conflict`·`workspace` |
+| `wait_ms` | 줄을 선 때부터 들어갈 때까지, 밀리초. 확인 뒤 다시 줄을 선 대기도 더한다 |
+| `held_ms` | 락을 쥔 시간, 밀리초 — 사람의 확인 동안 내려놓은 시간은 빼고 |
+| `released_ms` | 위험 셸 명령·작업공간 밖 경로의 확인을 기다리며 내려놓은 시간, 밀리초(확인이 없었으면 `0`) |
+| `queued_on_arrival` | 처음 줄을 설 때 앞에 기다리던 요청 수 |
+| `blocked_by` | 처음 줄을 설 때 이 요청을 막은 것 — `[[kind, "running" 또는 "queued"], …]`. 바로 들어갔으면 `[]` |
+| `overlap` | 셸 같은 작업공간 전체 효과와 겹친 읽기였나(결과 끝에 `[Read while … was running …]` 이 붙은 경우) |
+| `outcome` | `ran`(들어가서 돌았다) · `stopped`(기다리는 동안 런이 멈췄다 — 확인 뒤 다시 선 대기 포함, 그때 `held_ms` 는 확인 전까지) · `error`(기다리다 다른 예외로 끝났다) |
+
+- **읽는 법**: `wait_ms` 는 이 호출이 남 때문에 늦어진 시간, `held_ms` 는 이 호출이 그만큼 남을 막을 수 있었던 시간입니다. 오래
+  쥐는 호출(긴 셸 명령)은 `held_ms` 가 크고, 그 뒤에 선 호출들의 `blocked_by` 에 `["SHELL", "running"]` 으로 나옵니다. 사람의
+  확인을 기다린 시간은 어디에도 섞이지 않고 `released_ms` 에만 있습니다.
+- **싣지 않는 것**: 프롬프트·응답 본문, 도구 인자, 파일 경로(락 키). 같은 파일끼리의 경합은 `mode` 와 `blocked_by` 로 보입니다 —
+  `W` 를 막은 `FILE_WRITE`·`FILE_READ` 는 정의상 같은 파일입니다.
+- **줄이 없는 경우**: 줄을 서기 전에 런이 이미 멈춰 있던 호출(락에 들어가지 않았다), 락을 지나지 않는 도구(`agent`·`run_skill`·
+  `ask`·`wait`·`complete`·`message`·`reply`·`history`·`memory` 등), Python 훅.
+- **모델 호출의 토큰은 여기 없습니다**: 호출마다의 입력·출력·캐시 적중(`cache_read_input_tokens`)·캐시 쓰기 토큰은 이미
+  `turns.jsonl`(`--record-turns`, 기본 켬)의 줄마다 있습니다 — main 은 세션 폴더의 것, 에이전트는 `agents/<key>/turns.jsonl`.
+  두 기록은 `timestamp`(둘 다 ISO UTC)로 맞춰 봅니다.
+
 ### 🔔 monitor — 조건 감시
 
 오래 도는 작업을 백그라운드로 띄워 놓고 **조건이 맞으면 보고받습니다.** (명령의 **끝**만 기다리는 거라면 v10.47.0 의 백그라운드 작업(`shell` `background: true`, 아래 🧵)이 맞습니다 — 종료 코드까지 통지됩니다.)
@@ -699,6 +741,7 @@ agent-cli run "task description" [options]
 | `--style` | 렌더러 스타일 (minimal 또는 커스텀 — `agent_cli/render/<name>.py` 플러그인. 커스텀 렌더러의 필수 구현은 **9개**(출력 코어 7 + 입력 2, v4.50.0)로 축소 — 디버그/장식 메서드는 안전한 기본값) | `minimal` |
 | `--record-turns / --no-record-turns` | 세션 디렉토리에 `turns.jsonl` 기록 — 턴별 parse 결과·실패 신호·회복 primitive 에 더해 **프로바이더 토큰 사용량**(`input_tokens`/`output_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens`, `TokenUsage` 와 동일 의미 — 세션 비용·캐시 적중률은 행 합산으로 산출, v8.49.0). v10.129.0 부터 줄마다 `harness_version`·`dialect` 와 클라이언트가 잰 `llm_ms`·`ttft_ms`·`tool_ms`(사람 승인 대기 포함)·`tools`(`[이름, 성공, ms]`)·`output_chars`·`thinking_chars`·`reasoning_tokens` — 못 잰 값은 0 이 아니라 키가 없다(필드 표: docs/ARCHITECTURE.md §7.7). prompt·응답 본문·도구 인자·경로 미포함 | `--record-turns` |
 | `--lock-scope` | **부수효과 락** — 같은 작업공간을 만지는 루프(main·상주 에이전트) 사이에서 충돌하는 도구 효과만 차례로 돌린다. `off`·`conflict`·`workspace`, 시작할 때 고정(노브 아님). 모르는 값은 종료 코드 `2`. 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` |
+| `--concurrency-metrics` | **동시성 계측** — 부수효과 락 요청 하나가 끝날 때마다 세션 폴더의 `concurrency.jsonl` 에 한 줄(대기·보유·내려놓은 시간, 무엇이 막았나). 구조 필드만 — 프롬프트·응답·도구 인자·경로 없음. `--lock-scope` 가 `off` 면 관문이 없어 줄도 없다. 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
 
 **종료 코드 (v10.124.0)** — `--result-file` 과 **같은 판정**입니다(플래그를 줬는지와 무관):
 
@@ -812,6 +855,7 @@ agent-cli 인스턴스 하나를 단일 세션으로 브라우저 UI 에 노출.
 | `--base-path` | **리버스 프록시가 `/<prefix>/*` 를 이 인스턴스로 라우팅(+prefix strip)할 때의 URL 경로 prefix** (예 `/s/doom`). UI 의 모든 URL 은 상대경로이고 serve 되는 index.html 에 `<base href="<prefix>/">` 가 주입돼 prefix 하위로 resolve 됩니다. 기본 `''` = 루트(`<base href="/">`, 기존과 동일). | `''` (루트) |
 | `--allowed-host NAME` | **`Host` 로 받을 이름을 더한다**(반복 가능, v10.189.0). IP 주소·`localhost`·이 컴퓨터의 이름(과 그 `.local` 꼴)은 언제나 받는다 — 그 밖의 이름은 403. 브라우저가 방을 부르는 이름(예: 게이트웨이의 이름)을 적는다. 아래 "요청 출처" | (없음) |
 | `--lock-scope` | **부수효과 락** — `run` 과 같다(`off`·`conflict`·`workspace`, 시작할 때 고정, 모르는 값은 종료 코드 `2`). 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` |
+| `--concurrency-metrics` | **동시성 계측** — `run` 과 같다(세션 폴더의 `concurrency.jsonl`, 락 요청 한 줄씩). 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
 | `--title` | **방 제목** (v10.71.0) — 헤더 첫 줄(제목만의 줄 — 칩·노브·아이콘은 그 아래 줄, v10.74.1)과 브라우저 탭(`<제목> · agent-cli`), 배너 `Title:` 줄, `web.json` 의 `title`. 세션 메타에 남아 `--resume` 이 지킨다. agent-board 는 글의 topic 을 spawn 마다 넘기므로 보드에서 고친 제목은 다음 재시작에 들어온다. 없으면 제목 줄 없이 탭은 `agent-cli` | (없음) |
 | `--endpoint NAME` | 쓸 모델 서버 이름 (v10.144.0; env `AGENT_CLI_ENDPOINT`) — `run` 과 같은 순서로 고르고 세션에 기록한다. 배너 `Server:` 줄, 머리 줄의 서버 칩, `web.json` 의 `endpoint`. 방이 뜬 뒤에는 바뀌지 않는다(다른 서버는 보드에서 복제). agent-board 는 글에 기록된 서버를 spawn 마다 넘긴다 | 세션 기록 → config `endpoint` |
 
@@ -2277,6 +2321,7 @@ python -m agent_cli.prompts.inventory --html inventory.html   # 훑어보는 페
     {session_id}/
       session.jsonl                     # 메타데이터 (1줄: id, workspace, updated_at, query)
       history.jsonl                     # 전체 대화 기록 (JSON Lines, append-only)
+      concurrency.jsonl                 # 동시성 계측 — --concurrency-metrics 일 때만, 락 요청 한 줄씩
       agents/{key}/                     # 에이전트(run·spawn) — history.jsonl·conversation.jsonl
                                         #   (v10.140.0 까지의 세션은 run 을 run_{name}_{hash}_{ts}/ 에 두었다)
       skill_{name}_{hash}_{ts}/         # skill subdir

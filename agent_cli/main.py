@@ -425,6 +425,13 @@ def _apply_lock_scope(scope: str) -> None:
         raise typer.Exit(2) from None
 
 
+def _enable_concurrency_metrics(session_dir) -> None:
+    """``--concurrency-metrics`` — 세션 폴더를 안 뒤에 한 번, 프로세스 전역 기록을 켠다(`concurrency_metrics`)."""
+    from agent_cli import concurrency_metrics
+
+    concurrency_metrics.enable(session_dir)
+
+
 def _apply_style(style: str | None) -> None:
     """Apply renderer style if specified."""
     if style:
@@ -1176,6 +1183,14 @@ _LOCK_SCOPE_OPTION = typer.Option(
     "'workspace' makes every file or shell call take the whole workspace; 'off' "
     "does not lock. Fixed at startup.",
 )
+_CONCURRENCY_METRICS_OPTION = typer.Option(
+    False,
+    "--concurrency-metrics",
+    help="Append one row per side-effect lock request (wait, hold and release "
+    "times, what blocked it) to {session_dir}/concurrency.jsonl. Structural "
+    "fields only: no prompts, responses, tool arguments or paths. Rows are "
+    "written only when --lock-scope is not off.",
+)
 # run·web 이 같은 글을 쓴다 — 화면에는 아무것도 보이지 않고 세션 폴더에 기록한다
 _VERBOSE_HELP = "Record raw LLM responses to verbose.jsonl in the session folder."
 _RECORD_TURNS_HELP = (
@@ -1254,6 +1269,7 @@ def run(
     title: str = _TITLE_OPTION,
     endpoint: str | None = _ENDPOINT_OPTION,
     lock_scope: str = _LOCK_SCOPE_OPTION,
+    concurrency_metrics: bool = _CONCURRENCY_METRICS_OPTION,
     knob_args: dict | None = None,  # `@knob_options` 가 채운다 (v10.43.0)
 ):
     """Execute a task in single-shot mode. The agent uses tools (read_file, shell, etc.) to complete the task and returns the result.
@@ -1321,6 +1337,8 @@ def run(
     if session.endpoint:
         console.print(f"  Server:  {session.endpoint}", markup=False, highlight=False)
     ctx = _build_context(session, binding, resume=session_resumed is not None)
+    if concurrency_metrics:
+        _enable_concurrency_metrics(ctx.session_dir)
 
     from agent_cli.main_input import MainInput
     from agent_cli.pump import QuietPolicy
@@ -2365,6 +2383,7 @@ def web(
     title: str = _TITLE_OPTION,
     endpoint: str | None = _ENDPOINT_OPTION,
     lock_scope: str = _LOCK_SCOPE_OPTION,
+    concurrency_metrics: bool = _CONCURRENCY_METRICS_OPTION,
 ) -> None:
     """Start a browser room for one agent session.
 
@@ -2473,6 +2492,8 @@ def web(
     _claim_session(session)
     save_meta(session)
     ctx = _build_context(session, binding, resume=is_resume)
+    if concurrency_metrics:
+        _enable_concurrency_metrics(ctx.session_dir)
 
     # 3. Renderer + server + worker thread.
     renderer = WebRenderer(

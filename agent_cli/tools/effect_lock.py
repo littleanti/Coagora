@@ -44,6 +44,12 @@ R(P) 가 그 뒤에 선다 — 읽기가 쓰기를 굶기지 못한다. 단단�
 
 락 순서: 이 관문은 도구 안의 어떤 락보다 바깥이다. 관문을 쥔 스레드는 다시 관문을 요구하지 않는다 — 요구하면
 :func:`hold` 가 ``RuntimeError`` 로 실패한다(잎 도구는 다른 관문 도구를 부르지 않는다는 불변식).
+
+계측(``--concurrency-metrics``, :mod:`agent_cli.concurrency_metrics`): 켜져 있으면 대기열에 섰던 요청 하나가 끝날 때
+``lock`` 기록 한 줄을 쓴다 — :func:`hold` 를 나가며, 놓은 **뒤에**(기록하는 동안 다른 요청이 들어갈 수 있다). 대기·보유·
+내려놓은 시간은 단계가 바뀔 때 시각 하나씩 적어 모은다(:class:`_Times` — 들임은 ``_lock`` 아래에서 시각만 적는다).
+대기열에 서기 전에 정지로 떠난 요청은 기록하지 않는다. 꺼져 있으면 요청에 계측 칸이 없고(``times`` 가 ``None``)
+시각을 재지 않는다.
 """
 
 from __future__ import annotations
@@ -56,6 +62,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agent_cli import concurrency_metrics
 from agent_cli.confirm import STOP_POLL_S
 from agent_cli.tools.effect import EffectIntent, EffectKind
 
@@ -68,7 +75,7 @@ STOPPED_WHILE_WAITING = (
     "— it did not run."
 )
 
-#: 배타 효과와 겹친 읽기의 결과 끝 한 줄 — ``holder`` 는 브리지가 넘긴 이름표(`` `shell` (main) ``·`` `PostToolUse hook` (main) ``)
+#: 배타 효과와 겹친 읽기의 결과 끝 한 줄 — ``holder`` 는 겹친 요청의 이름표 :attr:`Hold.holder`(`` `shell` (main) ``·`` `PostToolUse hook` (main) ``)
 OVERLAP_NOTE = (
     "[Read while {holder} was running — the file may have been changing; "
     "read it again if that matters.]"
@@ -98,17 +105,55 @@ class WaitStopped(Exception):
     """락을 기다리던 중 런이 멈췄다 — 그 호출은 실행되지 않았다."""
 
 
+@dataclass
+class _Times:
+    """요청 하나의 계측 — 계측이 켜졌을 때만 만든다. 단계(``wait``·``held``·``released``)가 바뀔 때마다 지금 단계를
+    닫아 그 합에 더한다. 시각은 :func:`agent_cli.concurrency_metrics.now_ms`."""
+
+    #: 처음 줄을 설 때 앞에 서 있던 대기자 수 — ``None`` 이면 한 번도 줄을 서지 않았다(쓰지 않는다)
+    queued_on_arrival: int | None = None
+    #: 처음 줄을 설 때 막은 요청 ``(종류, "running"|"queued")`` — 바로 들어갔으면 빈 목록
+    blocked_by: list[tuple[EffectKind, str]] = field(default_factory=list)
+    outcome: str = "ran"
+    phase: str = ""
+    since: float = 0.0
+    spent: dict[str, float] = field(
+        default_factory=lambda: {"wait": 0.0, "held": 0.0, "released": 0.0}
+    )
+
+    def turn(self, phase: str) -> None:
+        """지금 단계를 이 시각에 닫고 ``phase`` 를 연다(``""`` 는 닫기만)."""
+        now = concurrency_metrics.now_ms()
+        if self.phase:
+            self.spent[self.phase] += now - self.since
+        self.phase, self.since = phase, now
+
+    def leave(self, outcome: str) -> None:
+        """기다리던 요청이 떠났다 — 단계를 닫고 결과를 적는다."""
+        self.turn("")
+        self.outcome = outcome
+
+
 @dataclass(eq=False)
 class Hold:
     """요청 하나. :func:`hold` 가 내주는 손잡이이기도 하다 — ``overlap`` 은 겹친 X 의 이름표(없으면 ``""``)이고
-    블록을 나온 뒤에는 바뀌지 않는다. 비교는 정체성으로(``eq=False``)."""
+    블록을 나온 뒤에는 바뀌지 않는다. ``tool``·``owner`` 는 브리지가 넘긴 도구 이름(훅 명령은 사건 —
+    ``PostToolUse hook``)과 그 루프의 주인이다. 비교는 정체성으로(``eq=False``)."""
 
     mode: str
     key: str
-    holder: str
+    tool: str
+    owner: str
+    kind: EffectKind
     stopped: Callable[[], bool] | None
     overlap: str = ""
     admitted: threading.Event = field(default_factory=threading.Event)
+    times: _Times | None = None
+
+    @property
+    def holder(self) -> str:
+        """겹친 읽기의 표시에 나가는 이름표 — `` `shell` (main) ``."""
+        return f"`{self.tool}` ({self.owner})"
 
     @property
     def note(self) -> str:
@@ -148,13 +193,15 @@ def hold(
     intent: EffectIntent,
     *,
     stopped: Callable[[], bool] | None = None,
-    holder: str = "",
+    tool: str = "",
+    owner: str = "",
 ) -> Iterator[Hold | None]:
     """``intent`` 의 효과를 충돌하는 것과 겹치지 않게 블록을 실행한다.
 
     범위가 ``off`` 이거나 ``NON_WORKSPACE_OR_COMPOSITE`` 면 아무것도 만들지 않고 ``None`` 을 내준다. 그 밖에는 들어갈
     차례를 기다린 뒤 :class:`Hold` 를 내준다 — 기다리다 정지되면 :class:`WaitStopped`. 블록이 어떻게 끝나든 놓고
-    다음 대기자를 진행시킨다. 이 스레드가 이미 쥐고 있으면 ``RuntimeError``.
+    다음 대기자를 진행시킨다. 이 스레드가 이미 쥐고 있으면 ``RuntimeError``. ``tool``·``owner`` 는 이름표와 계측 줄에
+    나간다. 계측이 켜져 있고 대기열에 섰던 요청이면 놓은 뒤에 ``lock`` 기록 한 줄을 쓴다.
     """
     if _scope == "off" or intent.kind is EffectKind.NON_WORKSPACE_OR_COMPOSITE:
         yield None
@@ -162,14 +209,21 @@ def hold(
     if getattr(_local, "held", None) is not None:
         raise RuntimeError(_NESTED)
     mode, key = _mode_of(intent)
-    req = Hold(mode, key, holder, stopped)
+    req = Hold(mode, key, tool, owner, intent.kind, stopped)
+    if concurrency_metrics.is_enabled():
+        req.times = _Times()
     try:
         _acquire(req)
         _local.held = req
         yield req
     finally:
         _local.held = None
+        times = req.times
+        if times is not None:
+            times.turn("")
         _release(req)
+        if times is not None and times.queued_on_arrival is not None:
+            _record(req, times)
 
 
 @contextmanager
@@ -188,6 +242,8 @@ def released() -> Iterator[None]:
         yield
         return
     _local.held = None
+    if req.times is not None:
+        req.times.turn("released")
     _release(req)
     yield
     _acquire(req)
@@ -269,22 +325,31 @@ def _admit_locked(req: Hold) -> None:
         elif req.mode == _X and other.mode == _R and not other.overlap:
             other.overlap = req.holder
     _running.append(req)
+    if req.times is not None:
+        req.times.turn("held")
     req.admitted.set()
 
 
-def _pump_locked() -> None:
+def _behind(q: Hold, o: Hold, hard: bool) -> bool:
+    """막힌 앞선 대기자 ``o``(이번 훑기의 단단함 ``hard``)가 ``q`` 를 막는가 — 읽기는 단단히 막힌 같은 경로의 쓰기를 지나간다."""
+    return _conflicts(q, o) and not (q.mode == _R and o.mode == _W and hard)
+
+
+def _pump_locked(arriving: Hold | None = None) -> None:
     """대기열을 도착 순서로 훑어 들일 수 있는 것을 들인다 (``_lock`` 아래).
 
     막힌 대기자마다 이번 훑기의 ``hard`` 를 둔다 — 실행 중인 읽기가 아닌 것과 충돌하거나 앞선 막힌 대기자에게
-    막혔으면 참. 읽기는 단단히 막힌 같은 경로의 쓰기만 지나갈 수 있다(머리말의 입장 규칙)."""
+    막혔으면 참. 읽기는 단단히 막힌 같은 경로의 쓰기만 지나갈 수 있다(머리말의 입장 규칙). ``arriving`` 은 계측이
+    처음 줄을 선 그 요청을 막은 것을 적으라고 넘긴 요청이다(:class:`_Times`)."""
     blocked: list[tuple[Hold, bool]] = []
     for q in _queue:
         by_running = [r for r in _running if _conflicts(q, r)]
-        by_waiter = any(
-            _conflicts(q, o) and not (q.mode == _R and o.mode == _W and hard)
-            for o, hard in blocked
-        )
+        by_waiter = any(_behind(q, o, hard) for o, hard in blocked)
         if by_running or by_waiter:
+            if q is arriving and q.times is not None:
+                q.times.blocked_by = [(r.kind, "running") for r in by_running] + [
+                    (o.kind, "queued") for o, hard in blocked if _behind(q, o, hard)
+                ]
             hard = by_waiter or any(r.mode != _R for r in by_running)
             blocked.append((q, hard))
         else:
@@ -293,13 +358,22 @@ def _pump_locked() -> None:
 
 
 def _acquire(req: Hold) -> None:
+    times = req.times
     if req.stopped is not None and req.stopped():
+        if times is not None:
+            times.leave("stopped")
         raise WaitStopped  # 이미 멈춘 런은 줄을 서지 않는다
+    if times is not None:
+        times.turn("wait")
     req.admitted.clear()
     try:
         with _lock:
+            arriving = None
+            if times is not None and times.queued_on_arrival is None:
+                times.queued_on_arrival = len(_queue)
+                arriving = req
             _queue.append(req)
-            _pump_locked()
+            _pump_locked(arriving)
         if req.stopped is None:
             req.admitted.wait()
             return
@@ -309,8 +383,10 @@ def _acquire(req: Hold) -> None:
         # 들어간 바로 그 폴링 구간에 선 정지 — 실행 직전에 한 번 더 본다(`PRE_HOOK_STOPPED` 와 같은 판정)
         if req.stopped():
             raise WaitStopped
-    except BaseException:
+    except BaseException as e:
         _withdraw(req)
+        if times is not None:
+            times.leave("stopped" if isinstance(e, WaitStopped) else "error")
         raise
 
 
@@ -329,3 +405,22 @@ def _release(req: Hold) -> None:
         if req in _running:
             _running.remove(req)
             _pump_locked()
+
+
+def _record(req: Hold, times: _Times) -> None:
+    """끝난 요청 하나의 ``lock`` 줄 — 놓은 뒤에 부른다(``_lock`` 밖). 경로(락 키)는 싣지 않는다."""
+    concurrency_metrics.emit(
+        "lock",
+        owner=req.owner,
+        tool=req.tool,
+        kind=req.kind.value,
+        mode=req.mode,
+        scope=_scope,
+        wait_ms=round(times.spent["wait"], 3),
+        held_ms=round(times.spent["held"], 3),
+        released_ms=round(times.spent["released"], 3),
+        queued_on_arrival=times.queued_on_arrival,
+        blocked_by=[[kind.value, state] for kind, state in times.blocked_by],
+        overlap=bool(req.overlap),
+        outcome=times.outcome,
+    )

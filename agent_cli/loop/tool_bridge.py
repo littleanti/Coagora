@@ -287,7 +287,8 @@ class ToolBridge:
                 else effect_lock.hold(
                     TOOLS["edit_file"].effect_intent({"path": path}),
                     stopped=self.run_stopped,
-                    holder=self._holder("edit_file"),
+                    tool="edit_file",
+                    owner=run_ctx.owner,
                 )
             )
             with gate:
@@ -511,7 +512,8 @@ class ToolBridge:
         ``off`` 면 인텐트도 계산하지 않고 종전 그대로 실행한다. 배타 효과와 겹친 읽기면 결과 끝에
         그 사실 한 줄(사람이 남긴 말보다 앞). 기다리다 런이 멈추면 ``WaitStopped`` 가 그대로 나간다 —
         ``_dispatch_tool_with_hooks`` 가 받아 실행하지 않은 호출의 계약(``PRE_HOOK_STOPPED`` 와 같다:
-        실행 기록·PostToolUse·이력 없음)으로 돌려준다.
+        실행 기록·PostToolUse·이력 없음)으로 돌려준다. 락에는 도구 이름과 이 루프의 주인(``RunContext.owner`` —
+        스레드 이름이 아니다)을 넘긴다 — 겹친 읽기의 이름표와 계측 줄이 이것을 쓴다(묶음·훅 명령도 같다).
         """
         if effect_lock.get_scope() == "off":
             return _execute_tool(tool_name, tool_input, ctx=self._run_ctx())
@@ -520,17 +522,12 @@ class ToolBridge:
             tool_input if isinstance(tool_input, dict) else {}
         )
         with effect_lock.hold(
-            intent, stopped=self.run_stopped, holder=self._holder(tool_name)
+            intent, stopped=self.run_stopped, tool=tool_name, owner=run_ctx.owner
         ) as held:
             result = _execute_tool(tool_name, tool_input, ctx=run_ctx)
         if held is not None and held.note:
             result = human_note.attach(result, [held.note])
         return result
-
-    def _holder(self, what: str) -> str:
-        """부수효과 락의 이름표 — 겹친 읽기의 표시에 보유자로 나간다. 도구는 그 이름(`` `shell` (main) ``), 훅 명령은
-        사건(`` `PostToolUse hook` (main) ``). 괄호 안은 이 루프의 주인."""
-        return f"`{what}` ({self._run_ctx().owner})"
 
     # ── 4. PostToolUse hooks ───────────────────────────────────────
     def _run_post_hooks(
@@ -587,7 +584,8 @@ class ToolBridge:
             effect_lock.hold(
                 EffectIntent(EffectKind.SHELL),
                 stopped=self.run_stopped,
-                holder=self._holder(f"{event} hook"),
+                tool=f"{event} hook",
+                owner=self._run_ctx().owner,
             )
             if effect_lock.get_scope() != "off"
             and any(matching_hooks(event, tool_name, config))

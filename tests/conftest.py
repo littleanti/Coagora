@@ -334,6 +334,16 @@ def _reset_effect_lock():
     effect_lock.reset()
 
 
+@pytest.fixture(autouse=True)
+def _reset_concurrency_metrics():
+    """동시성 계측(``--concurrency-metrics``)은 프로세스 전역이다 — 켠 테스트가 다음 테스트의 관문 기록을 남의
+    tmp 폴더에 쓰지 않게 끈다."""
+    from agent_cli import concurrency_metrics
+
+    yield
+    concurrency_metrics.disable()
+
+
 # ── Phase 5 등가성 코퍼스 수집 (옵트인) ──────────────────────────────
 # ``AGENT_CLI_EQUIV_RECORD=<file>`` 로 스위트를 돌리면 등록된 모든 dialect 의
 # ``parse_turn`` 입력을 그 파일에 한 줄씩 남긴다 — 테스트가 손으로 만든 드리프트·
