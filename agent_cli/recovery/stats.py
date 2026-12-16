@@ -48,7 +48,8 @@ CONTAINS = (
     "session ids or titles; dates are days only."
 )
 
-_VERSION_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,4}$")
+#: 하니스 버전 — 포크(Coagora) 빌드의 PEP 440 local 라벨 ``+pt.N`` 까지.
+_VERSION_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,4}(\+pt\.\d{1,4})?$")
 _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 #: ``failure_signal`` 의 정의 자리는 observability 의 ``FAILURE_*`` 상수다.

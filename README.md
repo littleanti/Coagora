@@ -1,7 +1,11 @@
 # Agent-CLI
 
-![License: MIT](https://img.shields.io/badge/License-MIT-brightgreen.svg)
+![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.10+-blue.svg)
+
+> **Coagora 포크** — 이 저장소는 [dujeonglee/agent-cli](https://github.com/dujeonglee/agent-cli) 의 포크입니다.
+> 여러 사람이 같이 쓰는 방(`web`)에 병렬 턴을 더합니다 — 이식 설계는 [docs/parallel-turns/PORT_DESIGN.md](docs/parallel-turns/PORT_DESIGN.md).
+> 포크 빌드의 버전은 `<upstream 버전>+pt.N` 이고, `agent-cli update` 는 이 포크의 릴리스만 봅니다.
 
 LLM 에게 도구를 쥐여 주고 일을 시키는 에이전트 하니스입니다.
 로컬·사내 LLM(omlx·vLLM·LM Studio 같은 OpenAI 호환 서버)과 OpenAI·Anthropic 을 씁니다.
@@ -15,10 +19,10 @@ Python 3.10 이상이 필요합니다.
 
 ```bash
 # 기본 설치
-pip install "git+ssh://git@github.com/dujeonglee/agent-cli.git"
+pip install "git+https://github.com/littleanti/Coagora.git"
 
 # 브라우저 방(web)까지
-pip install "agent-cli[web] @ git+ssh://git@github.com/dujeonglee/agent-cli.git"
+pip install "agent-cli[web] @ git+https://github.com/littleanti/Coagora.git"
 
 # 새 릴리스로 업데이트
 agent-cli update
@@ -157,4 +161,4 @@ agent-cli web --resume <id>                          # 그 세션을 브라우�
 
 ## 라이선스
 
-MIT License
+Apache License 2.0 — [LICENSE](LICENSE), 고지 사항은 [NOTICE](NOTICE).

@@ -284,6 +284,16 @@ class TestAggregate:
         assert g["results"]["stop_reason"] == {"length": 1, "none": 2}
         assert (g["first_day"], g["last_day"]) == ("2026-11-10", "2026-11-10")
 
+    def test_fork_version_keeps_its_label(self, tmp_path):
+        """포크 빌드의 ``+pt.N`` 은 하니스 버전이다 — ``other`` 로 접지 않는다.
+        다른 local 라벨은 여전히 어휘 밖이다."""
+        _write(
+            tmp_path / "turns.jsonl",
+            [_turn(harness_version="10.189.0+pt.1"), _turn(harness_version="1.0.0+x")],
+        )
+        versions = {g["harness_version"] for g in collect([tmp_path])["groups"]}
+        assert versions == {"10.189.0+pt.1", "other"}
+
     def test_old_rows_group_as_unknown(self, tmp_path):
         row = _turn()
         del row["harness_version"], row["dialect"]

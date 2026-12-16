@@ -33,6 +33,8 @@ agent-cli update --check  # 새 버전 있는지 확인만 (설치 안 함)
 
 GitHub CLI(`gh`)로 최신 릴리스 태그를 확인하고(private repo 인증은 `gh` 로그인이 처리 — 토큰 설정 불필요), 릴리스에 첨부된 wheel을 받아 `pip`로 업그레이드합니다. 개발용 editable 설치(`pip install -e .`)에서는 덮어쓰지 않고 `git pull`을 안내합니다(`--force`로 우회).
 
+**포크(Coagora) 빌드**: 버전 끝에 PEP 440 local 라벨 `+pt.N` 이 붙은 빌드(예: `10.189.0+pt.1` — 마지막으로 병합한 upstream 버전 + 포크 일련번호)는 upstream(`dujeonglee/agent-cli`) 이 아니라 포크 저장소 `littleanti/Coagora` 의 릴리스만 확인하고 받습니다 — upstream 릴리스를 깔면 포크 기능이 조용히 사라지기 때문입니다. 버전 비교는 PEP 440 순서를 따라 같은 upstream 버전 안에서는 `+pt.N` 의 N 으로, 다르면 upstream 버전으로 정합니다(`10.189.0+pt.2` > `10.189.0+pt.1` > `10.189.0`, `10.190.0` > `10.189.0+pt.9`). 확인 줄 끝의 괄호가 본 저장소입니다(`current: v10.189.0+pt.1   latest: v10.189.0+pt.2   (littleanti/Coagora)`). 포크에 릴리스가 없으면 `Could not fetch latest release` 로 끝나고 아무것도 바꾸지 않습니다.
+
 ## 빠른 시작
 
 ```bash
@@ -928,7 +930,7 @@ agent-cli stats --since 2026-11-01 --json --out stats.json
 ```
 
 - **읽는 것**: 이름이 정확히 `turns.jsonl` 인 파일만(심볼릭 링크는 따라가지 않는다). **읽지 않는 것**: `history.jsonl`·`failures.jsonl`·`session.json`·`verbose.jsonl`·prompt_views — 대화·응답 본문이 든 파일은 열지 않는다.
-- **출력에 드는 것**: 하니스 버전, 모델 이름, 방언 이름, 내장 도구 이름, 고정 상태 라벨(`parse_stage`·`failure_signal`·`stop_reason`·`stop_detail`·압축 모양), 그리고 숫자. MCP·스킬 도구 이름이나 모르는 값은 `other` 로 묶이고, 서버 오류 문구 같은 자유 문장은 내지 않는다. 경로·작업 디렉터리·세션 id·제목은 없고 날짜는 일 단위(첫날·끝날)뿐. 출력 머리 한 줄이 이것을 말한다 — 들고 나가기 전에 확인한다.
+- **출력에 드는 것**: 하니스 버전(포크 빌드의 `+pt.N` 라벨 포함), 모델 이름, 방언 이름, 내장 도구 이름, 고정 상태 라벨(`parse_stage`·`failure_signal`·`stop_reason`·`stop_detail`·압축 모양), 그리고 숫자. MCP·스킬 도구 이름이나 모르는 값은 `other` 로 묶이고, 서버 오류 문구 같은 자유 문장은 내지 않는다. 경로·작업 디렉터리·세션 id·제목은 없고 날짜는 일 단위(첫날·끝날)뿐. 출력 머리 한 줄이 이것을 말한다 — 들고 나가기 전에 확인한다.
 - **집계**: `harness_version × model × dialect` 묶음마다 세션·턴 수(세션당 중앙·p90·최대), 토큰(입력 합·출력·캐시 read·추론, 캐시 적중률·추론 비율), 시간(`ttft`·`llm`·`tool` ms 의 중앙·p90·합, LLM:도구 비), 결과 라벨별 개수와 잘린 턴, 도구별 호출·실패·시간, 압축 횟수·크기·시간. v10.129.0 이전 줄은 새 필드가 없어 그 항목의 분모에서 빠진다(항목마다 `n`), 버전·방언이 없는 줄은 `unknown`.
 - 모델 이름은 그대로 나가되, 경로 모양(`/`·`~`·`.`·`C:\` 로 시작 — vLLM 은 `--model` 경로를 서빙 이름으로 쓴다)이면 마지막 요소만, 한 줄·120자까지. `org/name` 은 그대로.
 - 표의 `sessions` 는 실제로는 `turns.jsonl` 파일 수다 — 에이전트 자리(`agents/<key>/`)의 기록도 하나로 센다.

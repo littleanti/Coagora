@@ -2095,19 +2095,32 @@ def _pick_recent_session(prompt_fn):
 
 
 _GH_REPO = "dujeonglee/agent-cli"
+#: 포크(Coagora) 빌드의 릴리스 저장소. 포크 빌드는 버전 끝의 PEP 440 local 라벨
+#: ``+pt.N`` 으로 알아본다 — upstream 릴리스를 깔면 포크 기능이 조용히 사라지므로
+#: 포크 빌드는 포크의 릴리스만 본다.
+_FORK_GH_REPO = "littleanti/Coagora"
+_FORK_LABEL = "+pt."
+
+
+def _release_repo(version: str) -> str:
+    """이 빌드가 업데이트를 받는 저장소 — 포크 빌드는 포크, 그 밖은 upstream."""
+    return _FORK_GH_REPO if _FORK_LABEL in version else _GH_REPO
 
 
 def _parse_version(v: str) -> tuple:
-    """`v2.3.1` / `2.3.1-dev` → comparable int tuple (pre-release suffix
-    dropped). Non-numeric parts coerce to 0 so a malformed tag never crashes
-    the comparison."""
-    core = v.lstrip("vV").split("-")[0].split("+")[0]
+    """`v2.3.1` / `2.3.1-dev` / `10.189.0+pt.2` → comparable int tuple
+    (pre-release suffix dropped). The local label's numbers follow the public
+    ones, so `X.Y.Z+pt.2` > `X.Y.Z+pt.1` > `X.Y.Z` (PEP 440 order) and a later
+    public `X.Y.Z` still wins. Non-numeric parts coerce to 0 so a malformed tag
+    never crashes the comparison."""
+    public, _, local = v.lstrip("vV").partition("+")
     out = []
-    for part in core.split("."):
+    for part in public.split("-")[0].split("."):
         try:
             out.append(int(part))
         except ValueError:
             out.append(0)
+    out += [int(p) for p in local.split(".") if p.isdecimal()]
     return tuple(out)
 
 
@@ -2153,6 +2166,7 @@ def update(
 
     from agent_cli import __version__ as current
 
+    repo = _release_repo(current)
     if shutil.which("gh") is None:
         console.print(
             "[red]gh CLI not found.[/red] Install GitHub CLI: https://cli.github.com"
@@ -2165,7 +2179,7 @@ def update(
             "release",
             "view",
             "-R",
-            _GH_REPO,
+            repo,
             "--json",
             "tagName",
             "-q",
@@ -2187,6 +2201,7 @@ def update(
 
     console.print(
         f"current: [cyan]v{current}[/cyan]   latest: [cyan]{escape(latest)}[/cyan]"
+        f"   ({repo})"
     )
     if _parse_version(latest) <= _parse_version(current):
         console.print("[green]✓ Already up to date.[/green]")
@@ -2213,7 +2228,7 @@ def update(
                 "download",
                 latest,
                 "-R",
-                _GH_REPO,
+                repo,
                 "-p",
                 "*.whl",
                 "-D",
