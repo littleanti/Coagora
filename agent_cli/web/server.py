@@ -79,6 +79,7 @@ from agent_cli import media as _media
 from agent_cli.command_table import IMAGES_NOT_TAKEN, command_kind, web_input_is_command
 from agent_cli.confirm import ACTION_OF, answer_command
 from agent_cli.constants import EMPTY_WORDS, is_blank_words
+from agent_cli.fsio import is_swap_temp
 from agent_cli.knobs import web_states
 from agent_cli.main_input import EmptyWords, MainInput, human_addr
 from agent_cli.providers.capabilities import binding_knows_kind
@@ -1217,7 +1218,8 @@ def create_app(server: WebServer) -> FastAPI:
     async def workspace_tree(path: str = Query("")):
         """List one directory level of the workspace (lazy tree expansion).
         Returns ``{path, entries:[{name, type, size}]}`` — dirs first, then
-        files, name-sorted. Read-only, token-auth."""
+        files, name-sorted. Read-only, token-auth. 교체 tmp(``fsio.is_swap_temp`` —
+        락을 켠 파일 도구의 쓰기가 바꿔 끼우기 직전에 잠깐 두는 파일)는 보이지 않는다."""
         d = server._safe_workspace_path(path)
         if not d.is_dir():
             raise HTTPException(status_code=400, detail="not a directory")
@@ -1262,6 +1264,8 @@ def create_app(server: WebServer) -> FastAPI:
             for child in sorted(
                 d.iterdir(), key=lambda c: (c.is_file(), c.name.lower())
             ):
+                if is_swap_temp(child.name) and not child.is_dir():
+                    continue
                 rel = f"{base}/{child.name}" if base else child.name
                 link = _link_entry(child)
                 if link is not None:
@@ -1292,7 +1296,9 @@ def create_app(server: WebServer) -> FastAPI:
     async def workspace_download(request: Request):
         """Zip the selected workspace paths and return the archive, deleting
         the temp file after send. Body: ``{paths:[rel...], all?:bool}``. A dir
-        is added recursively; a file individually. Read-only, token-auth."""
+        is added recursively; a file individually. Read-only, token-auth.
+        교체 tmp(``fsio.is_swap_temp``)는 담지 않고, 걸은 뒤 읽기 전에 사라진 파일은 건너뛴다 —
+        ``ZipFile.write`` 는 파일을 연 뒤에야 항목을 쓰므로 그 실패는 zip 에 아무것도 남기지 않는다."""
         body = await _json_object(request)
         rels = ["."] if body.get("all") else (body.get("paths") or [])
         if not isinstance(rels, list) or not rels:
@@ -1312,10 +1318,13 @@ def create_app(server: WebServer) -> FastAPI:
                         (f for f in p.rglob("*") if f.is_file()) if p.is_dir() else [p]
                     )
                     for f in files:
-                        if f in seen:
+                        if f in seen or is_swap_temp(f.name):
                             continue
                         seen.add(f)
-                        zf.write(f, f.relative_to(server.workspace))
+                        try:
+                            zf.write(f, f.relative_to(server.workspace))
+                        except FileNotFoundError:
+                            continue
 
         try:
             # CPU-bound deflate + recursive walk — keep it off the event loop

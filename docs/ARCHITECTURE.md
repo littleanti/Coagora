@@ -789,18 +789,23 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
   실행 중인 읽기만 기다리는 W(P) 뒤에는 새 읽기가 선다.
 - **락 키**: 도구가 여는 경로 그대로(프로세스 cwd 기준, `~` 를 펼치지 않는다) → `resolve(strict=False)` → NFC → `casefold`.
 - **자리**: `ToolBridge._invoke_regular` 가 `_execute_tool` 한 번을, `ToolBridge.dispatch_edit_batch` 가 `apply_edits_batch_parts` 한 번을
-  감싼다(묶음의 인텐트는 `edit_file` 의 것). `_invoke_agent` 는 지나지 않는다 — 자식 루프의 잎 호출이 각자 지난다. 훅(Pre/PostToolUse)은 락 밖이다.
-  범위가 `off` 면 브리지는 인텐트도 계산하지 않는다. 정지는 줄 서기 전·기다리는 동안·들어간 직후에 본다. 멈추면 그 호출은 실행되지 않고
-  (`STOPPED_WHILE_WAITING`) PreToolUse 뒤 정지와 같은 계약이다 — 실행 기록·PostToolUse·이력을 남기지 않는다.
+  감싼다(묶음의 인텐트는 `edit_file` 의 것). `_invoke_agent` 는 지나지 않는다 — 자식 루프의 잎 호출이 각자 지난다.
+  설정 파일의 훅 명령(`hooks_config` — `run_hooks`)은 `ToolBridge._run_config_hooks` 가 `SHELL` 인텐트로 감싼다 — 그 사건·도구에 돌 명령이
+  있을 때만(`hooks.shell.matching_hooks`, `run_hooks` 가 도는 명령과 같은 판정). 도구의 보유와 겹치지 않는다: PreToolUse 의 보유는
+  `_run_pre_hooks` 안에서 끝나고 도구가 따로 잡으며, Post 는 도구가 놓은 뒤 `_run_post_hooks` 가 따로 잡는다(묶음은 편집마다의 Pre 와 한 번의 Post).
+  Python 훅(`HookRunner.fire`)은 락 밖이다. 이름표는 `ToolBridge._holder` 한 곳이 만든다 — 도구는 `` `shell` (main) ``, 훅 명령은 `` `PostToolUse hook` (main) ``.
+  범위가 `off` 면 브리지는 인텐트도, 훅 명령이 맞는지도 계산하지 않는다. 정지는 줄 서기 전·기다리는 동안·들어간 직후에 본다. 멈추면 그 호출은 실행되지 않고
+  (`STOPPED_WHILE_WAITING`) PreToolUse 뒤 정지와 같은 계약이다 — 실행 기록·PostToolUse·이력을 남기지 않는다. PreToolUse 훅 명령이 기다리다
+  멈춰도 같다(같은 문구, 막힌 호출로 돌아간다 — 같은 파일 묶음은 막힌 반환 한 곳이 까닭이 정지일 때(`PRE_HOOK_STOPPED` 포함) 조각마다 `stopped` 를 붙여 관찰이 정지가 된다). Post 훅 명령이 기다리다 멈추면 그 훅만 건너뛰고 결과·이력은 그대로다.
   X 와 겹친 읽기면 결과 끝에 `Hold.note` 한 줄(사람이 남긴 말보다 앞) — 문구는 `overlap_note` 가 고른다(경로 읽기는 "그 파일", 키 없는 읽기는 "파일들 … 다시 실행").
 - **사람을 기다릴 때**: `ConfirmsMixin.ask_confirm` 이 `effect_lock.released()` 로 이 스레드가 쥔 것을 내려놓고, 답이 오면 큐 끝에 다시 선다.
   다시 서 있는 동안 정지되면 확인은 `STOPPED` 로 끝난다. `confirm.py` 는 `tools/` 보다 아래층이라 락을 모른다.
 - **락 순서**: 이 관문이 가장 바깥이다 — 관문 안에서 도구가 잡는 락(렌더러의 `_lock`, 작업 표의 `JobRegistry._lock`, 쓰기 뒤 색인의 `code_index._BUILD_LOCK` 등)은
-  모두 그 안쪽이다. 관문 구간에는 도구 실행만 있고 ContextManager 를 만지지 않는다(관찰 기록은 놓은 뒤). 관문을 쥔 스레드가 다시
+  모두 그 안쪽이다. 관문 구간에는 도구 실행이나 훅 명령 실행만 있고 ContextManager 를 만지지 않는다(관찰 기록은 놓은 뒤). 관문을 쥔 스레드가 다시
   관문을 요구하면 `RuntimeError` 다.
-- **밖에 있는 것**: 훅이 실행하는 명령, `shell` 의 백그라운드 작업처럼 떼어 낸 프로세스 — 관문은 시작 호출만 덮는다.
+- **밖에 있는 것**: Python 훅(내장 스냅샷 훅의 체크포인트 포함), 훅 명령이나 `shell` 이 떼어 낸 프로세스(`shell` 의 백그라운드 작업 등) — 관문은 시작 호출만 덮는다.
 - **쓰기 방식**: 범위가 `off` 가 아니면 `write_file`·`edit_file`(단건·묶음)·`fetch` 의 `download_to` 가 마지막 쓰기를 `fsio.write_target(…, replace=True)`
-  로 한다 — 같은 폴더 tmp 에 쓰고 `os.replace`(symlink 는 실제 파일 자리에서, 그룹과 권한 비트는 옮긴다 — 그룹 먼저, `chown` 이
+  로 한다 — 같은 폴더 tmp(`.<이름>-<16진 8자>.tmp` — 꼴의 주인은 `fsio` 하나: git pathspec 용 `SWAP_TEMP_GLOB` 과 이름 판정 `is_swap_temp` 가 같은 조각에서 나온다. 작업공간을 훑는 쪽이 거른다 — 스냅샷 §14.1, 웹 파일 트리 `/api/workspace/tree`·zip `/api/workspace/download`)에 쓰고 `os.replace`(symlink 는 실제 파일 자리에서, 그룹과 권한 비트는 옮긴다 — 그룹 먼저, `chown` 이
   setuid/setgid 를 지울 수 있어서). 규칙은 "off 에서 되는 쓰기는 on 에서도 된다" 다: 있는 파일이 하드링크 이름 여럿·보통 파일 아님·
   다른 사용자 소유이거나 그룹·권한을 옮길 수 없으면, 그리고 새 파일이든 있는 파일이든 tmp 를 만들 수 없거나(이름 한도 — tmp 이름은
   14 바이트 길다) 교체가 거절되면(`PermissionError` 는 0.1 초 안에서 다시 해 본 뒤) 바로 쓴다 — off 의 쓰기와 똑같이(쓰다 실패하면 잘린
@@ -1212,6 +1217,7 @@ You are a code reviewer. Read $ARGUMENTS and analyze for bugs.
 - **스킬·에이전트 로컬 셸 훅**: SKILL.md 나 프로파일 frontmatter 의 `hooks:` — `merge_hooks_configs(parent, local)` 로 호출자의 훅 뒤에 붙는다.
 - 내장 훅 `10_snapshot.py`: 세션 시작 안내와 변경 도구(`snapshot.MUTATING_TOOLS`) 직전 체크포인트 (docs/snapshot/DESIGN.md).
 - 웹 Changes 패널의 기준점은 같은 저장소의 ref `refs/agent-cli/baseline`(없으면 이 세션 id 의 가장 이른 시작 커밋) — HEAD 는 옮기지 않고, 지금 디스크는 임시 색인으로 읽는다(`GitSnapshot.baseline`·`recount`·`clear`, `web/server.py` `/api/changes*`, docs/snapshot/DESIGN.md §7). 한 번의 셈은 그 트리 하나로(`recount(disk)` — Clear 는 찍은 트리로 새 목록까지).
+- 체크포인트·Changes 셈·하위 저장소의 dirty 셈은 제외 하나(`snapshot_nested.exclude_pathspec`)를 쓴다 — 제외 디렉터리와, 모든 깊이의 교체 tmp(`fsio.SWAP_TEMP_GLOB`; 체크포인트는 부수효과 락 밖이라 락을 켠 파일 도구의 교체 중간을 찍을 수 있다).
 - 하위 git 저장소 안의 변경은 `snapshot_nested.NestedRepos` 가 그 저장소의 git 으로(읽기만, `GIT_OPTIONAL_LOCKS=0`) 센다 — 기준점마다 기록(HEAD·첫 커밋·dirty 내용)을 ref `refs/agent-cli/nested/{start/<sid>,baseline,baseline-prev}` 에 두고 기준점 ref 와 짝으로 옮긴다. 판정은 순수 함수 `judge`, 스냅샷 저장소 git 은 주입받는다. 기록을 고치는 것은 `GitSnapshot.sync_nested_records` 뿐이고 목록·diff 는 읽기만 한다(docs/snapshot/DESIGN.md §8).
 - 스냅샷 색인과 디스크의 저장소 경계: 체크포인트(`_lock` 안, 실제 색인)와 Changes 셈(임시 색인)이 같은 두 단계를 거친다 — `GitSnapshot._align_index_with_repos`(`.git` 이 사라진 gitlink·커밋 있는 저장소가 된 일반 폴더를 색인에서 뺀다; 무엇을 뺄지는 `snapshot_nested.index_paths_to_untrack`) 뒤 `_stage_workspace`(`add` 가 커밋 없는 하위 저장소를 거부하면 그 호출에서만 빼고 다시). 체크포인트 실패는 `stats.failing_since`·`failure` 에 남고 Changes 안내 줄이 된다(docs/snapshot/DESIGN.md §9).
 
@@ -1266,11 +1272,11 @@ AgentLoop.run()
   │   ├─ LLM 호출
   │   ├─ PostLLMCall
   │   ├─ ToolBridge 실행 경로
-  │   │   ├─ PreToolUse
+  │   │   ├─ PreToolUse (셸 훅 명령은 락을 켜면 따로 배타 — §6.7)
   │   │   ├─ OnAgentStart / OnSkillStart (agent run·스킬)
   │   │   ├─ 도구 실행 (잎 도구는 부수효과 락 안 — §6.7)
   │   │   ├─ OnAgentEnd / OnSkillEnd
-  │   │   └─ PostToolUse
+  │   │   └─ PostToolUse (셸 훅 명령은 락을 켜면 도구가 놓은 뒤 따로 배타)
   │   └─ OnTurnEnd
   └─ OnSessionEnd (finally)
 ```

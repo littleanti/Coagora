@@ -29,13 +29,16 @@ CAPS = ModelCapabilities(
 
 
 class _Provider:
-    def __init__(self):
+    def __init__(self, ops=None):
         self.n = 0
+        self.ops = ops or [
+            {"action": "write_file", "path": "out.txt", "content": "x\n"}
+        ]
 
     def call(self, **kw):
         self.n += 1
         if self.n == 1:
-            ops = [{"action": "write_file", "path": "out.txt", "content": "x\n"}]
+            ops = self.ops
         else:
             ops = [{"action": "complete", "result": "done", "answers": ["u-1"]}]
         return LLMResponse(content="x\n\n" + json.dumps(ops))
@@ -53,12 +56,12 @@ class _StoppingRunner:
         return HookContext(event=event, tool_name=kw.get("tool_name"))
 
 
-def _run(tmp_path, monkeypatch, *, runner=None, hooks_config=None, stop=None):
+def _run(tmp_path, monkeypatch, *, runner=None, hooks_config=None, stop=None, ops=None):
     monkeypatch.chdir(tmp_path)
     ctx = ContextManager(tmp_path / "s", dialect=get("json_fc"))
     run_loop(
         query="q",
-        provider=_Provider(),
+        provider=_Provider(ops),
         capabilities=CAPS,
         model="m",
         dialect=get("json_fc"),
@@ -133,3 +136,38 @@ def test_a_stop_during_a_pre_hook_of_a_same_file_batch_applies_no_edit(tmp_path)
         f"{PRE_HOOK_STOPPED} (batch of 2 same-file edits — none applied)"
     )
     assert len(parts) == 2
+
+
+def test_a_stop_during_a_pre_hook_of_a_batch_is_a_stopped_observation(
+    tmp_path, monkeypatch
+):
+    """묶음이 정지로 막히면 묶음의 관찰과 편집마다의 조각이 정지다(``stopped``, 화면 ■) — 단건의 정지·묶음의 락 대기 정지와 같다.
+    다음은 `[interrupt]`."""
+    p = tmp_path / "f.txt"
+    p.write_text("a\nb\nc\n", encoding="utf-8")
+    edits = [
+        {
+            "action": "edit_file",
+            "path": "f.txt",
+            "op": "replace",
+            "pos": f"{n}#{compute_line_hash(n, t)}",
+            "lines": [t.upper()],
+        }
+        for n, t in ((1, "a"), (3, "c"))
+    ]
+    stop = threading.Event()
+    records = _run(
+        tmp_path, monkeypatch, runner=_StoppingRunner(stop), stop=stop, ops=edits
+    )
+    assert p.read_text() == "a\nb\nc\n"
+    rec, interrupt = records
+    assert (rec["tool"], rec["success"], rec.get("stopped")) == (
+        "edit_file×2",
+        False,
+        True,
+    )
+    assert [(q["success"], q.get("stopped")) for q in rec["parts"]] == [
+        (False, True)
+    ] * 2
+    assert all(PRE_HOOK_STOPPED in q["content"] for q in rec["parts"])
+    assert interrupt["tool"] == "interrupt"

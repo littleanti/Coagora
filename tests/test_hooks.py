@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from unittest.mock import patch
+
+import pytest
 
 from agent_cli.hooks import (
     load_hooks,
+    matching_hooks,
     merge_hooks_configs,
     run_hooks,
 )
@@ -123,6 +127,54 @@ class TestMatcherFiltering:
             mock_exec.return_value = HookResult(allowed=True)
             run_hooks("PreToolUse", "read_file", {"path": "a.py"}, hooks_config=config)
             assert mock_exec.called
+
+
+class TestMatchingHooks:
+    """`matching_hooks` — `run_hooks` 가 돌릴 명령을 그 순서대로. 부수효과 락을 켠 브리지가 같은 판정으로 묻는다."""
+
+    def test_commands_in_run_order(self):
+        a, b, c = HookEntry("a"), HookEntry("b"), HookEntry("c")
+        config = {
+            "PreToolUse": [
+                HookMatcher("^shell$", [a]),
+                HookMatcher("read", [b]),
+                HookMatcher("", [c]),
+            ],
+            "PostToolUse": [HookMatcher("", [HookEntry("post")])],
+        }
+        assert list(matching_hooks("PreToolUse", "shell", config)) == [a, c]
+        assert list(matching_hooks("PreToolUse", "read_file", config)) == [b, c]
+        assert list(matching_hooks("PostToolUseFailure", "shell", config)) == []
+
+    def test_a_matcher_without_commands_runs_nothing(self):
+        config = {"PreToolUse": [HookMatcher("")], "PostToolUse": None}
+        assert not any(matching_hooks("PreToolUse", "shell", config))
+        assert not any(matching_hooks("PostToolUse", "shell", config))
+
+    def test_run_hooks_without_a_config_runs_the_project_files_commands(
+        self, monkeypatch
+    ):
+        import agent_cli.hooks.shell as hooks_shell
+
+        entry = HookEntry("from-file")
+        monkeypatch.setattr(
+            hooks_shell,
+            "load_hooks",
+            lambda: {"PreToolUse": [HookMatcher("shell", [entry])]},
+        )
+        with patch("agent_cli.hooks.shell._execute_hook_command") as mock_exec:
+            mock_exec.return_value = HookResult(allowed=True)
+            run_hooks("PreToolUse", "shell", {"command": "ls"})
+        assert mock_exec.call_args.args[0] is entry
+
+    def test_later_matchers_are_read_only_when_asked_for(self):
+        """하나씩 내준다 — 첫 명령만 묻는 쪽(``any``)은 뒤의 matcher(여기선 깨진 정규식)를 보지 않는다."""
+        first = HookEntry("first")
+        config = {"PreToolUse": [HookMatcher("", [first]), HookMatcher("(", [])]}
+        assert next(matching_hooks("PreToolUse", "shell", config)) is first
+        assert any(matching_hooks("PreToolUse", "shell", config))
+        with pytest.raises(re.error):
+            list(matching_hooks("PreToolUse", "shell", config))
 
 
 class TestPreToolUse:

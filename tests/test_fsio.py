@@ -559,6 +559,42 @@ class TestAppendLine:
         assert p.read_text().strip() == "two"
 
 
+class TestSwapTempName:
+    """교체 tmp 이름의 형식은 fsio 하나가 정한다 — 작업공간을 훑는 쪽이 거르는 판정(git 에는 같은 조각의 glob)이
+    짓는 이름과 맞는다."""
+
+    def test_the_predicate_matches_the_names_a_swap_makes(self, tmp_path, monkeypatch):
+        target = tmp_path / "data.json"
+        names: list[str] = []
+        real = os.replace
+
+        def noting_replace(src, dst):
+            names.append(os.path.basename(src))
+            return real(src, dst)
+
+        with monkeypatch.context() as m:
+            m.setattr(fsio.os, "replace", noting_replace)
+            write_target(target, "new", replace=True)
+            atomic_write_text(tmp_path / "state.txt", "s")
+        assert len(names) == 2
+        for name in names:
+            assert fsio.is_swap_temp(name), name
+        assert len(names[0]) == len(target.name) + 14
+
+    @pytest.mark.parametrize(
+        ("name", "matches"),
+        [
+            (".a.py-0123abcd.tmp", True),
+            ("a.py-0123abcd.tmp", False),  # 점으로 시작하지 않는다
+            (".a.py-0123abc.tmp", False),  # 16진 7자
+            (".a.py-0123abcg.tmp", False),  # 16진이 아니다
+            (".a.py-0123abcd.tmp.bak", False),
+        ],
+    )
+    def test_the_predicate_is_narrow(self, name, matches):
+        assert fsio.is_swap_temp(name) is matches
+
+
 class TestC5Separation:
     def test_records_render_store_standalone(self):
         # 세 모듈이 manager 없이 단독 임포트 + manager 역참조 0 (단방향)

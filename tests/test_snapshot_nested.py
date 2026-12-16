@@ -555,6 +555,16 @@ def test_caps_and_excluded_dirs_hold_inside(ws):
     assert [f["path"] for f in files(s)] == ["git-proj/small.txt"]
 
 
+def test_swap_temps_are_not_counted_inside(ws):
+    """하위 저장소 안에서도 — 그 저장소의 git 으로 세는 untracked 목록이 같은 제외(`exclude_pathspec`)를 쓴다."""
+    sub = ws / "git-proj"
+    s = store(ws)
+    (sub / "src/.parser.py-0123abcd.tmp").write_text("half")
+    (sub / ".util.py-89abcdef.tmp").write_text("half")
+    (sub / "small.txt").write_text("ok\n")
+    assert [f["path"] for f in files(s)] == ["git-proj/small.txt"]
+
+
 def test_paths_outside_and_unknown_are_refused(ws):
     s = store(ws)
     assert s.change_diff("../x")[0] is None

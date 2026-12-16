@@ -6,6 +6,7 @@ import hashlib
 import json
 import time
 from contextlib import nullcontext
+from typing import TYPE_CHECKING
 
 from agent_cli import media as _media
 from agent_cli.loop.state import LoopConfig, LoopState
@@ -18,9 +19,13 @@ from agent_cli.tools.base import (
     oversized_nudge,
     persist_oversized,
 )
+from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.registry import effective_tool_names
 from agent_cli.tools.result import ToolResult
 from agent_cli.verbose import debug_log as _debug_log
+
+if TYPE_CHECKING:
+    from agent_cli.hooks.shell import HookResult
 
 # A turn may accumulate this many times the per-op cap in tool observations
 # before the overflow starts degrading to file pointers. 3 leaves room for the
@@ -236,11 +241,13 @@ class ToolBridge:
             중복 실행되지 않게), **이력은 edit 별**(B1 이 각 편집을 보게).
           - 예외 안전망·문구는 단건 오케스트레이터와 동일.
           - 부수효과 락을 기다리다 멈추면 블록과 같다 — 아무것도 적용하지 않고 조각마다 정지 문구,
-            post-hook/이력은 기록하지 않는다.
+            post-hook/이력은 기록하지 않는다. 편집의 PreToolUse 훅 명령이 락을 기다리다 멈춰도
+            같다(막힌 편집 — ``_run_pre_hooks``). PostToolUse 훅 명령이 기다리다 멈추면 그 훅만
+            건너뛰고 결과·이력은 그대로다(``_run_post_hooks``). 훅 명령의 보유는 적용의 보유와 겹치지 않는다.
 
         반환: 합친 ToolResult 와 **edit 별 결과 조각** (v10.23.0 — 호출마다
         자기 결과를 받는다; ``apply_edits_batch_parts``). 블록·예외는 조각이
-        모두 같은 문구다.
+        모두 같은 문구다. 정지로 막힌 묶음(락 대기 정지 포함)은 조각마다 ``"stopped": True``.
         """
         from agent_cli.tools.edit_file import apply_edits_batch_parts
 
@@ -253,12 +260,18 @@ class ToolBridge:
                 "edit_file", args, input_dict
             )
             if blocked is not None:
-                # all-or-nothing: 어느 edit 도 적용하지 않았음을 명시.
+                # all-or-nothing: 어느 edit 도 적용하지 않았음을 명시. 막힌 까닭이 정지면(``PRE_HOOK_STOPPED``·
+                # 훅 명령의 락 대기 정지) 조각마다 정지 표시 — 디스패처가 관찰을 정지로 적는다(락 대기 정지와 같다).
                 blocked.error += (
                     f" (batch of {len(edits)} same-file edits — none applied)"
                 )
                 return blocked, [
-                    {"success": False, "content": blocked.error} for _ in edits
+                    {
+                        "success": False,
+                        "content": blocked.error,
+                        **({"stopped": True} if blocked.stopped else {}),
+                    }
+                    for _ in edits
                 ]
             processed.append(args if isinstance(args, dict) else input_dict)
 
@@ -274,7 +287,7 @@ class ToolBridge:
                 else effect_lock.hold(
                     TOOLS["edit_file"].effect_intent({"path": path}),
                     stopped=self.run_stopped,
-                    holder=f"`edit_file` ({run_ctx.owner})",
+                    holder=self._holder("edit_file"),
                 )
             )
             with gate:
@@ -341,6 +354,9 @@ class ToolBridge:
             - ``tool_input`` is unchanged unless a hook called
               ``modify_input``/``updated_input``; ``input_dict`` mirrors
               that change when the new input is itself a dict.
+
+        설정 파일의 훅 명령은 락이 켜져 있으면 배타로 돈다(:meth:`_run_config_hooks`) — 그 보유는 여기서 끝나므로
+        도구의 보유와 겹치지 않는다. 그 락을 기다리다 런이 멈추면 막힌 호출과 같이 돌아간다(문구 ``STOPPED_WHILE_WAITING``).
         """
         hooks_ran = False
         if self.cfg.kind.ports.hook_runner:
@@ -366,16 +382,19 @@ class ToolBridge:
                 input_dict = tool_input
 
         if self.cfg.kind.hooks_config:
-            from agent_cli.hooks import run_hooks
-
             hooks_ran = True
-            pre_result = run_hooks(
-                "PreToolUse",
-                tool_name,
-                input_dict,
-                hooks_config=self.cfg.kind.hooks_config,
-                stopped=self.run_stopped,
-            )
+            try:
+                pre_result = self._run_config_hooks("PreToolUse", tool_name, input_dict)
+            except effect_lock.WaitStopped:
+                # 훅 명령이 부수효과 락을 기다리다 런이 멈췄다 — 훅도 도구도 돌지 않았다. 아래 `PRE_HOOK_STOPPED` 와
+                # 같은 계약(막힌 호출로 돌아가 실행 기록·PostToolUse·이력이 없다). 문구는 락의 것 — 훅은 돌지 않았다.
+                return (
+                    ToolResult(
+                        False, error=effect_lock.STOPPED_WHILE_WAITING, stopped=True
+                    ),
+                    tool_input,
+                    input_dict,
+                )
             if not pre_result.allowed:
                 return (
                     ToolResult(
@@ -501,14 +520,17 @@ class ToolBridge:
             tool_input if isinstance(tool_input, dict) else {}
         )
         with effect_lock.hold(
-            intent,
-            stopped=self.run_stopped,
-            holder=f"`{tool_name}` ({run_ctx.owner})",
+            intent, stopped=self.run_stopped, holder=self._holder(tool_name)
         ) as held:
             result = _execute_tool(tool_name, tool_input, ctx=run_ctx)
         if held is not None and held.note:
             result = human_note.attach(result, [held.note])
         return result
+
+    def _holder(self, what: str) -> str:
+        """부수효과 락의 이름표 — 겹친 읽기의 표시에 보유자로 나간다. 도구는 그 이름(`` `shell` (main) ``), 훅 명령은
+        사건(`` `PostToolUse hook` (main) ``). 괄호 안은 이 루프의 주인."""
+        return f"`{what}` ({self._run_ctx().owner})"
 
     # ── 4. PostToolUse hooks ───────────────────────────────────────
     def _run_post_hooks(
@@ -519,6 +541,9 @@ class ToolBridge:
 
         Failure runs route to ``PostToolUseFailure`` for the shell-config
         path so policy hooks can react differently to errors.
+
+        부르는 쪽은 도구의 보유를 놓은 뒤에 부른다 — 설정 파일의 훅 명령은 락이 켜져 있으면 따로 배타로 돈다
+        (:meth:`_run_config_hooks`). 그 락을 기다리다 런이 멈추면 훅만 건너뛴다.
         """
         if self.cfg.kind.ports.hook_runner:
             self.cfg.kind.ports.hook_runner.fire(
@@ -530,16 +555,51 @@ class ToolBridge:
                 mcp_manager=self.cfg.kind.ports.mcp_manager,
             )
         if self.cfg.kind.hooks_config:
-            from agent_cli.hooks import run_hooks
-
             _obs = result.output if result.success else result.error
             _evt = "PostToolUse" if result.success else "PostToolUseFailure"
-            run_hooks(
-                _evt,
+            try:
+                self._run_config_hooks(_evt, tool_name, input_dict, tool_result=_obs)
+            except effect_lock.WaitStopped:
+                # 훅 명령이 부수효과 락을 기다리다 런이 멈췄다 — 도구는 이미 돌았다. 훅만 건너뛰고 결과는 그대로,
+                # 뒤의 일(이력 기록)은 부르는 쪽이 그대로 한다.
+                pass
+
+    def _run_config_hooks(
+        self,
+        event: str,
+        tool_name: str,
+        input_dict: dict,
+        *,
+        tool_result: str | None = None,
+    ) -> HookResult:
+        """설정 파일의 훅 명령(``hooks_config`` — `hooks.shell.run_hooks`)을 돌린다. Pre·Post 두 자리가 지난다.
+
+        부수효과 락이 켜져 있고 이 사건·도구에 돌 명령이 있으면(`hooks.shell.matching_hooks` — `run_hooks` 와 같은 판정)
+        `shell` 과 같은 배타 효과로 감싼다: 훅 명령은 임의의 프로세스라 무엇을 만질지 모른다(포매터가 방금 쓴 파일을 고치는
+        동안 다른 루프의 쓰기가 들어오지 않게). 도구 호출의 보유와 겹치지 않는다 — PreToolUse 는 도구가 잡기 전에, Post 는
+        도구가 놓은 뒤에 따로 잡는다. 돌 명령이 없으면 관문을 지나지 않고, 범위가 ``off`` 면 맞는지도 묻지 않는다.
+        프로세스 안의 Python 훅(`HookRunner.fire`)은 이 관문 밖이다. 기다리다 런이 멈추면 ``WaitStopped`` 가 그대로
+        나간다 — 그 뒤를 어떻게 할지는 부르는 쪽(Pre·Post)이 정한다."""
+        from agent_cli.hooks import matching_hooks, run_hooks
+
+        config = self.cfg.kind.hooks_config
+        gate = (
+            effect_lock.hold(
+                EffectIntent(EffectKind.SHELL),
+                stopped=self.run_stopped,
+                holder=self._holder(f"{event} hook"),
+            )
+            if effect_lock.get_scope() != "off"
+            and any(matching_hooks(event, tool_name, config))
+            else nullcontext()
+        )
+        with gate:
+            return run_hooks(
+                event,
                 tool_name,
                 input_dict,
-                hooks_config=self.cfg.kind.hooks_config,
-                tool_result=_obs,
+                hooks_config=config,
+                tool_result=tool_result,
                 stopped=self.run_stopped,
             )
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -196,6 +196,19 @@ def parse_hooks_config(
     return result
 
 
+def matching_hooks(
+    event: str, tool_name: str, hooks_config: dict[str, list[HookMatcher]]
+) -> Iterator[HookEntry]:
+    """이 사건·도구 이름에 걸린 훅 명령 — :func:`run_hooks` 가 도는 순서 그대로. matcher 판정은 여기 한 곳이다.
+
+    하나씩 내준다: matcher 의 정규식은 그 앞의 명령을 다 내준 뒤에 본다. 그래서 :func:`run_hooks` 가 앞의 명령의 판정으로
+    멈추면 뒤의 matcher 는 보지 않고, "돌 명령이 있는가" 만 묻는 쪽(``any``)은 첫 명령에서 멈춘다."""
+    for matcher in hooks_config.get(event) or []:
+        if matcher.matcher and not re.search(matcher.matcher, tool_name):
+            continue
+        yield from matcher.hooks
+
+
 def run_hooks(
     event: str,
     tool_name: str,
@@ -206,39 +219,33 @@ def run_hooks(
 ) -> HookResult:
     """Run all matching hooks for an event. Returns aggregated result.
 
+    어느 명령이 도는지는 :func:`matching_hooks` 가 정한다 — 부수효과 락을 켠 브리지가 이 호출을 배타 효과로 감쌀지도
+    같은 판정으로 묻는다(`ToolBridge._run_config_hooks`).
+
     ``stopped`` — 이 호출을 낸 런의 정지(`ToolBridge.run_stopped`). 훅은 자기 프로세스 그룹으로 돌고, 시한이나 정지에
     그룹째 끝난다(전경 `shell` 과 같은 장치 — `tools.shell.wait_or_stop`, 묶음 E H2). 정지로 끊긴 훅은 판정을 내지
     않는다(막지도 입력을 바꾸지도 않음) — PreToolUse 면 부르는 쪽이 실행 직전의 정지 판정으로 그 호출을 멈춘다(H1)."""
     if hooks_config is None:
         hooks_config = load_hooks()
 
-    matchers = hooks_config.get(event, [])
-    if not matchers:
-        return HookResult(allowed=True)
+    for hook_entry in matching_hooks(event, tool_name, hooks_config):
+        stdin_data = json.dumps(
+            {
+                "hook_event_name": event,
+                "tool_name": tool_name,
+                "tool_input": tool_input,
+                **({"tool_result": tool_result} if tool_result else {}),
+            },
+            ensure_ascii=False,
+        )
 
-    for matcher in matchers:
-        # Check if tool matches
-        if matcher.matcher and not re.search(matcher.matcher, tool_name):
-            continue
+        result = _execute_hook_command(hook_entry, stdin_data, stopped)
 
-        for hook_entry in matcher.hooks:
-            stdin_data = json.dumps(
-                {
-                    "hook_event_name": event,
-                    "tool_name": tool_name,
-                    "tool_input": tool_input,
-                    **({"tool_result": tool_result} if tool_result else {}),
-                },
-                ensure_ascii=False,
-            )
+        if not result.allowed:
+            return result
 
-            result = _execute_hook_command(hook_entry, stdin_data, stopped)
-
-            if not result.allowed:
-                return result
-
-            if result.updated_input is not None:
-                return result
+        if result.updated_input is not None:
+            return result
 
     return HookResult(allowed=True)
 

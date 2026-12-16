@@ -44,6 +44,8 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from agent_cli.fsio import SWAP_TEMP_GLOB
+
 #: git 이 늘 아는 빈 트리
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 MANIFEST_NAME = "manifest.json"
@@ -298,11 +300,14 @@ def entries(
 
 
 def exclude_pathspec(exclude_dirs: tuple[str, ...]) -> list[str]:
-    """워크스페이스 체크포인트와 같은 제외 — 어느 깊이든."""
+    """워크스페이스 체크포인트·Changes 셈과 하위 저장소가 같이 쓰는 제외 — 어느 깊이든. 제외 디렉터리와, 락을 켠
+    파일 도구의 쓰기가 바꿔 끼우기 전에 잠깐 두는 tmp(``fsio.SWAP_TEMP_GLOB``) — 체크포인트는 락 밖에서 돌아 그 순간을
+    찍을 수 있다(담기면 되돌리기가 떠돌이 tmp 를 다시 만들고, Changes 는 없는 파일을 센다)."""
     spec = ["."]
     for d in exclude_dirs:
         spec.append(f":(glob,exclude)**/{d}/**")
         spec.append(f":(glob,exclude){d}/**")
+    spec.append(f":(glob,exclude)**/{SWAP_TEMP_GLOB}")
     return spec
 
 

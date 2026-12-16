@@ -5,6 +5,7 @@ Re-exports the shell hook API.
 
 from agent_cli.hooks.shell import (
     load_hooks,
+    matching_hooks,
     merge_hooks_configs,
     parse_hooks_config,
     run_hooks,
@@ -12,6 +13,7 @@ from agent_cli.hooks.shell import (
 
 __all__ = [
     "load_hooks",
+    "matching_hooks",
     "merge_hooks_configs",
     "parse_hooks_config",
     "run_hooks",

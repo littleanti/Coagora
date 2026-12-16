@@ -2447,6 +2447,79 @@ class TestWorkspaceDownload:
         assert "src/main.c" in names and "README.md" in names
         assert ".agent-cli/x.json" in names
 
+    # ── 교체 임시 파일: 락을 켠 파일 도구의 쓰기가 바꿔 끼우기 직전에 잠깐 두는 `.<이름>-<16진 8자>.tmp` ──
+
+    @staticmethod
+    def _with_swap_temps(server, tmp_path):
+        TestWorkspaceDownload._setup(server, tmp_path)
+        (tmp_path / ".README.md-0123abcd.tmp").write_text("half")
+        (tmp_path / "src" / ".main.c-89abcdef.tmp").write_text("half")
+        (tmp_path / "src" / ".notes-0123abc.tmp").write_text("a user's file")
+
+    def test_tree_does_not_list_swap_temps(self, server_and_client, tmp_path):
+        """맨 위와 하위 폴더 모두 — 꼴이 다른 이름(16진 7자)과 같은 꼴의 폴더(교체 tmp 는 늘 파일)는 그대로 보인다."""
+        server, _, client = server_and_client
+        self._with_swap_temps(server, tmp_path)
+        (tmp_path / "src" / ".build-0123abcd.tmp").mkdir()
+        top = client.get("/api/workspace/tree?token=testtoken").json()["entries"]
+        assert [e["name"] for e in top] == [".agent-cli", "src", "README.md"]
+        sub = client.get("/api/workspace/tree?token=testtoken&path=src").json()
+        assert [e["name"] for e in sub["entries"]] == [
+            ".build-0123abcd.tmp",
+            ".notes-0123abc.tmp",
+            "main.c",
+            "util.c",
+        ]
+
+    def test_download_omits_swap_temps(self, server_and_client, tmp_path):
+        import io
+        import zipfile
+
+        server, _, client = server_and_client
+        self._with_swap_temps(server, tmp_path)
+        r = client.post("/api/workspace/download?token=testtoken", json={"all": True})
+        assert set(zipfile.ZipFile(io.BytesIO(r.content)).namelist()) == {
+            ".agent-cli/x.json",
+            "README.md",
+            "src/.notes-0123abc.tmp",
+            "src/main.c",
+            "src/util.c",
+        }
+
+    def test_download_skips_a_file_that_vanishes_after_the_walk(
+        self, server_and_client, tmp_path, monkeypatch
+    ):
+        """걷고 나서 읽기 전에 사라진 파일 하나는 건너뛴다 — 다운로드 전체가 500 이 되지 않는다. 사라지는 순간은
+        그 항목을 zip 에 쓰기 직전으로 고정한다(시간에 기대지 않는다)."""
+        import io
+        import zipfile
+
+        from fastapi.testclient import TestClient
+
+        server, _, client = server_and_client
+        self._setup(server, tmp_path)
+        gone = tmp_path / "src" / "util.c"
+        real_write = zipfile.ZipFile.write
+
+        def vanish_then_write(zf, filename, *a, **kw):
+            if pathlib.Path(filename).name == gone.name:
+                gone.unlink()
+            return real_write(zf, filename, *a, **kw)
+
+        monkeypatch.setattr(zipfile.ZipFile, "write", vanish_then_write)
+        loose = TestClient(
+            client.app, base_url="http://localhost", raise_server_exceptions=False
+        )
+        r = loose.post(
+            "/api/workspace/download?token=testtoken",
+            json={"paths": ["src", "README.md"]},
+        )
+        assert r.status_code == 200
+        assert set(zipfile.ZipFile(io.BytesIO(r.content)).namelist()) == {
+            "src/main.c",
+            "README.md",
+        }
+
     def test_download_empty_selection_400(self, server_and_client, tmp_path):
         server, _, client = server_and_client
         self._setup(server, tmp_path)

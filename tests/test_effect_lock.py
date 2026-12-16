@@ -1,4 +1,4 @@
-"""부수효과 락 (`tools/effect_lock.py`, ``--lock-scope``) — docs/parallel-turns/PORT_DESIGN.md F2.
+"""부수효과 락 (`tools/effect_lock.py`, ``--lock-scope``) — docs/parallel-turns/PORT_DESIGN.md F2·F2.2(훅 명령).
 
 규칙: X(배타)·W(P)(경로 쓰기)·R(P)(경로 읽기). 충돌은 X–X·X–W·W(P)–W(P)·W(P)–R(P) 이고 X–R 은 충돌이 아니다.
 입장은 충돌 순서(먼저 온 충돌 요청을 앞지르지 못한다) — 읽기는 같은 경로의 쓰기가 실행 중이거나 다음 차례일
@@ -23,8 +23,12 @@ from unittest.mock import MagicMock
 import pytest
 from rich.console import Console
 
+import agent_cli.hooks as hooks_pkg
 import agent_cli.render as render_mod
 from agent_cli import confirm, session_slots
+from agent_cli.hooks import shell as hooks_shell
+from agent_cli.hooks.context import HookContext
+from agent_cli.hooks.shell import HookEntry, HookMatcher, HookResult
 from agent_cli.loop.state import LoopState
 from agent_cli.loop.tool_bridge import ToolBridge
 from agent_cli.mcp.adapter import McpTool
@@ -1019,6 +1023,426 @@ class TestEditBatchPath:
         a.finish()
 
 
+# ── 훅 명령 (F2.2) ─────────────────────────────────────
+
+
+class _HookCommand:
+    """``hooks.shell._execute_hook_command`` 대역 — 실제 프로세스 없이 돈 명령의 입력을 적는다. ``block`` 이면
+    들어왔다고 알리고 풀어 줄 때까지 선다(쥔 것을 쥔 채로). ``held`` 는 돌 때마다 본 실행 중인 보유 수다."""
+
+    def __init__(self, monkeypatch, *, block=False, result=None):
+        self.ran: list[dict] = []
+        self.held: list[int] = []
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        if not block:
+            self.release.set()
+
+        def run(hook, stdin_data, stopped=None):
+            self.ran.append(json.loads(stdin_data))
+            self.held.append(effect_lock.running_count())
+            self.entered.set()
+            self.release.wait(10)
+            return result or HookResult(allowed=True)
+
+        monkeypatch.setattr(hooks_shell, "_execute_hook_command", run)
+
+    def events(self) -> list[str]:
+        return [r["hook_event_name"] for r in self.ran]
+
+
+class _Runner:
+    """Python 훅 층 대역 — 사건을 적고 PostToolUse 가 받은 결과를 쥔다. ``hold_post`` 면 PostToolUse 에서(도구가
+    락을 놓은 뒤, 훅 명령보다 앞) 풀어 줄 때까지 선다."""
+
+    def __init__(self, *, hold_post=False):
+        self.events: list[str] = []
+        self.post_result = None
+        self.at_post = threading.Event()
+        self.go = threading.Event()
+        if not hold_post:
+            self.go.set()
+
+    def fire(self, event, **kw):
+        self.events.append(event)
+        if event == "PostToolUse":
+            self.post_result = kw.get("tool_result")
+            self.at_post.set()
+            self.go.wait(10)
+        return HookContext(event=event, tool_name=kw.get("tool_name"))
+
+
+def _hooks(*events: str, matcher: str = "") -> dict:
+    """사건마다 명령 하나(``fmt``)를 건 설정 — ``matcher`` 는 도구 이름 정규식."""
+    return {e: [HookMatcher(matcher, [HookEntry("fmt")])] for e in events}
+
+
+def _spy_holds(monkeypatch) -> list:
+    """``effect_lock.hold`` 를 부른 차례대로 ``(인텐트, 이름표)``."""
+    seen: list = []
+    real = effect_lock.hold
+
+    def spy(intent, **kw):
+        seen.append((intent, kw["holder"]))
+        return real(intent, **kw)
+
+    monkeypatch.setattr(effect_lock, "hold", spy)
+    return seen
+
+
+def _stop_while_queued(bridge, fn, *args):
+    """``fn`` 을 다른 스레드에서 — 셸이 쥔 관문 뒤에 선 뒤 런을 멈추고 결과를 돌려준다."""
+    sh = _holding(SH)
+    t, out = _in_thread(fn, *args)
+    assert _until(lambda: effect_lock.queued_count() == 1)
+    bridge.state.stop_event.set()
+    t.join(5)
+    sh.finish()
+    assert _clean()
+    return out[0]
+
+
+class TestHookCommands:
+    """설정 파일의 훅 명령은 락을 켜면 맞는 명령이 있을 때만 셸과 같은 배타로 돈다 — 도구의 보유와 겹치지 않는다."""
+
+    @staticmethod
+    def _write() -> dict:
+        return {"path": "a.txt", "content": "A"}
+
+    @pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse"])
+    def test_a_write_waits_for_a_running_hook_command(self, monkeypatch, event):
+        hook = _HookCommand(monkeypatch, block=True)
+        bridge = _bridge(hooks_config=_hooks(event, matcher="write_file"))
+        t, out = _in_thread(
+            bridge._dispatch_tool_with_hooks, "write_file", self._write()
+        )
+        assert hook.entered.wait(5)
+        # Pre 는 도구 앞, Post 는 도구가 놓은 뒤 — 지금 쥔 것은 훅 명령의 보유 하나다
+        assert Path("a.txt").exists() == (event == "PostToolUse")
+        assert effect_lock.running_count() == 1
+        t2, out2 = _in_thread(
+            _bridge()._dispatch_tool_with_hooks,
+            "write_file",
+            {"path": "b.txt", "content": "B"},
+        )
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        assert not Path("b.txt").exists()
+        hook.release.set()
+        t.join(5)
+        t2.join(5)
+        assert out[0].success and out2[0].success
+        assert Path("a.txt").read_text(encoding="utf-8") == "A"
+        assert Path("b.txt").read_text(encoding="utf-8") == "B"
+        assert hook.events() == [event] and _clean()
+
+    @pytest.mark.parametrize(
+        ("tool", "args", "own"),
+        [
+            (
+                "write_file",
+                {"path": "out.txt", "content": "x"},
+                EffectIntent(EffectKind.FILE_WRITE, "out.txt"),
+            ),
+            ("shell", {"command": "make"}, SH),
+        ],
+    )
+    def test_no_command_to_run_never_enters_the_gate(
+        self, monkeypatch, tool, args, own
+    ):
+        hook = _HookCommand(monkeypatch)
+        monkeypatch.setattr(
+            ShellTool, "_run", lambda t, a, *, ctx=None: ToolResult(True, output="ok")
+        )
+        seen = _spy_holds(monkeypatch)
+        config = {
+            # 다른 도구의 명령, 그리고 맞지만 명령이 없는 matcher — 돌 명령이 없다
+            "PreToolUse": [HookMatcher("^other$", [HookEntry("x")]), HookMatcher("")],
+            "PostToolUse": [HookMatcher("^other$", [HookEntry("x")])],
+        }
+        res = _bridge(hooks_config=config)._dispatch_tool_with_hooks(tool, args)
+        assert res.success, res.error
+        assert hook.ran == []
+        assert seen == [(own, f"`{tool}` (main)")]  # 도구 자기의 보유뿐
+        assert _clean()
+
+    def test_off_neither_holds_nor_asks_whether_a_command_matches(self, monkeypatch):
+        effect_lock.set_scope("off")
+        hook = _HookCommand(monkeypatch)
+        calls: list = []
+        monkeypatch.setattr(effect_lock, "hold", lambda *a, **k: calls.append(a))
+        monkeypatch.setattr(
+            hooks_pkg, "matching_hooks", lambda *a: calls.append(a) or iter(())
+        )
+        bridge = _bridge(
+            hooks_config=_hooks("PreToolUse", "PostToolUse", matcher="write_file")
+        )
+        res = bridge._dispatch_tool_with_hooks("write_file", self._write())
+        assert res.success and calls == [] and _clean()
+        assert hook.events() == ["PreToolUse", "PostToolUse"]  # 훅은 예전대로 돈다
+        assert hook.held == [0, 0]
+
+    def test_pre_and_post_commands_do_not_nest_with_the_call(self, monkeypatch):
+        """겹쳐 잡으면 관문이 ``RuntimeError`` 다 — 셋이 차례로 따로 잡고 놓는다."""
+        hook = _HookCommand(monkeypatch)
+        seen = _spy_holds(monkeypatch)
+        bridge = _bridge(
+            hooks_config=_hooks("PreToolUse", "PostToolUse", matcher="write_file")
+        )
+        res = bridge._dispatch_tool_with_hooks("write_file", self._write())
+        assert res.success, res.error
+        assert seen == [
+            (SH, "`PreToolUse hook` (main)"),
+            (EffectIntent(EffectKind.FILE_WRITE, "a.txt"), "`write_file` (main)"),
+            (SH, "`PostToolUse hook` (main)"),
+        ]
+        assert hook.held == [1, 1]  # 훅 명령은 제 보유 하나만 쥐고 돌았다
+        assert _clean()
+
+    def test_a_blocking_pre_command_holds_nothing_after_it(self, monkeypatch):
+        _HookCommand(monkeypatch, result=HookResult(allowed=False, stderr="no"))
+        seen = _spy_holds(monkeypatch)
+        bridge = _bridge(
+            hooks_config=_hooks("PreToolUse", "PostToolUse", matcher="write_file")
+        )
+        res = bridge._dispatch_tool_with_hooks("write_file", self._write())
+        assert res.error == "Blocked by PreToolUse hook: no"
+        assert [h for _, h in seen] == ["`PreToolUse hook` (main)"]
+        assert not Path("a.txt").exists() and _clean()
+
+    def test_a_pre_command_that_rewrites_the_input(self, monkeypatch):
+        moved = {"path": "b.txt", "content": "B"}
+        _HookCommand(monkeypatch, result=HookResult(allowed=True, updated_input=moved))
+        seen = _spy_holds(monkeypatch)
+        bridge = _bridge(hooks_config=_hooks("PreToolUse", matcher="write_file"))
+        res = bridge._dispatch_tool_with_hooks("write_file", self._write())
+        assert res.success, res.error
+        assert seen == [
+            (SH, "`PreToolUse hook` (main)"),
+            (EffectIntent(EffectKind.FILE_WRITE, "b.txt"), "`write_file` (main)"),
+        ]
+        assert Path("b.txt").read_text(encoding="utf-8") == "B"
+        assert not Path("a.txt").exists() and _clean()
+
+    def test_a_failed_call_runs_its_failure_command_in_the_gate(self, monkeypatch):
+        hook = _HookCommand(monkeypatch)
+        seen = _spy_holds(monkeypatch)
+        bridge = _bridge(hooks_config=_hooks("PostToolUseFailure", matcher="read_file"))
+        res = bridge._dispatch_tool_with_hooks("read_file", {"path": "missing.txt"})
+        assert not res.success
+        assert seen == [
+            (EffectIntent(EffectKind.FILE_READ, "missing.txt"), "`read_file` (main)"),
+            (SH, "`PostToolUseFailure hook` (main)"),
+        ]
+        assert hook.events() == ["PostToolUseFailure"]
+
+    def test_a_read_during_a_hook_command_names_the_hook(self, monkeypatch):
+        Path("a.txt").write_text("one\n", encoding="utf-8")
+        hook = _HookCommand(monkeypatch, block=True)
+        writer = _bridge(
+            owner="agent:k1", hooks_config=_hooks("PostToolUse", matcher="write_file")
+        )
+        t, out = _in_thread(
+            writer._dispatch_tool_with_hooks,
+            "write_file",
+            {"path": "b.txt", "content": "B"},
+        )
+        assert hook.entered.wait(5)
+        res = _bridge()._dispatch_tool_with_hooks("read_file", {"path": "a.txt"})
+        assert res.success
+        assert res.output.endswith(
+            "\n" + effect_lock.overlap_note("`PostToolUse hook` (agent:k1)")
+        )
+        hook.release.set()
+        t.join(5)
+        assert out[0].success and "[Read while" not in out[0].output
+
+    def test_stopped_waiting_for_a_pre_command_runs_neither_hook_nor_tool(
+        self, monkeypatch
+    ):
+        hook = _HookCommand(monkeypatch)
+        runner = _Runner()
+        bridge = _bridge(
+            hooks_config=_hooks("PreToolUse", "PostToolUse", matcher="write_file"),
+            hook_runner=runner,
+        )
+        res = _stop_while_queued(
+            bridge, bridge._dispatch_tool_with_hooks, "write_file", self._write()
+        )
+        assert (res.success, res.stopped, res.error) == (
+            False,
+            True,
+            effect_lock.STOPPED_WHILE_WAITING,
+        )
+        assert hook.ran == [] and not Path("a.txt").exists()
+        # `PRE_HOOK_STOPPED` 와 같은 계약 — 앞선 Python Pre 훅뿐, 실행 기록·Post 훅·이력이 없다
+        assert runner.events == ["PreToolUse"]
+        assert bridge.recent_tool_history == [] and bridge.turn_calls == []
+
+    def test_stopped_waiting_for_a_pre_command_runs_no_tool_outside_the_gate(
+        self, monkeypatch
+    ):
+        """관문을 지나지 않는 도구(``tool_help`` — 작업공간 밖)도 돌지 않는다. 그 도구는 자기 관문이 정지를 다시 잡아
+        주지 않으므로, 훅 명령의 대기 정지에서 호출을 끝내는 것은 ``_run_pre_hooks`` 의 막힌 반환뿐이다."""
+        from agent_cli.loop import tool_bridge
+
+        hook = _HookCommand(monkeypatch)
+        invoked: list = []
+
+        def body(name, *a, **kw):
+            invoked.append(name)
+            return ToolResult(True, output="ran")
+
+        monkeypatch.setattr(tool_bridge, "_execute_tool", body)
+        intent = TOOLS["tool_help"].effect_intent({"tool": "shell"})
+        assert intent.kind is EffectKind.NON_WORKSPACE_OR_COMPOSITE
+        bridge = _bridge(hooks_config=_hooks("PreToolUse", matcher="tool_help"))
+        res = _stop_while_queued(
+            bridge, bridge._dispatch_tool_with_hooks, "tool_help", {"tool": "shell"}
+        )
+        assert (res.success, res.stopped, res.error) == (
+            False,
+            True,
+            effect_lock.STOPPED_WHILE_WAITING,
+        )
+        assert hook.ran == [] and invoked == []
+        assert bridge.recent_tool_history == [] and bridge.turn_calls == []
+
+    def test_stopped_waiting_for_a_post_command_skips_only_the_hook(self, monkeypatch):
+        hook = _HookCommand(monkeypatch)
+        runner = _Runner(hold_post=True)
+        bridge = _bridge(
+            hooks_config=_hooks("PostToolUse", matcher="write_file"), hook_runner=runner
+        )
+        t, out = _in_thread(
+            bridge._dispatch_tool_with_hooks, "write_file", self._write()
+        )
+        assert runner.at_post.wait(5)  # 도구는 돌고 놓았다 — 훅 명령 바로 앞
+        assert Path("a.txt").read_text(encoding="utf-8") == "A" and _clean()
+        sh = _holding(SH)
+        runner.go.set()
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        bridge.state.stop_event.set()
+        t.join(5)
+        sh.finish()
+        res = out[0]
+        assert res is runner.post_result and res.success and not res.stopped
+        assert hook.ran == []
+        # 뒤의 일은 그대로 — 실행 기록과 이력
+        assert [c[:2] for c in bridge.turn_calls] == [["write_file", True]]
+        assert [r["tool"] for r in bridge.recent_tool_history] == ["write_file"]
+        assert _clean()
+
+
+class TestHookCommandsInEditBatch:
+    """같은 파일 묶음도 같다 — Pre 는 편집마다, Post 는 한 번, 적용의 보유와 겹치지 않는다."""
+
+    LINES = ("a", "b", "c", "d")
+    EDITED = ("a", "B", "c", "D")
+
+    def _file(self) -> Path:
+        p = Path("batch.txt")
+        p.write_text("\n".join(self.LINES) + "\n", encoding="utf-8")
+        return p
+
+    def _edits(self):
+        return [
+            {"op": "replace", "pos": _ref(2, "b"), "lines": ["B"]},
+            {"op": "replace", "pos": _ref(4, "d"), "lines": ["D"]},
+        ]
+
+    @pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse"])
+    def test_a_write_waits_for_a_running_hook_command(self, monkeypatch, event):
+        p = self._file()
+        hook = _HookCommand(monkeypatch, block=True)
+        bridge = _bridge(hooks_config=_hooks(event, matcher="edit_file"))
+        t, out = _in_thread(bridge.dispatch_edit_batch, str(p), self._edits())
+        assert hook.entered.wait(5)
+        lines = p.read_text(encoding="utf-8").splitlines()
+        assert (lines == list(self.EDITED)) == (event == "PostToolUse")
+        assert effect_lock.running_count() == 1
+        t2, out2 = _in_thread(
+            _bridge()._dispatch_tool_with_hooks,
+            "write_file",
+            {"path": "other.txt", "content": "x"},
+        )
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        assert not Path("other.txt").exists()
+        hook.release.set()
+        t.join(5)
+        t2.join(5)
+        assert out[0][0].success and out2[0].success
+        assert p.read_text(encoding="utf-8").splitlines() == list(self.EDITED)
+        assert Path("other.txt").exists()
+        assert len(hook.ran) == (2 if event == "PreToolUse" else 1)
+        assert _clean()
+
+    def test_hook_commands_do_not_nest_with_the_apply(self, monkeypatch):
+        p = self._file()
+        hook = _HookCommand(monkeypatch)
+        seen = _spy_holds(monkeypatch)
+        bridge = _bridge(
+            hooks_config=_hooks("PreToolUse", "PostToolUse", matcher="edit_file")
+        )
+        result, _ = bridge.dispatch_edit_batch(str(p), self._edits())
+        assert result.success, result.error
+        assert [h for _, h in seen] == [
+            "`PreToolUse hook` (main)",
+            "`PreToolUse hook` (main)",
+            "`edit_file` (main)",
+            "`PostToolUse hook` (main)",
+        ]
+        assert hook.held == [1, 1, 1] and _clean()
+
+    def test_stopped_waiting_for_a_pre_command_applies_nothing(self, monkeypatch):
+        p = self._file()
+        hook = _HookCommand(monkeypatch)
+        runner = _Runner()
+        bridge = _bridge(
+            hooks_config=_hooks("PreToolUse", "PostToolUse", matcher="edit_file"),
+            hook_runner=runner,
+        )
+        result, parts = _stop_while_queued(
+            bridge, bridge.dispatch_edit_batch, str(p), self._edits()
+        )
+        error = (
+            f"{effect_lock.STOPPED_WHILE_WAITING} "
+            "(batch of 2 same-file edits — none applied)"
+        )
+        assert (result.success, result.stopped, result.error) == (False, True, error)
+        # 정지로 막힌 묶음(`PRE_HOOK_STOPPED` 와 같다) — 조각마다 정지 표시, 디스패처가 관찰을 정지로 적는다
+        assert parts == [{"success": False, "content": error, "stopped": True}] * 2
+        assert hook.ran == []
+        assert p.read_text(encoding="utf-8").splitlines() == list(self.LINES)
+        assert runner.events == ["PreToolUse"]  # 첫 편집의 Python 훅뿐
+        assert bridge.recent_tool_history == [] and bridge.turn_calls == []
+
+    def test_stopped_waiting_for_a_post_command_keeps_result_and_history(
+        self, monkeypatch
+    ):
+        p = self._file()
+        hook = _HookCommand(monkeypatch)
+        runner = _Runner(hold_post=True)
+        bridge = _bridge(
+            hooks_config=_hooks("PostToolUse", matcher="edit_file"), hook_runner=runner
+        )
+        t, out = _in_thread(bridge.dispatch_edit_batch, str(p), self._edits())
+        assert runner.at_post.wait(5)
+        assert p.read_text(encoding="utf-8").splitlines() == list(self.EDITED)
+        sh = _holding(SH)
+        runner.go.set()
+        assert _until(lambda: effect_lock.queued_count() == 1)
+        bridge.state.stop_event.set()
+        t.join(5)
+        sh.finish()
+        result, parts = out[0]
+        assert result is runner.post_result and result.success
+        assert [part["success"] for part in parts] == [True, True]
+        assert hook.ran == []
+        assert [c[:2] for c in bridge.turn_calls] == [["edit_file", True]]
+        assert len(bridge.recent_tool_history) == 2
+        assert _clean()
+
+
 # ── 사람의 확인을 기다리는 동안 (D6) ──────────────────────
 
 
@@ -1126,6 +1550,20 @@ class _TwoEditors:
         return LLMResponse(content=json.dumps(step))
 
 
+class _AfterFormatterRead(_TwoEditors):
+    """``_TwoEditors`` 에 차례 하나 — EDIT-FOUR 의 답은 포매터가 파일을 읽은 뒤에 낸다."""
+
+    def __init__(self, path: Path, edits: dict[str, dict], read: threading.Event):
+        super().__init__(path, edits)
+        self.read = read
+
+    def call(self, messages, system, model, capabilities, **kw):
+        first = next(str(m.get("content")) for m in messages if m["role"] == "user")
+        if "EDIT-FOUR" in first:
+            self.read.wait(10)
+        return super().call(messages, system, model, capabilities, **kw)
+
+
 class TestResidentAgents:
     """상주 에이전트 둘(실제 `AgentRegistry` 스레드·실제 루프)이 같은 파일의 다른 줄을 고친다."""
 
@@ -1178,5 +1616,90 @@ class TestResidentAgents:
             lines = target.read_text(encoding="utf-8").splitlines()
             kept = (lines[1] == "B") + (lines[3] == "D")
             assert kept == survivors, lines
+        finally:
+            reg.shutdown_all()
+
+    @pytest.mark.parametrize(
+        ("scope", "final"),
+        [
+            ("conflict", ["a", "B", "c", "D", "# formatted"]),
+            ("off", ["a", "B", "c", "d", "# formatted"]),
+        ],
+    )
+    def test_a_formatter_hook_beside_a_second_agent_on_one_file(
+        self, tmp_path, monkeypatch, scope, final
+    ):
+        """에이전트 A 의 편집 뒤 PostToolUse 포매터(훅 명령 대역)가 파일을 읽고-고쳐-쓰는 사이에 B 가 같은 파일을
+        고친다(B 의 모델은 포매터가 읽은 뒤에 답한다). conflict 는 포매터가 셸처럼 작업공간을 잡아 B 가 줄을 서고 셋 다
+        남는다. off 는 포매터가 B 가 쓰기를 기다렸다가 옛 내용으로 덮는다 — 유실의 대조군."""
+        from agent_cli.context.manager import ContextManager
+        from agent_cli.providers.capabilities import ModelCapabilities
+        from agent_cli.subagent.agents_live import AgentRegistry
+        from agent_cli.tools import edit_file
+        from tests.binding_support import make_binding
+
+        effect_lock.set_scope(scope)
+        target = tmp_path / "shared.txt"
+        target.write_text("a\nb\nc\nd\n", encoding="utf-8")
+        read, b_wrote, formatted = (threading.Event() for _ in range(3))
+        post_calls: list = []
+        met: list = []  # 포매터가 나아간 까닭 — (기다림이 섰는가, 그때 B 가 이미 썼는가)
+
+        real_write = edit_file.write_target
+
+        def noting_write(path, data, **kw):
+            real_write(path, data, **kw)
+            if Path(path) == target and "D" in data.splitlines():
+                b_wrote.set()
+
+        monkeypatch.setattr(edit_file, "write_target", noting_write)
+
+        def formatter(hook, stdin_data, stopped=None):
+            lines = json.loads(stdin_data)["tool_input"].get("lines")
+            post_calls.append(lines)
+            if lines == ["B"]:  # A 의 편집에만 일한다
+                text = target.read_text(encoding="utf-8")
+                read.set()
+                # B 가 썼거나(락 없음) 락 줄에 섰을 때까지 — 락이 없으면 B 의 쓰기가 반드시 이 읽기와 쓰기 사이에 든다
+                waited = _until(
+                    lambda: b_wrote.is_set() or effect_lock.queued_count() > 0
+                )
+                met.append((waited, b_wrote.is_set()))
+                target.write_text(text + "# formatted\n", encoding="utf-8")
+                formatted.set()
+            return HookResult(allowed=True)
+
+        monkeypatch.setattr(hooks_shell, "_execute_hook_command", formatter)
+        provider = _AfterFormatterRead(
+            target,
+            {
+                "EDIT-TWO": {"op": "replace", "pos": _ref(2, "b"), "lines": ["B"]},
+                "EDIT-FOUR": {"op": "replace", "pos": _ref(4, "d"), "lines": ["D"]},
+            },
+            read,
+        )
+        caps = ModelCapabilities(
+            context_window=32768, max_output_tokens=4096, supports_thinking=False
+        )
+        binding = make_binding(provider=provider, capabilities=caps)
+        reg = AgentRegistry(
+            tmp_path / "s",
+            runtime={
+                "binding": binding,
+                "max_turns": 4,
+                "hooks_config": _hooks("PostToolUse", matcher="edit_file"),
+            },
+        )
+        parent = ContextManager(tmp_path / "s", binding=binding)
+        try:
+            for tag in provider.edits:
+                key, err = reg.spawn(parent_ctx=parent)
+                assert not err
+                assert reg.request(key, f"{tag}: edit shared.txt") == ""
+            # 포매터가 썼고 B 의 Post 훅까지 돌았다(B 의 쓰기 뒤) — 파일은 더 바뀌지 않는다
+            assert _until(lambda: formatted.is_set() and len(post_calls) == 2, 20)
+            # 시한에 걸려 그냥 나아간 것이 아니다 — conflict 는 B 가 줄에 서 있었고(아직 쓰지 않았다), off 는 B 가 이미 썼다
+            assert met == [(True, scope == "off")]
+            assert target.read_text(encoding="utf-8").splitlines() == final
         finally:
             reg.shutdown_all()

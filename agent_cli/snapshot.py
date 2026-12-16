@@ -51,6 +51,7 @@ from agent_cli.snapshot_nested import (
     Notice,
     Verdict,
     entries,
+    exclude_pathspec,
     index_paths_to_untrack,
     notice_text,
     parse_index,
@@ -297,10 +298,8 @@ class GitSnapshot:
         )
 
     def _pathspec(self) -> list[str]:
-        spec = ["--", "."]
-        for d in self.exclude_dirs:
-            spec.append(f":(glob,exclude)**/{d}/**")
-            spec.append(f":(glob,exclude){d}/**")
+        """체크포인트와 Changes 셈의 ``add`` 범위 — 하위 저장소와 같은 제외(``exclude_pathspec``)에 큰 파일."""
+        spec = ["--", *exclude_pathspec(self.exclude_dirs)]
         for f in self._big_files:
             spec.append(f":(exclude){f}")
         return spec

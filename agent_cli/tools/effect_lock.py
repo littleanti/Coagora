@@ -2,7 +2,8 @@
 
 같은 작업공간을 여러 루프가 동시에 만진다 — main 과 상주 에이전트 스레드(`agent-{key}`), 에이전트끼리.
 도구가 선언한 :class:`~agent_cli.tools.effect.EffectIntent` 로 요청 하나를 셋 중 하나로 나누고, 충돌하는 것만
-서로 기다리게 한다. 상태는 프로세스에 하나다(프로세스 하나 = 작업공간 하나).
+서로 기다리게 한다. 상태는 프로세스에 하나다(프로세스 하나 = 작업공간 하나). 도구 말고 지나는 것은 설정 파일의 훅 명령
+하나다 — 브리지가 돌 명령이 있는 ``run_hooks`` 호출을 ``SHELL`` 인텐트로 감싼다(``ToolBridge._run_config_hooks``).
 
 요청의 세 모드(범위 ``conflict``):
 
@@ -67,7 +68,7 @@ STOPPED_WHILE_WAITING = (
     "— it did not run."
 )
 
-#: 배타 효과와 겹친 읽기의 결과 끝 한 줄 — ``holder`` 는 브리지가 넘긴 이름표(`` `shell` (main) ``)
+#: 배타 효과와 겹친 읽기의 결과 끝 한 줄 — ``holder`` 는 브리지가 넘긴 이름표(`` `shell` (main) ``·`` `PostToolUse hook` (main) ``)
 OVERLAP_NOTE = (
     "[Read while {holder} was running — the file may have been changing; "
     "read it again if that matters.]"

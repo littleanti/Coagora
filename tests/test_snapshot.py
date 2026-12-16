@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from agent_cli import fsio
 from agent_cli.snapshot import (
     LABEL_SUMMARY_CHARS,
     MUTATING_TOOLS,
@@ -99,6 +100,36 @@ class TestShadowRepo:
         assert not any("node_modules" in p for p in listed), listed
         assert not any("__pycache__" in p for p in listed), listed
         assert "src/a.py" in listed
+
+    def test_a_swap_temp_present_during_a_checkpoint_is_not_captured(
+        self, ws, monkeypatch
+    ):
+        """락을 켠 파일 도구의 쓰기는 같은 폴더의 임시 파일을 바꿔 끼운다(`fsio.write_target`). 체크포인트는 락 밖에서
+        돌아 그 임시 파일이 있는 순간에 찍힐 수 있다 — 바꿔 끼우기 바로 앞에서 찍는다. 담기면 되돌리기가 떠돌이
+        임시 파일을 다시 만든다."""
+        s = _store(ws)
+        real_replace = os.replace
+        temps: list[str] = []
+
+        def checkpoint_then_replace(src, dst):
+            temps.append(str(Path(src).relative_to(ws)).replace(os.sep, "/"))
+            assert s.checkpoint("during the swap", force=True) is not None
+            return real_replace(src, dst)
+
+        (ws / "notes.txt").write_text("n")  # 찍을 변경이 있다 — 다른 루프의 변경
+        with monkeypatch.context() as m:
+            m.setattr(fsio.os, "replace", checkpoint_then_replace)
+            fsio.write_target(ws / "src" / "a.py", "print(2)\n", replace=True)
+        (temp,) = temps
+        assert fsio.is_swap_temp(Path(temp).name)
+        listed = s._git("ls-tree", "-r", "--name-only", "HEAD").stdout.split()
+        assert temp not in listed, listed
+        assert "src/a.py" in listed and "notes.txt" in listed
+        assert (ws / "src" / "a.py").read_text() == "print(2)\n"
+        # 그 체크포인트로 폴더를 되돌려도 떠돌이 tmp 는 생기지 않는다
+        ok, msg = s.restore("src", at=s.head())
+        assert ok, msg
+        assert sorted(p.name for p in (ws / "src").iterdir()) == ["a.py"]
 
     def test_no_commit_when_nothing_changed(self, ws):
         s = _store(ws)

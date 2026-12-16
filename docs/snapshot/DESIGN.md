@@ -71,7 +71,9 @@ git --git-dir=.agent-cli/snapshot.git --work-tree=. checkout HEAD~1 -- main.db-w
   `GIT_AUTHOR_*`/`GIT_COMMITTER_*` = `agent-cli snapshot <snapshot@agent-cli>`(사용자 identity
   미사용 — 하니스 내부 커밋이다), `-c safe.directory=*`. git < 2.32 면 `-c` 개별 무력화.
 - 범위: cwd 트리 전체. 제외: `.git`(모든 깊이 — 하위 저장소의 작업 파일은 포함), `.agent-cli`,
-  `node_modules`, `__pycache__`, `.venv`. 상한 장치(파일 크기·파일 수)는 두되 기본 무제한.
+  `node_modules`, `__pycache__`, `.venv`, 그리고 모든 깊이의 교체 tmp(`fsio.SWAP_TEMP_GLOB` —
+  `.<이름>-<16진 8자>.tmp`; 체크포인트는 부수효과 락 밖이라 락을 켠 파일 도구의 교체 중간을 찍을 수 있다. 같은 꼴의
+  사용자 파일도 빠진다). 상한 장치(파일 크기·파일 수)는 두되 기본 무제한.
 - 세션당 인스턴스 하나(모든 루프 공유), 락으로 직렬화.
 
 ### 3.2 git 이 없을 때 / identity 가 없을 때

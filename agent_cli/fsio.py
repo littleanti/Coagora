@@ -66,6 +66,7 @@ repo 전역에 제각각이던 저장 코드를 세 패턴과 이름 잡기 하�
 from __future__ import annotations
 
 import errno
+import fnmatch
 import json
 import os
 import secrets
@@ -80,6 +81,20 @@ _EXCL_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
 
 #: 도구 대상의 교체가 ``PermissionError`` 로 거절됐을 때 다시 하기 전의 쉼 — 합쳐 0.1 초.
 _RETRY_PAUSES = (0.01, 0.02, 0.03, 0.04)
+
+#: 교체의 tmp 이름 — 대상 옆 ``.<이름>-<16진 8자>.tmp``(대상 이름보다 14 바이트 길다). 형식의 주인은 이 모듈
+#: 하나다: :func:`_swap` 이 이 조각으로 짓고, 작업공간을 훑는 쪽은 같은 조각에서 나온 둘로 거른다 — git 에 넘기는
+#: 쪽(스냅샷 체크포인트·Changes 셈)은 :data:`SWAP_TEMP_GLOB`, 이름 하나를 보는 쪽(웹 파일 트리·zip)은 :func:`is_swap_temp`.
+_SWAP_TOKEN_BYTES = 4
+_SWAP_SUFFIX = ".tmp"
+#: 교체 tmp 이름 하나(경로 조각 하나)의 glob — git pathspec ``:(glob)`` 의 꼴(``*`` 은 ``/`` 를 넘지 않는다).
+#: 사용자의 파일이 우연히 같은 꼴이어도 맞는다.
+SWAP_TEMP_GLOB = ".*-" + "[0-9a-f]" * (2 * _SWAP_TOKEN_BYTES) + _SWAP_SUFFIX
+
+
+def is_swap_temp(name: str) -> bool:
+    """파일 이름 하나가 교체 tmp 의 꼴인가 — :data:`SWAP_TEMP_GLOB` 와 같은 판정(우연히 같은 꼴인 사용자 파일도 참)."""
+    return fnmatch.fnmatchcase(name, SWAP_TEMP_GLOB)
 
 
 def _discard(tmp: Path) -> None:
@@ -112,7 +127,8 @@ def _swap(
     ``may_refuse`` 가 아닐 때의 모든 실패는 tmp 를 지우고 다시 던진다.
     """
     while True:
-        tmp = path.parent / f".{path.name}-{secrets.token_hex(4)}.tmp"
+        token = secrets.token_hex(_SWAP_TOKEN_BYTES)
+        tmp = path.parent / f".{path.name}-{token}{_SWAP_SUFFIX}"
         try:
             fd = os.open(tmp, _EXCL_FLAGS, perm)
             break

@@ -99,6 +99,16 @@ def test_rename_is_delete_plus_add_and_excludes_hold(ws):
     assert {p: c["status"] for p, c in got.items()} == {"new.csv": "A", "old.csv": "D"}
 
 
+def test_swap_temps_are_not_counted(ws):
+    """락을 켠 파일 도구의 쓰기가 바꿔 끼우기 전에 잠깐 두는 tmp(`fsio.SWAP_TEMP_GLOB`)는 어느 깊이에서도 세지 않는다 —
+    그 순간에 센 목록에 없는 파일이 오르지 않게. 꼴이 다른 이름(16진 7자)은 그대로 센다."""
+    s = _store(ws)
+    (ws / ".inventory.py-0123abcd.tmp").write_text("half")
+    (ws / "data" / ".schema.sql-89abcdef.tmp").write_text("half")
+    (ws / "data" / ".notes-0123abc.tmp").write_text("a user's file")
+    assert [c["path"] for c in _changed(s)] == ["data/.notes-0123abc.tmp"]
+
+
 def test_non_ascii_paths_are_not_quoted(ws):
     s = _store(ws)
     (ws / "보고서 초안.md").write_text("안녕\n")

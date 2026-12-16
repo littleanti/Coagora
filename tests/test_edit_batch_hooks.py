@@ -126,6 +126,17 @@ class TestDispatchEditBatchHooks:
         assert runner.post_calls() == []  # 단건 동형: 블록 시 post 미발화
         assert bridge.recent_tool_history == []  # 블록 시 이력 미기록
 
+    def test_a_block_is_not_a_stop(self, tmp_path):
+        """훅의 차단은 정지가 아니다 — 조각에 정지 표시가 없다(정지로 막힌 묶음만 붙는다, ``tests/test_hook_stop.py``)."""
+        lines = ["a", "b", "c", "d", "e"]
+        p = _write(tmp_path, "f.txt", lines)
+        runner = _FakeHookRunner(block_when=lambda inp: inp.get("lines") == ["D"])
+
+        result, parts = _bridge(runner).dispatch_edit_batch(str(p), _two_edits(lines))
+
+        assert not result.stopped
+        assert parts == [{"success": False, "content": result.error}] * 2
+
     def test_modified_input_applied_to_that_edit(self, tmp_path):
         """훅의 modified_input 이 해당 edit 에만 반영된다 (단건 동형)."""
         lines = ["a", "b", "c", "d", "e"]
