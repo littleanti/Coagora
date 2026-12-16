@@ -34,6 +34,7 @@ from agent_cli.net_errors import exception_chain as _chain
 from agent_cli.net_errors import one_line as _one_line
 from agent_cli.net_errors import tls_detail as _tls_detail
 from agent_cli.tools.base import Tool
+from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.result import ToolResult
 from agent_cli.tools.shell import STOP_POLL_S
 
@@ -910,6 +911,15 @@ class FetchTool(Tool):
     def touched_paths(self, action_input: dict) -> list[str]:
         p = self.strip_prefix(action_input).get("download_to")
         return [p] if isinstance(p, str) and p else []
+
+    def effect_intent(self, action_input: dict) -> EffectIntent:
+        """``download_to`` 가 있으면 그 경로에 쓰기, 없으면 네트워크 읽기라 작업공간
+        효과가 없는 쪽이다. 바이너리 응답의 자동 저장(``.agent-cli/tmp/downloads/``)은
+        하니스 임시 자리라 이 분류에 넣지 않는다."""
+        p = self.strip_prefix(action_input).get("download_to")
+        if p is None:
+            return EffectIntent(EffectKind.NON_WORKSPACE_OR_COMPOSITE)
+        return EffectIntent(EffectKind.FILE_WRITE, p if isinstance(p, str) else "")
 
     def _run(self, args: dict, *, ctx=None) -> ToolResult:
         return tool_fetch(

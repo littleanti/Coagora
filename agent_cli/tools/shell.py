@@ -15,6 +15,7 @@ from agent_cli import confirm, jobs
 from agent_cli.session_slots import get_job_registry
 from agent_cli.tools._confine import _unquoted_mask
 from agent_cli.tools.base import Tool
+from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.result import ToolResult
 
 # Commands that destroy or move files irreversibly. Detection works on
@@ -548,6 +549,13 @@ class ShellTool(Tool):
         # 이 명령은 방금까지 컨텍스트에 통째로 있던 것이라 트랜스크립트가
         # 밀려난 양을 넘지 못한다.
         return self.strip_prefix(action_input).get("command") or ""
+
+    def effect_intent(self, action_input: dict) -> EffectIntent:
+        """언제나 배타 — 셸은 어떤 파일을 만질지 알 수 없다(파이프·변수 전개·하위
+        셸·하위 프로세스). 경로를 추측해 좁히지 않는다. ``background`` 는 시작
+        호출만 이 인텐트를 갖는다. 패키지 설치도 여기를 지나가므로 ``PACKAGE`` 를
+        따로 내지 않는다."""
+        return EffectIntent(EffectKind.SHELL)
 
     def validate(self, args: dict) -> str | None:
         """`timeout` 은 1 초 이상 (감사 1-8) — 0·음수는 종전엔 시작하자마자 시간 초과였다."""

@@ -11,6 +11,7 @@ from typing import ClassVar
 
 from agent_cli import media as _media
 from agent_cli.tools.base import RunContext, Tool
+from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.result import ToolResult
 
 
@@ -29,6 +30,11 @@ class ViewMediaTool(Tool):
     def touched_paths(self, action_input: dict) -> list[str]:
         p = self.strip_prefix(action_input).get("path")
         return [p] if isinstance(p, str) and p else []
+
+    def effect_intent(self, action_input: dict) -> EffectIntent:
+        """``view_image``·``view_video`` 모두 파일 하나를 읽는다."""
+        p = self.strip_prefix(action_input).get("path")
+        return EffectIntent(EffectKind.FILE_READ, p if isinstance(p, str) else "")
 
     def summary_arg(self, action_input: dict) -> str:
         p = self.strip_prefix(action_input).get("path", "")

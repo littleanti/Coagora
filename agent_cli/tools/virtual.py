@@ -20,6 +20,8 @@ from agent_cli.tools.result import ToolResult
 
 class CompleteTool(Tool):
     name = "complete"
+    #: 루프가 가로채는 가상 도구 — 작업공간을 만지지 않는다.
+    non_workspace_or_composite = True
     terminal = True  # 턴 종결 (T3 선언화 — dispatch 가 이 속성으로 flush/종료)
     # result 가 답으로 전달되는 유일한 글이다 — 호출 밖에 쓴 산문은 화면에 접혀
     # 보일 뿐 답이 아니고, 서브에이전트의 호출자는 result 만 받는다. 그래서 결과와
@@ -88,6 +90,8 @@ class WaitTool(Tool):
     (`dispatch._op_wait`) — ``_run`` 은 안 불린다."""
 
     name = "wait"
+    #: 시간·우편을 기다릴 뿐이다 — 락을 쥐고 기다리면 방 전체가 멈춘다.
+    non_workspace_or_composite = True
     terminal = True
     #: 깨울 길이 있는 루프에만 (`LoopPorts.wakeable`) — 스킬 런은 결과가
     #: 호출자에게 돌아가므로 "기다린다" 가 성립하지 않는다.
@@ -123,6 +127,8 @@ class WaitTool(Tool):
 
 class AskTool(Tool):
     name = "ask"
+    #: 사람을 기다린다 — 락을 쥐고 기다리면 방 전체가 멈춘다.
+    non_workspace_or_composite = True
     # 질문 포트가 있는 루프에만 — main·에이전트·스킬 런(6b). 묻고 나서 `wait` 로 기다릴 수 있는 루프와 같다
     requires_handler = "questions"
     # 누가 묻든 한 설명 — 질문을 올리고 바로 돌아온다. 묻고 나서 어디로 가나는 질문이 열린 동안 꼬리가 말한다(6a).
@@ -160,6 +166,8 @@ class AskTool(Tool):
 
 class MessageTool(Tool):
     name = "message"
+    #: 우편을 보낼 뿐이다.
+    non_workspace_or_composite = True
     #: 지연 (v10.110.0, docs/tool-help/DESIGN.md D1) — 프롬프트엔 이 한 줄과 인자 뼈대,
     #: 전문은 `tool_help`.
     deferred = True
@@ -222,6 +230,8 @@ class ReplyTool(Tool):
     류의 ack 가 정확히 거기서 새어 나온다(사용자 결정)."""
 
     name = "reply"
+    #: 우편을 보낼 뿐이다.
+    non_workspace_or_composite = True
 
     #: 지연 (v10.110.0, docs/tool-help/DESIGN.md D1) — 프롬프트엔 이 한 줄과 인자 뼈대,
 
@@ -268,6 +278,8 @@ class ReplyTool(Tool):
 
 class RunSkillTool(Tool):
     name = "run_skill"
+    #: 합성 — 스킬 하위 루프의 도구가 저마다 효과를 선언한다.
+    non_workspace_or_composite = True
     terminal = True  # 턴 종결 (complete 와 동형 — flush 후 디스패치)
     depth_gated = True  # 결합 깊이 상한에서 제거 (스킬도 depth 계수)
     requires_handler = "skills"  # 모델이 부를 수 있는 스킬이 없으면 광고하지 않는다

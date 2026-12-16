@@ -32,6 +32,7 @@ from typing import ClassVar
 
 from agent_cli.snapshot import MUTATING_TOOLS_PHRASE
 from agent_cli.tools.base import Tool
+from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.result import ToolResult
 
 MODES = ("restore", "list")
@@ -96,6 +97,10 @@ class SnapshotTool(Tool):
         mode = str(action_input.get("mode", ""))
         path = str(action_input.get("path", "") or "")
         return f"{mode} {path}".strip()
+
+    def effect_intent(self, action_input: dict) -> EffectIntent:
+        """작업공간 배타를 밝힌다 — ``restore`` 가 작업 트리를 바꾼다."""
+        return EffectIntent(EffectKind.UNKNOWN_WORKSPACE_EFFECT)
 
     def _run(self, args: dict, *, ctx=None) -> ToolResult:
         from agent_cli.snapshot import get_snapshot

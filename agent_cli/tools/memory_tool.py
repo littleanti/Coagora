@@ -93,6 +93,8 @@ def _as_id(v):
 
 class MemoryTool(Tool):
     name = "memory"
+    #: 세션 메모만 다룬다(자체 I/O 락) — 작업공간 파일이 아니다.
+    non_workspace_or_composite = True
     #: 지연 (v10.110.0, docs/tool-help/DESIGN.md D1) — 프롬프트엔 이 한 줄과 인자 뼈대,
     #: 전문은 `tool_help`.
     deferred = True

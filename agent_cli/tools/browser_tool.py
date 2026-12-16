@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import ClassVar
 
 from agent_cli.tools.base import Tool
+from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.result import ToolResult
 
 MODES = (
@@ -149,6 +150,11 @@ class BrowserTool(Tool):
             "",
         )
         return f"{mode} {rest}".strip()
+
+    def effect_intent(self, action_input: dict) -> EffectIntent:
+        """작업공간 배타를 밝힌다 — ``open`` 은 로컬 파일을 읽고 ``screenshot`` 은
+        ``.agent-cli/tmp/`` 에 쓰며, 페이지 동작이 무엇을 내려받을지 미리 알 수 없다."""
+        return EffectIntent(EffectKind.UNKNOWN_WORKSPACE_EFFECT)
 
     def _run(self, args: dict, *, ctx=None) -> ToolResult:
         from agent_cli.browser import (

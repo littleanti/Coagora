@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_cli.paths import display_path
+from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.result import ToolResult
 
 
@@ -421,6 +422,12 @@ class Tool(ABC):
     #: 시점에 실패한다 — 조용히 전문으로 되돌리지 않는다(``registry.check_deferred``).
     summary: str = ""
 
+    #: 작업공간 잎 효과가 없거나(사람·시간·세션 상태만 다룸) 자식 도구가 스스로
+    #: 락을 잡는 합성 도구라고 밝힌다 — :meth:`effect_intent` 가
+    #: ``NON_WORKSPACE_OR_COMPOSITE`` 를 낸다. 기본 False 라 분류를 빠뜨린 새 도구는
+    #: 배타로 떨어진다(fail-closed).
+    non_workspace_or_composite: bool = False
+
     @property
     def key_prefix(self) -> str:
         """Wire-key namespace for this tool: ``{name}_``."""
@@ -665,6 +672,26 @@ class Tool(ABC):
         should use :meth:`strip_prefix` so they read standard keys.
         """
         return []
+
+    def effect_intent(self, action_input: dict) -> EffectIntent:
+        """이 호출이 작업공간에 일으키는 부수효과의 선언 (:mod:`agent_cli.tools.effect`).
+
+        **선언만 한다** — 아직 이 값을 읽는 곳은 없고, 충돌하는 효과를 직렬화하는
+        효과 락이 다음 단계에서 읽는다(docs/parallel-turns/PORT_DESIGN.md F2).
+
+        Default: :attr:`non_workspace_or_composite` 이면 ``NON_WORKSPACE_OR_COMPOSITE``,
+        아니면 ``UNKNOWN_WORKSPACE_EFFECT``(작업공간 배타). 자기 효과를 증명할 수
+        있는 도구만 override 해 좁힌다 — 미분류 도구가 병렬로 들어가 파일을 동시에
+        만지는 것보다 줄을 서서 느린 편이 낫다. MCP 도구는 override 하지 않으므로
+        배타다. :meth:`touched_paths` 처럼 override 는 :meth:`strip_prefix` 로 표준
+        키를 읽는다.
+        """
+        kind = (
+            EffectKind.NON_WORKSPACE_OR_COMPOSITE
+            if self.non_workspace_or_composite
+            else EffectKind.UNKNOWN_WORKSPACE_EFFECT
+        )
+        return EffectIntent(kind)
 
     def summary_arg(self, action_input: dict) -> str:
         """Short label for this action in the compaction transcript /

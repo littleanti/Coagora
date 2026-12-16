@@ -390,6 +390,8 @@ def _help(session_dir: Path | None) -> ToolResult:
 
 class HistoryTool(Tool):
     name = "history"
+    #: 세션 기록을 읽을 뿐 작업공간을 만지지 않는다.
+    non_workspace_or_composite = True
     #: 지연 (v10.110.0, docs/tool-help/DESIGN.md D1) — 프롬프트엔 이 한 줄과 인자 뼈대,
     #: 전문은 `tool_help`.
     deferred = True

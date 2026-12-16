@@ -74,6 +74,8 @@ def _sched_id(args: dict) -> str:
 
 class ScheduleTool(Tool):
     name = "schedule"
+    #: 예약을 등록만 한다 — 발화는 나중에 우편으로 온다.
+    non_workspace_or_composite = True
     #: 지연 (v10.110.0, docs/tool-help/DESIGN.md D1) — 프롬프트엔 이 한 줄과 인자 뼈대,
     #: 전문은 `tool_help`.
     deferred = True

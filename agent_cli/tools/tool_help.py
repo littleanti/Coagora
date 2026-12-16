@@ -29,6 +29,8 @@ NO_GUIDE = "tool_help: tool guides are not available in this loop."
 
 class ToolHelpTool(Tool):
     name = "tool_help"
+    #: 도구 설명을 돌려줄 뿐이다.
+    non_workspace_or_composite = True
     requires_handler = "deferred"
     force_mount = True
     description = (

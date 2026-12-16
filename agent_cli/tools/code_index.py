@@ -52,6 +52,7 @@ from agent_cli.code_index.languages import (
 from agent_cli.code_index.preproc import with_default_version
 from agent_cli.code_index.schema import NAME_KINDS, REF_KINDS
 from agent_cli.tools.base import Tool
+from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.read_file import format_hashlines_range
 from agent_cli.tools.result import ToolResult
 
@@ -1069,6 +1070,12 @@ class CodeIndexTool(Tool):
     def touched_paths(self, action_input: dict) -> list[str]:
         p = self.strip_prefix(action_input).get("path")
         return [p] if isinstance(p, str) and p else []
+
+    def effect_intent(self, action_input: dict) -> EffectIntent:
+        """작업공간 배타를 밝힌다 — 질의 중 지연 갱신이 ``.agent-cli/code_index.db``
+        에 쓰고, 경로 없는 모드도 있다. 자체 빌드 락은 인덱스 쓰기끼리만 막을 뿐
+        셸·다른 도구의 효과와는 맞추지 못한다."""
+        return EffectIntent(EffectKind.UNKNOWN_WORKSPACE_EFFECT)
 
     def summary_arg(self, action_input: dict) -> str:
         std = self.strip_prefix(action_input)

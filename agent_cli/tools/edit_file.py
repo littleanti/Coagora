@@ -17,6 +17,7 @@ from typing import ClassVar
 
 from agent_cli.tools._change_echo import render_change_echo
 from agent_cli.tools.base import Tool
+from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.read_file import _verify_ref, format_hashlines_range
 from agent_cli.tools.result import ToolResult
 
@@ -566,6 +567,13 @@ class EditFileTool(Tool):
     def touched_paths(self, action_input: dict) -> list[str]:
         p = self.strip_prefix(action_input).get("path")
         return [p] if isinstance(p, str) and p else []
+
+    def effect_intent(self, action_input: dict) -> EffectIntent:
+        """대상 경로 하나에 쓰기. ``op="delete"`` 도 ``FILE_WRITE`` 다 — 지우는 것은
+        파일 안의 줄이지 경로가 아니라서 ``FILE_DELETE`` 를 배타로 두는 까닭(경로가
+        사라지는 경합)이 성립하지 않는다."""
+        p = self.strip_prefix(action_input).get("path")
+        return EffectIntent(EffectKind.FILE_WRITE, p if isinstance(p, str) else "")
 
     def summary_arg(self, action_input: dict) -> str:
         return self.strip_prefix(action_input).get("path", "")

@@ -178,6 +178,7 @@ agent_cli/
 │   ├── base.py              `Tool` 기반 클래스·`RunContext`·지연 로딩 뼈대·큰 출력 저장 (docs/tool-help/DESIGN.md)
 │   ├── registry.py          `TOOLS` 인스턴스화, 도구 설명 렌더, 입력 검증, 액션 추론, 기록에서 건드린 파일 뽑기
 │   ├── result.py            `ToolResult` 데이터클래스
+│   ├── effect.py            부수효과 인텐트 어휘 — `EffectKind`·`EffectIntent`(작업공간 배타 판정)
 │   ├── virtual.py           루프가 가로채는 스키마 전용 도구 — `complete`·`wait`·`ask`·`message`·`reply`·`run_skill`
 │   ├── read_file.py         `read_file` — 해시라인(`LINE#HASH`) 형식 읽기
 │   ├── write_file.py        `write_file` — 파일 생성·덮어쓰기, 결과는 해시라인
@@ -493,6 +494,7 @@ class ParsedTurn:              # 응답 하나
 - **지연 설명 `deferred`**: 지연 도구는 프롬프트에 한 줄 요약과 인자 뼈대만 싣고, 전문은 `tool_help` 가 관찰로 준다 (docs/tool-help/DESIGN.md).
 - **`RunContext`** (frozen): 루프가 도구 호출마다 아는 값(`session_dir`·`oversized_cap` 등)을 한 객체로 넘긴다. `ToolBridge._run_ctx()` 가 단일 생성점이다.
 - **가상 도구** (`tools/virtual.py`): `complete`·`wait`·`ask`·`message`·`reply`·`run_skill` 은 스키마만 있고 루프가 이름으로 가로채 처리한다.
+- **효과 인텐트 `effect_intent`** (`tools/effect.py`): 도구 호출 하나가 작업공간에 하는 일을 `EffectKind` 하나(+경로)로 선언한다. 기본값은 `UNKNOWN_WORKSPACE_EFFECT`(작업공간 배타, fail-closed)이고, 도구가 override 해 좁히거나 `non_workspace_or_composite = True` 로 `NON_WORKSPACE_OR_COMPOSITE` 를 밝힌다. 지금은 선언만 있고 읽는 곳이 없다(docs/parallel-turns/PORT_DESIGN.md F2 의 효과 락이 읽는다). 분류는 §6.1.
 
 ---
 
@@ -685,6 +687,8 @@ fork 모드 서브에이전트는 부모의 history.jsonl 과 compaction.json �
 | `complete` | `tools/virtual.py` | 가상 · 항상 포함(`_ALWAYS_INCLUDE`) |
 
 MCP 도구는 `mcp/adapter.py` 가 `Tool` 로 감싸 `TOOLS` 에 등록한다.
+
+**효과 인텐트**(§4.4): 경로 단위 — `read_file`·`view_image`·`view_video` 는 `FILE_READ(path)`, `write_file`·`edit_file`(줄 삭제 포함)은 `FILE_WRITE(path)`, `fetch` 는 `download_to` 가 있으면 `FILE_WRITE(download_to)` 이고 없으면 `NON_WORKSPACE_OR_COMPOSITE`. 작업공간 배타 — `shell` 은 `SHELL`(경로를 추측하지 않는다), `code_index`·`snapshot`·`browser` 는 `UNKNOWN_WORKSPACE_EFFECT` 를 명시하고, MCP 도구는 기본값으로 같다. 경로가 비어 있으면 `FILE_*` 도 배타다. 나머지(`monitor`·`schedule`·`history`·`memory`·`tool_help`·가상 도구·`agent`)는 `NON_WORKSPACE_OR_COMPOSITE` 다. `tests/test_effect_intent.py` 가 모든 내장 도구의 선언을 강제한다.
 
 ### 6.2 agent 프로파일 로딩
 
@@ -1076,6 +1080,7 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
 ### 12.2 새 도구 추가
 
 1. `tools/<name>.py` 에 `Tool` 하위 클래스 — `name`·`description`·`parameters`·`_run(args, *, ctx=None) -> ToolResult`. 필요하면 `requires_handler`·`deferred`·`render_oversized`.
+   부수효과를 선언한다 — `effect_intent` override 또는 `non_workspace_or_composite = True`(§6.1 효과 인텐트; 빠뜨리면 `tests/test_effect_intent.py` 가 실패한다).
 2. `tools/registry.py::_ALL_TOOLS` 의 알맞은 자리에 인스턴스 하나(순서가 곧 프롬프트 순서).
 3. 루프가 가로채야 하는 가상 도구면 `tools/virtual.py` 에 스키마를 두고 `loop/dispatch.py` 에서 이름으로 처리한다.
 4. 모델이 받는 설명이 바뀌므로 `python -m agent_cli.prompts.inventory` 로 확인하고, 표기 가드(`tests/test_prompt_notation.py`)를 지킨다.

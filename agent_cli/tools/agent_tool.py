@@ -41,6 +41,8 @@ AGENT_MODES: dict[str, AgentMode] = {
 
 class AgentTool(Tool):
     name = "agent"
+    #: 합성 — 하위 에이전트의 도구가 저마다 효과를 선언한다.
+    non_workspace_or_composite = True
     #: 지연 (v10.110.0, docs/tool-help/DESIGN.md D1) — 프롬프트엔 이 한 줄과 인자 뼈대,
     #: 전문은 `tool_help`.
     deferred = True
