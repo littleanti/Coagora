@@ -37,15 +37,22 @@ EDIT_OPS = ("replace", "append", "prepend", "delete")
 _MISMATCH_WINDOW = 3
 
 
+def current_lines(lines: list[str], lo: int, hi: int) -> str:
+    """Lines *lo*–*hi* (1-based, inclusive) as they are on disk now, with fresh
+    refs — the shape a stale edit (:func:`_mismatch_window`) and a rejected
+    ``write_file`` overwrite (the whole file) both show."""
+    return (
+        f"Current lines {lo}–{hi} (fresh refs — retry from these, no re-read "
+        f"needed):\n" + format_hashlines_range(lines, lo - 1, hi)
+    )
+
+
 def _mismatch_window(lines: list[str], line_num: int) -> str:
     """The current lines around *line_num* with fresh refs — read from disk at
     the failed apply, so never staler than anything in the model's context."""
     lo = max(1, line_num - _MISMATCH_WINDOW)
     hi = min(len(lines), line_num + _MISMATCH_WINDOW)
-    return (
-        f"Current lines {lo}–{hi} (fresh refs — retry from these, no re-read "
-        f"needed):\n" + format_hashlines_range(lines, lo - 1, hi)
-    )
+    return current_lines(lines, lo, hi)
 
 
 #: 해시 불일치는 실패가 아니라 가드레일이다 (v10.112.0 — 인라인 안내에서 트리거 직후로
@@ -233,7 +240,7 @@ def _edit_part(ed: dict, lo: int, hi: int, repl: list[str], original: list[str])
 
 
 def apply_edits_batch_parts(
-    path: str, edits: list[dict], *, owner: str = "main", stopped=None
+    path: str, edits: list[dict], *, owner: str = "main", stopped=None, seen=None
 ) -> tuple[ToolResult, list[dict]]:
     """Apply SEVERAL edits to ONE file against a single original read.
 
@@ -255,7 +262,11 @@ def apply_edits_batch_parts(
     the whole group (a partial write would re-introduce the drift it avoids).
 
     Reuses ``_verify_ref`` / ``format_diff`` / ``post_hook``; pure function
-    (path + edits → ToolResult), no loop/ctx/renderer coupling."""
+    (path + edits → ToolResult), no loop/ctx/renderer coupling.
+
+    ``seen`` — 이 루프의 판본 기록(``RunContext.seen``). 고치기 전의 파일이 이 루프가 기록한 판본이었으면 쓴 뒤의
+    판본으로 기록을 옮긴다. 기록이 없었거나 달랐으면(남이 바꾼 판본 위의 편집 — ref 가 맞은 줄 밖은 이 루프가 본 적이
+    없다) 그대로 둔다: 뒤의 ``write_file`` 이 그 변경을 덮지 않게."""
     from agent_cli.tools import _confine
 
     def _all(err: str) -> tuple[ToolResult, list[dict]]:
@@ -270,6 +281,8 @@ def apply_edits_batch_parts(
         return denial, [
             {"success": False, "content": denial.error, **mark} for _ in edits
         ]
+    # 확인(락을 내려놓는다) 뒤, 읽기와 같은 보유 안에서
+    knew = effect_lock.knows(seen, path)
     try:
         original_text = Path(path).read_text(encoding="utf-8")
     except Exception as e:
@@ -402,6 +415,8 @@ def apply_edits_batch_parts(
         write_target(Path(path), result_text, replace=effect_lock.get_scope() != "off")
     except Exception as e:
         return _all(f'edit_file: cannot write "{path}": {e}')
+    if knew:
+        effect_lock.saw(seen, path)
 
     n = len(edits)
     msg = (
@@ -486,7 +501,9 @@ def _validate_semantics(args: dict) -> str | None:
     return None
 
 
-def tool_edit_file(args: dict, *, owner: str = "main", stopped=None) -> ToolResult:
+def tool_edit_file(
+    args: dict, *, owner: str = "main", stopped=None, seen=None
+) -> ToolResult:
     """Apply ONE hashline edit — a batch of one through the shared core.
 
     Flat-native (consolidation roadmap Step 3): one op = one edit. Several
@@ -497,7 +514,7 @@ def tool_edit_file(args: dict, *, owner: str = "main", stopped=None) -> ToolResu
     if semantic_err:
         return ToolResult(False, error=semantic_err)
     result, _parts = apply_edits_batch_parts(
-        args.get("path", ""), [args], owner=owner, stopped=stopped
+        args.get("path", ""), [args], owner=owner, stopped=stopped, seen=seen
     )
     return result
 
@@ -593,4 +610,5 @@ class EditFileTool(Tool):
             args,
             owner=getattr(ctx, "owner", None) or "main",
             stopped=getattr(ctx, "stopped", None),
+            seen=getattr(ctx, "seen", None),
         )

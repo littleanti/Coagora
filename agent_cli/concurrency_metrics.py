@@ -1,7 +1,8 @@
 """동시성 계측 — ``--concurrency-metrics`` 가 켜면 ``<session>/concurrency.jsonl`` 에 사건 한 줄씩 (기본 off).
 
-락 대기와 점유를 숫자로 보려는 기록이다(``--lock-scope`` 의 기본값을 정할 자료). 지금 쓰는 사건은 부수효과 락의
-``lock`` 하나다 — 요청 하나가 끝나면 한 줄(:mod:`agent_cli.tools.effect_lock`). ``turns.jsonl``(``TurnRecorder``)과
+락 대기와 점유를 숫자로 보려는 기록이다(``--lock-scope`` 의 기본값을 정할 자료). 지금 쓰는 사건은 둘이다 — 부수효과
+락의 ``lock``(요청 하나가 끝나면 한 줄, :mod:`agent_cli.tools.effect_lock`)과 ``stale_write``(남이 바꾼 파일 위의
+``write_file`` 을 거절할 때 한 줄 — ``owner``·``tool``·``reason``, :mod:`agent_cli.tools.write_file`). ``turns.jsonl``(``TurnRecorder``)과
 ``agent-cli stats`` 와는 다른 파일이다 — 그 기록의 계약을 건드리지 않는다. 모델 호출마다의 토큰(캐시 적중 포함)은
 이미 ``turns.jsonl`` 의 줄마다 있으므로 여기에 다시 쓰지 않는다.
 

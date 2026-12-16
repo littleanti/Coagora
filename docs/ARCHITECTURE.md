@@ -758,7 +758,14 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
 
 - **같은 파일 묶음**: 연속된 같은 path 의 `edit_file` op 는 `ToolBridge.dispatch_edit_batch` → `apply_edits_batch_parts` 가 한 번 읽은 원본 기준으로
   모든 ref 를 풀고, 범위 겹침을 거부하고, 아래에서 위로 적용해 한 번 쓴다(all-or-nothing). 단건도 크기 1 의 묶음이다. 훅·이력 계약은 단건과 같다.
-- **해시 불일치**: 오류에 그 줄 ±3줄(`_MISMATCH_WINDOW`)의 현재 내용과 새 ref 를 붙인다. 자동 보정은 하지 않는다.
+- **해시 불일치**: 오류에 그 줄 ±3줄(`_MISMATCH_WINDOW`)의 현재 내용과 새 ref 를 붙인다(`current_lines` — 남이 바꾼 파일 위의 `write_file` 거절이
+  파일 전체를 같은 꼴로 보인다, §6.7). 자동 보정은 하지 않는다. ref 를 락 안에서 지금 내용과 맞춰 보므로 다른 루프가 바꾼 줄 위의 편집은 여기서 거절된다.
+- **본 판본의 기록**(락이 켜졌을 때, §6.7): `read_file` 은 파일 전체를 내준 읽기(모드 없음·빈 파일)만 그 판본을 결과의 `ToolResult.versions`
+  (`effect_lock.shown`)로 싣는다 — 기록은 브리지가 관찰을 만들며 본문이 잘리지 않았을 때만 한다(§6.7). 범위·`search`·`stat` 은 일부라 싣지 않는다
+  (앞서 본 판본을 덮어 일부 밖의 변경을 가리지 않게). 지문과 보여 준 글이 같은 판본이도록 바이트로 한 번
+  읽고 `read_file.decode_text`(`read_text` 와 같은 줄끝 풀이)로 푼다. `write_file`·`fetch` 의 `download_to` 는 쓴 뒤의 판본을 적는다. `edit_file` 은
+  고치기 전의 파일이 그 루프가 적은 판본이었을 때만(`effect_lock.knows`) 쓴 뒤의 판본으로 옮긴다 — 남이 바꾼 판본 위의 편집은 ref 밖의 줄을 그 루프가
+  본 적이 없다.
 - **줄째 붙여 넣은 ref**: `pos`/`end` 가 `67#YB:def f():` 처럼 한 줄 전체면 콜론 앞 `LINE#HASH` 만 취한다(`_parse_ref`).
 - **변이 후 echo**: write_file·edit_file 은 diff 뒤에 바뀐 구간 ±3줄의 새 해시라인을 붙인다(`_change_echo.render_change_echo`, 상한 `_MAX_REGION_LINES`) —
   read_file 왕복 없이 이어서 편집할 수 있다.
@@ -811,6 +818,28 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
   모두 그 안쪽이다. 관문 구간에는 도구 실행이나 훅 명령 실행만 있고 ContextManager 를 만지지 않는다(관찰 기록은 놓은 뒤). 관문을 쥔 스레드가 다시
   관문을 요구하면 `RuntimeError` 다.
 - **밖에 있는 것**: Python 훅(내장 스냅샷 훅의 체크포인트 포함), 훅 명령이나 `shell` 이 떼어 낸 프로세스(`shell` 의 백그라운드 작업 등) — 관문은 시작 호출만 덮는다.
+- **남이 바꾼 파일 위의 덮어쓰기**: 관문은 호출 한 번의 진입만 정하므로 "읽고-생각하고-쓰기" 는 한 덩어리가 아니다. 범위가 `off` 가 아니면 두 기록으로
+  `write_file` 의 덮어쓰기를 가른다.
+  - **루프의 기록** `effect_lock.Seen` — 락 키 → 그 루프가 본(또는 만든) 판본의 지문(내용 바이트의 sha256). 루프의 종류에 하나다(`LoopKind.seen`,
+    첫 런의 브리지가 설 때 `ToolBridge.__init__` 이 물어 만든다 — "시작한 뒤" 는 첫 도구 호출이 아니라 런의 시작부터다): 런마다 브리지는 새로 서지만
+    대화는 런을 넘어 이어지므로 기록도 이어진다. 브리지가 `RunContext.seen` 으로 도구에 넘기고(`off` 면 `None` — 아무것도 적거나 묻지 않는다),
+    관문의 세 자리에 `hold(seen=…)` 로 넘긴다. 스킬·하니스 작업·상주 에이전트는 각자 종류가 있어 기록도 각자다 — 스킬은 부른 루프의 주인(`owner`)을
+    쓰지만 다른 루프다. 쓴 쪽(`write_file`·`edit_file`·`download_to`)과 `write_file` 의 거절은 `effect_lock.saw` 로 바로 적는다 — 거절은 관찰이 잘려도
+    적는다(안 그러면 캡보다 큰 파일은 다시 쓸 길이 없다). 읽기는 결과에 판본을 싣고(`ToolResult.versions`) `ToolBridge.observe` 가 본문을 자르지 않고
+    내보낼 때만 `effect_lock.keep` 한다 — 결과 하나가 캡을 넘거나 턴 예산을 넘겨 발췌로 바뀌면 버린다(§6.5). 한 호출의 판본은 함께 남거나 함께
+    버려진다. 한 루프의 도구 호출은 차례로 돈다(`TurnDispatcher` — "Ops run sequentially") — 결과에 실린 판본이 다른 호출의 것과 섞이지 않는다.
+  - **관문의 기록** — W·X 가 `hold` 를 나갈 때(`_release(finished=True)`, 확인 동안의 `released()` 는 끝이 아니다) 일련번호와 그 루프(`Hold.loop`)를 적는다.
+    경로마다(`_writes`) 그리고 X 전체(`_exclusive`)에 서로 다른 루프의 최근 `(번호, 루프)` 둘만 둔다 — "이 루프가 시작한 뒤(`Seen.since`) 다른 루프가
+    끝냈는가" 에는 그것으로 답한다. 경로 수는 `WRITES_KEPT`(4096)를 넘지 않는다 — 넘치면 가장 오래 갱신되지 않은 경로를 버리고 그 번호를 바닥(`_floor`)으로
+    올린다. 바닥보다 먼저 시작한 루프가 기록에 없는 경로를 물으면 남이 썼다고 본다. 바닥이 선 뒤 기록에 새로 드는 경로는 `(바닥, 루프 0 — 남)` 에서
+    시작한다(버려졌던 경로인지 가릴 수 없다 — 묻는 루프 자신의 쓰기가 앞선 남의 쓰기를 지우지 않게). 쓰기 요청은 실제로 바꿨는지와 상관없이 센다.
+    계측 줄에 경로는 없다.
+  - **판정** `effect_lock.stale(seen, path)` — `write_file` 이 경로 게이트(확인이 락을 내려놓는다) 뒤, 쓰기 바로 앞에서 그 경로의 W 를 쥔 채 부른다.
+    파일이 없으면 `""`. 루프의 지문이 있으면 지금 디스크와 비교해 다르면 `"changed"`. 없으면 관문의 기록에 그 경로의 다른 루프 쓰기나 다른 루프의 X 가
+    `since` 뒤에 있을 때 `"blind"`. 거절은 아무것도 쓰지 않고, 지금 파일 전체를 `edit_file.current_lines`(해시 불일치와 같은 꼴)로 돌려주고, 보여 준
+    판본을 그 루프의 기록으로 삼는다 — 다음 `write_file` 은 통과한다. 계측이 켜져 있으면 `stale_write` 한 줄(`owner`·`tool`·`reason`, §7.8).
+    잡지 못하는 것: 검사와 쓰기 사이의 프로세스 밖 변경, 루프가 읽은 적 없는 파일의 프로세스 밖 변경. 지나치게 잡는 것: 대소문자만 다른 두 이름은
+    락 키가 같아 한 기록을 쓴다(대소문자를 구분하는 파일시스템에서 각각 한 번 거절될 수 있다), 본 적 없는 덮어쓰기는 새 내용이 지금 내용과 같아도 거절된다.
 - **쓰기 방식**: 범위가 `off` 가 아니면 `write_file`·`edit_file`(단건·묶음)·`fetch` 의 `download_to` 가 마지막 쓰기를 `fsio.write_target(…, replace=True)`
   로 한다 — 같은 폴더 tmp(`.<이름>-<16진 8자>.tmp` — 꼴의 주인은 `fsio` 하나: git pathspec 용 `SWAP_TEMP_GLOB` 과 이름 판정 `is_swap_temp` 가 같은 조각에서 나온다. 작업공간을 훑는 쪽이 거른다 — 스냅샷 §14.1, 웹 파일 트리 `/api/workspace/tree`·zip `/api/workspace/download`)에 쓰고 `os.replace`(symlink 는 실제 파일 자리에서, 그룹과 권한 비트는 옮긴다 — 그룹 먼저, `chown` 이
   setuid/setgid 를 지울 수 있어서). 규칙은 "off 에서 되는 쓰기는 on 에서도 된다" 다: 있는 파일이 하드링크 이름 여럿·보통 파일 아님·
@@ -933,7 +962,9 @@ OpenAIProvider 하나로 OpenAI·vLLM·LM Studio·omlx 를 `--base-url` 만 바�
 `turns.jsonl`·`agent-cli stats` 와는 다른 파일이다. 모델 호출마다의 토큰(캐시 적중·쓰기 포함)은 이미 §7.7 의 줄마다 있어 여기에 다시 쓰지 않는다
 (에이전트의 호출은 `agents/<key>/turns.jsonl`).
 
-지금 쓰는 사건은 `lock` 하나다 — 효과 락(§6.7)에 줄을 선 요청 하나가 끝나면 한 줄, 놓은 뒤에 쓴다. 범위 `off` 에는 관문이 없어 줄도 없다.
+지금 쓰는 사건은 둘이다. `lock` — 효과 락(§6.7)에 줄을 선 요청 하나가 끝나면 한 줄, 놓은 뒤에 쓴다. `stale_write` — `write_file` 이 남이 바꾼
+파일 위의 덮어쓰기를 거절할 때 한 줄(`owner`·`tool`·`reason` = `changed`·`blind`, 경로 없음 — §6.7). 범위 `off` 에는 관문이 없어 둘 다 없다.
+아래 표는 `lock` 의 필드다.
 
 | 필드 | 뜻 |
 |---|---|

@@ -31,10 +31,14 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agent_cli.paths import display_path
 from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.result import ToolResult
+
+if TYPE_CHECKING:
+    from agent_cli.tools.effect_lock import Seen
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,10 @@ class RunContext:
     #: ``None`` 을 돌려주면 상한 없음). 과대 출력 넛지의 갈래 수가 이 수를 넘지 않는다 —
     #: 따를 수 없는 수를 권하지 않는다. 같은 이유로 콜러블.
     agent_slots: Callable[[], int | None] | None = None
+    #: 이 루프가 본 파일 판본의 기록 (``effect_lock.Seen``, None = 기록 없음 — 락 off 이거나 루프 밖). ``owner`` 처럼
+    #: 루프 상수 — 객체는 하나이고 그 안이 바뀐다. 파일 도구가 읽고·쓴 판본을 적고 ``write_file`` 이 남이 바꾼
+    #: 파일 위의 덮어쓰기를 거절하는 데 쓴다(docs/ARCHITECTURE.md 부수효과 락).
+    seen: Seen | None = None
 
 
 # ── Oversized-output policy (ONE policy, every tool) ─────────────
@@ -291,6 +299,7 @@ def oversized_nudge(
     saved_note: str = "",
     path_is_source: bool = False,
     agent_slots: int | None = None,
+    failed: bool = False,
 ) -> str:
     """The single over-cap observation, identical in shape for every tool.
 
@@ -301,12 +310,15 @@ def oversized_nudge(
     ``saved_note`` — one sentence on what the saved file IS, after the "saved
     to" line (:attr:`Tool.oversized_saved_note`). ``agent_slots`` — how many more
     agents can be alive now (``None`` = no limit known): the fan-out route never
-    asks for more sections than that, and is left out at 0."""
+    asks for more sections than that, and is left out at 0. ``failed`` — the
+    call failed and ``body`` is its error (a rejected ``write_file`` of a large
+    file carries the whole file), so the header must not say it succeeded."""
     nlines = body.count("\n") + 1
     why = reason or (
         f"output is ~{tokens:,} tokens — too large for one context (cap {cap:,})"
     )
-    head = [f"[{tool_name}: {why}. Not added to context; the call itself succeeded."]
+    outcome = "the call failed" if failed else "the call itself succeeded"
+    head = [f"[{tool_name}: {why}. Not added to context; {outcome}."]
     if path and path_is_source:
         # 도구가 읽은 원본 파일 그 자체(read_file) — 따로 저장한 것이 아니다.
         head.append(f'The file is "{path}" ({nlines:,} lines) — read it in parts.')
@@ -600,6 +612,7 @@ class Tool(ABC):
             saved_note=self.oversized_saved_note,
             path_is_source=self.oversized_path_is_source,
             agent_slots=ctx.agent_slots() if ctx.agent_slots else None,
+            failed=not result.success,
         )
 
     def validate(self, args: dict) -> str | None:

@@ -28,10 +28,12 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
 from agent_cli.loop.ports import LoopPorts, _hook_runner_port
 from agent_cli.session_slots import get_agent_registry, get_hook_runner
+from agent_cli.tools import effect_lock
 from agent_cli.wake import Mailbox, _private_inbox, release_owner
 
 
@@ -204,6 +206,12 @@ class LoopKind:
     #: ``(kind, start, ctx) -> (ToolResult, secs)`` — ``None`` 이면 `run_loop`.
     engine: Callable | None = None
     ctx: Any = None
+
+    @cached_property
+    def seen(self) -> effect_lock.Seen:
+        """이 루프가 본 파일 판본 (부수효과 락이 켜졌을 때 — 브리지가 ``RunContext.seen`` 으로 넘긴다). 종류에 하나라 런을
+        넘어 남는다: 모델은 앞 런에서 읽은 내용으로 다음 런에서 쓴다. 처음 물을 때(첫 런의 브리지가 설 때) 만든다."""
+        return effect_lock.Seen()
 
     # ── 템플릿 ──
     def start(self, *args, **kwargs) -> Start:

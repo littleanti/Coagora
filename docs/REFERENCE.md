@@ -470,8 +470,37 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
   혼자 잡으므로, 같은 방의 다른 루프가 락을 지나 해야 하는 일을 기다리는 훅(또는 방에 다시 요청하고 답을 기다리는 훅)은 그 훅의
   `timeout`(기본 30초)이 끊을 때까지 방 전체를 세웁니다.
 - **락 밖에 있는 것**: 프로세스 안에서 도는 Python 훅(내장 스냅샷 훅의 체크포인트 포함 — 변경 도구마다 불려서 감싸면 모든 쓰기가
-  한 줄로 섭니다), 훅 명령이나 `shell` 이 뒤로 떼어 낸 프로세스(`shell` 의 백그라운드 작업 등) — 락은 시작 호출만 덮습니다. 한
-  호출의 진입만 정하므로, 읽어 둔 옛 내용으로 `write_file` 을 하면 그 사이 다른 루프의 변경은 사라질 수 있습니다.
+  한 줄로 섭니다), 훅 명령이나 `shell` 이 뒤로 떼어 낸 프로세스(`shell` 의 백그라운드 작업 등) — 락은 시작 호출만 덮습니다.
+- **남이 바꾼 파일 위의 `write_file` 은 거절합니다**: 락은 호출 한 번의 진입만 정하므로 "읽고, 생각하고, 쓰기" 는 한 덩어리가
+  아닙니다 — 루프 A 가 읽은 뒤 루프 B 가 그 파일을 고치고 A 가 읽어 둔 옛 내용으로 `write_file` 을 하면 B 의 변경이 사라집니다.
+  락을 켜면 루프(main·상주 에이전트·스킬 — 스킬은 부른 루프와 따로다)마다 읽거나 쓴 파일의 판본(내용의 해시)을 기억하고,
+  `write_file` 이 **이미 있는** 파일을 덮기 직전에(작업공간 밖 경로의 확인을 기다렸으면 그 뒤에) 봅니다.
+  - 그 루프가 본 판본과 지금 파일이 다르면 거절합니다 — 다른 루프의 쓰기든 그 루프 자신의 `shell` 명령이나 포매터 훅이든.
+  - 그 루프가 본 적이 없는 파일이면, 그 루프가 시작한 뒤(그 루프의 첫 런이 선 뒤) 다른 루프가 그 경로에 쓰기를 마쳤거나 `shell` 같은 작업공간 전체
+    효과를 마쳤을 때만 거절합니다. 새 파일은 거절하지 않습니다.
+  - 판본을 남기는 것: `read_file` 의 전체 읽기(모드 없음, 빈 파일) — 모델이 그 결과를 통째로 받았을 때만(결과 하나가 너무 크거나
+    그 턴의 도구 출력이 예산을 넘어 발췌로 바뀌었으면 남기지 않습니다), 성공한 `write_file`, `fetch` 의 `download_to`, 그리고
+    고치기 전의 파일이 그 루프가 본 판본이었던 `edit_file`. 범위(`line_start`·`line_end`)·`search`·`stat` 읽기는 일부만 보여 주므로
+    남기지 않습니다(앞서 본 판본을 덮어 일부 밖의 변경을 가리지 않게). 루프의 기억은 런을 넘어 이어집니다(main 은 세션 동안,
+    상주 에이전트는 살아 있는 동안).
+
+  거절되면 아무것도 쓰지 않고 실패 결과에 지금 파일 전체를 `edit_file` 의 해시 불일치와 같은 꼴로 줍니다 —
+  `` write_file rejected: "f.txt" has changed since you last read or wrote it — writing now could erase that change. Nothing was written. Redo your change on top of the current content below and call `write_file` again (or change only the lines you meant with `edit_file`). `` 다음 줄에
+  `Current lines 1–N (fresh refs — retry from these, no re-read needed):` 와 `LINE#HASH:내용` 줄들(본 적 없는 파일이면 까닭이
+  `already exists, you have not read it, and since you started another agent wrote it or ran a command that may have changed it`,
+  UTF-8 글이 아닌 파일이면 내용 대신 `It is not a UTF-8 text file, so its content is not shown.`). 보여 준 판본을 그 루프가 본
+  것으로 기억하므로 그 위에 다시 쓴 `write_file` 은 통과합니다 — 모델 호출 한 번이 더 듭니다. 큰 파일은 다른 큰 결과처럼 본문이
+  파일로 가고 발췌와 나눠 읽는 방법이 갑니다 — 그래도 보여 준 판본으로 기억합니다(안 그러면 그런 파일은 다시 쓸 수 없습니다).
+  그때 발췌의 머리줄은 호출이 실패했다고 말합니다(`… Not added to context; the call failed.`). `edit_file` 은 원래 보호되어 있었습니다 — 줄 참조(`LINE#HASH`)를 락 안에서 지금
+  내용과 맞춰 보므로 바뀐 줄 위의 편집은 해시 불일치로 거절됩니다. 한계(잡지 못하는 것, 지나치게 잡는 것):
+  - 검사와 쓰기 사이에 이 프로세스 밖의 프로그램이 바꾼 것은 잡지 못합니다.
+  - 그 루프가 읽은 적 없는 파일을 밖의 프로그램만 바꾼 것은 잡지 못합니다.
+  - 본 적 없는 파일의 규칙은 보수적입니다 — 그 루프가 시작한 뒤 다른 루프가 `shell` 명령을 한 번이라도 돌렸으면, 그 루프가 본 적
+    없는 이미 있는 파일의 첫 덮어쓰기가 한 번 거절됩니다. 쓰기는 실제로 바꿨는지와 상관없이(실패·거절 포함) 쓰기로 셉니다. 락이 기억하는 경로는
+    4096 개까지이고, 그보다 많은 경로가 쓰인 뒤에는 그 전에 시작한 루프의 본 적 없는 덮어쓰기가 한 번 거절될 수 있습니다.
+  - 본 적 없는 파일의 덮어쓰기는 새 내용이 지금 내용과 똑같아도 거절됩니다(내용을 비교하지 않습니다).
+  - 대소문자만 다른 두 이름은 한 기억을 씁니다(락이 같은 파일로 보므로) — 대소문자를 구분하는 파일시스템에서 그런 두 파일은 각각
+    한 번씩 거절될 수 있습니다.
 - `workspace` 는 읽기까지 모든 파일·셸 호출이 작업공간 전체를 잡습니다(비교용).
 
 ### 동시성 계측 (`--concurrency-metrics`)
@@ -490,7 +519,7 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
 
 | 필드 | 뜻 · 단위 |
 |---|---|
-| `event` | 지금은 `lock` 하나 |
+| `event` | `lock`(락 요청 하나), `stale_write`(남이 바꾼 파일 위의 `write_file` 거절 하나 — 아래) |
 | `timestamp` · `mono_ms` | 줄을 쓴 때(락을 놓은 직후) — ISO-8601 UTC(다른 기록과 맞춰 볼 때), 단조 시계 밀리초(같은 프로세스 안에서 구간을 잴 때) |
 | `owner` | 누구의 호출인가 — 루프의 주인 `main`·`agent:<key>`(스레드 이름이 아니다) |
 | `tool` | 도구 이름(`write_file`·`shell` …). 같은 파일 `edit_file` 묶음은 한 줄 `edit_file`, 훅 명령은 `PreToolUse hook`·`PostToolUse hook`·`PostToolUseFailure hook` |
@@ -510,6 +539,9 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
   확인을 기다린 시간은 어디에도 섞이지 않고 `released_ms` 에만 있습니다.
 - **싣지 않는 것**: 프롬프트·응답 본문, 도구 인자, 파일 경로(락 키). 같은 파일끼리의 경합은 `mode` 와 `blocked_by` 로 보입니다 —
   `W` 를 막은 `FILE_WRITE`·`FILE_READ` 는 정의상 같은 파일입니다.
+- **`stale_write`**: "남이 바꾼 파일 위의 `write_file` 은 거절합니다"(부수효과 락 절)의 거절마다 한 줄 — `owner`, `tool`(`write_file`),
+  `reason`(`changed` 본 판본과 다르다 · `blind` 본 적 없는데 다른 루프가 쓰거나 작업공간 전체 효과를 마쳤다). 경로는 없습니다.
+  `{"event": "stale_write", "timestamp": "…", "mono_ms": 81234570.5, "owner": "main", "tool": "write_file", "reason": "changed"}`
 - **줄이 없는 경우**: 줄을 서기 전에 런이 이미 멈춰 있던 호출(락에 들어가지 않았다), 락을 지나지 않는 도구(`agent`·`run_skill`·
   `ask`·`wait`·`complete`·`message`·`reply`·`history`·`memory` 등), Python 훅.
 - **모델 호출의 토큰은 여기 없습니다**: 호출마다의 입력·출력·캐시 적중(`cache_read_input_tokens`)·캐시 쓰기 토큰은 이미
@@ -741,7 +773,7 @@ agent-cli run "task description" [options]
 | `--style` | 렌더러 스타일 (minimal 또는 커스텀 — `agent_cli/render/<name>.py` 플러그인. 커스텀 렌더러의 필수 구현은 **9개**(출력 코어 7 + 입력 2, v4.50.0)로 축소 — 디버그/장식 메서드는 안전한 기본값) | `minimal` |
 | `--record-turns / --no-record-turns` | 세션 디렉토리에 `turns.jsonl` 기록 — 턴별 parse 결과·실패 신호·회복 primitive 에 더해 **프로바이더 토큰 사용량**(`input_tokens`/`output_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens`, `TokenUsage` 와 동일 의미 — 세션 비용·캐시 적중률은 행 합산으로 산출, v8.49.0). v10.129.0 부터 줄마다 `harness_version`·`dialect` 와 클라이언트가 잰 `llm_ms`·`ttft_ms`·`tool_ms`(사람 승인 대기 포함)·`tools`(`[이름, 성공, ms]`)·`output_chars`·`thinking_chars`·`reasoning_tokens` — 못 잰 값은 0 이 아니라 키가 없다(필드 표: docs/ARCHITECTURE.md §7.7). prompt·응답 본문·도구 인자·경로 미포함 | `--record-turns` |
 | `--lock-scope` | **부수효과 락** — 같은 작업공간을 만지는 루프(main·상주 에이전트) 사이에서 충돌하는 도구 효과만 차례로 돌린다. `off`·`conflict`·`workspace`, 시작할 때 고정(노브 아님). 모르는 값은 종료 코드 `2`. 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` |
-| `--concurrency-metrics` | **동시성 계측** — 부수효과 락 요청 하나가 끝날 때마다 세션 폴더의 `concurrency.jsonl` 에 한 줄(대기·보유·내려놓은 시간, 무엇이 막았나). 구조 필드만 — 프롬프트·응답·도구 인자·경로 없음. `--lock-scope` 가 `off` 면 관문이 없어 줄도 없다. 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
+| `--concurrency-metrics` | **동시성 계측** — 부수효과 락 요청 하나가 끝날 때마다 세션 폴더의 `concurrency.jsonl` 에 한 줄(대기·보유·내려놓은 시간, 무엇이 막았나), 남이 바꾼 파일 위의 `write_file` 거절마다 한 줄. 구조 필드만 — 프롬프트·응답·도구 인자·경로 없음. `--lock-scope` 가 `off` 면 관문이 없어 줄도 없다. 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
 
 **종료 코드 (v10.124.0)** — `--result-file` 과 **같은 판정**입니다(플래그를 줬는지와 무관):
 

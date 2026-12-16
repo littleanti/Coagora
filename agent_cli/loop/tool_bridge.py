@@ -97,6 +97,9 @@ class ToolBridge:
 
         # Lazy one-shot cache for _run_ctx() — see its docstring.
         self._run_ctx_cache: RunContext | None = None
+        #: 이 루프가 본 파일 판본의 기록 — 락이 켜졌을 때만, 종류의 것(런을 넘어 남는다). 런이 설 때 처음 만들어지게
+        #: 여기서 묻는다: "이 루프가 시작한 뒤" 가 첫 도구 호출이 아니라 런의 시작부터다(``RunContext.seen``).
+        self._seen = config.kind.seen if effect_lock.get_scope() != "off" else None
         self.recent_tool_history: list[dict] = []
         #: 모델이 마지막 도구 결과를 받은 시각 — RunContext.observed_at 이 읽는다.
         self.last_observation_at: float | None = None
@@ -289,11 +292,16 @@ class ToolBridge:
                     stopped=self.run_stopped,
                     tool="edit_file",
                     owner=run_ctx.owner,
+                    seen=run_ctx.seen,
                 )
             )
             with gate:
                 result, parts = apply_edits_batch_parts(
-                    path, processed, owner=run_ctx.owner, stopped=run_ctx.stopped
+                    path,
+                    processed,
+                    owner=run_ctx.owner,
+                    stopped=run_ctx.stopped,
+                    seen=run_ctx.seen,
                 )
         except effect_lock.WaitStopped:
             # 락을 기다리다 멈췄다 — 적용하지 않았다. 블록된 묶음과 같은 계약(실행 기록·PostToolUse·이력 없음)
@@ -482,6 +490,7 @@ class ToolBridge:
                 tool_names=tuple(effective_tool_names(sorted(available))),
                 stopped=self.run_stopped,
                 agent_slots=self._agent_slots,
+                seen=self._seen,
             )
             self._run_ctx_cache = cached
         return cached
@@ -513,7 +522,8 @@ class ToolBridge:
         그 사실 한 줄(사람이 남긴 말보다 앞). 기다리다 런이 멈추면 ``WaitStopped`` 가 그대로 나간다 —
         ``_dispatch_tool_with_hooks`` 가 받아 실행하지 않은 호출의 계약(``PRE_HOOK_STOPPED`` 와 같다:
         실행 기록·PostToolUse·이력 없음)으로 돌려준다. 락에는 도구 이름과 이 루프의 주인(``RunContext.owner`` —
-        스레드 이름이 아니다)을 넘긴다 — 겹친 읽기의 이름표와 계측 줄이 이것을 쓴다(묶음·훅 명령도 같다).
+        스레드 이름이 아니다)을 넘긴다 — 겹친 읽기의 이름표와 계측 줄이 이것을 쓴다(묶음·훅 명령도 같다). 이 루프의
+        기록(``RunContext.seen``)도 넘긴다 — 관문이 끝난 쓰기·배타 효과를 이 루프의 것으로 적는다(``write_file`` 의 거절).
         """
         if effect_lock.get_scope() == "off":
             return _execute_tool(tool_name, tool_input, ctx=self._run_ctx())
@@ -522,7 +532,11 @@ class ToolBridge:
             tool_input if isinstance(tool_input, dict) else {}
         )
         with effect_lock.hold(
-            intent, stopped=self.run_stopped, tool=tool_name, owner=run_ctx.owner
+            intent,
+            stopped=self.run_stopped,
+            tool=tool_name,
+            owner=run_ctx.owner,
+            seen=run_ctx.seen,
         ) as held:
             result = _execute_tool(tool_name, tool_input, ctx=run_ctx)
         if held is not None and held.note:
@@ -586,6 +600,7 @@ class ToolBridge:
                 stopped=self.run_stopped,
                 tool=f"{event} hook",
                 owner=self._run_ctx().owner,
+                seen=self._run_ctx().seen,
             )
             if effect_lock.get_scope() != "off"
             and any(matching_hooks(event, tool_name, config))
@@ -633,7 +648,12 @@ class ToolBridge:
 
         Tools not in the registry (none today; the seam stays honest for a
         future dynamically-registered one) get the same treatment through the
-        module-level builders with the generic retry hint."""
+        module-level builders with the generic retry hint.
+
+        모델이 받는 것이 여기서 정해지므로 읽기가 보여 준 판본(``result.versions``)도 여기서 기록한다 — 본문이 잘리지
+        않고 나갈 때만(``effect_lock.keep``). 잘리면(이 결과 하나가 캡을 넘거나 이 턴의 예산을 넘기면) 버린다: 발췌만
+        본 판본을 기록하면 뒤의 덮어쓰기가 모델이 보지 못한 변경을 지운다. 한 루프의 도구 호출은 차례로 돈다(``TurnDispatcher``
+        — "Ops run sequentially") — 결과에 실린 판본이 다른 호출의 것과 섞이지 않는다."""
         tool = TOOLS.get(tool_name)
         safe_args = args if isinstance(args, dict) else {}
         if tool is not None:
@@ -644,6 +664,7 @@ class ToolBridge:
             cap_on = True
         media = list(result.media or [])
         if not (cap_on and self._oversized_cap):
+            effect_lock.keep(self._seen, result.versions)
             return body, media
 
         image_tokens = _media.message_media_tokens({"media": media})
@@ -668,6 +689,7 @@ class ToolBridge:
                 f"cap). Emit fewer ops per turn to keep results inline"
             )
         else:
+            effect_lock.keep(self._seen, result.versions)
             return body, media
 
         # 과대 경로: 글은 파일로 가고 발췌가 남는다 — 이미지는 싣지 않는다
@@ -698,6 +720,7 @@ class ToolBridge:
                 tools_available=frozenset(self.cfg.tools_list),
                 reason=reason,
                 agent_slots=self._agent_slots(),
+                failed=not result.success,
             ),
             [],
         )

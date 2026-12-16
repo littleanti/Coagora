@@ -6,12 +6,18 @@ import difflib
 from pathlib import Path
 from typing import ClassVar
 
+from agent_cli import concurrency_metrics
 from agent_cli.fsio import write_target
 from agent_cli.tools import effect_lock
 from agent_cli.tools._change_echo import render_change_echo
 from agent_cli.tools.base import Tool
+from agent_cli.tools.edit_file import current_lines
 from agent_cli.tools.effect import EffectIntent, EffectKind
-from agent_cli.tools.read_file import format_hashlines, format_hashlines_range
+from agent_cli.tools.read_file import (
+    decode_text,
+    format_hashlines,
+    format_hashlines_range,
+)
 from agent_cli.tools.result import ToolResult
 
 # A write_file that OVERWRITES an existing file but changes only a small
@@ -32,6 +38,42 @@ _REWRITE_NUDGE_RATIO = 0.30
 # GLM 중앙값(181자)은 통째로, 35B 중앙값(2,256자)은 머리·꼬리만 되는 경계.
 _ECHO_FULL_LINES = 40
 _ECHO_EDGE = 10
+
+#: 남이 바꾼 파일 위의 덮어쓰기 거절 — 까닭(``effect_lock.stale``)마다 한 구절
+_STALE_WHY = {
+    "changed": "has changed since you last read or wrote it",
+    "blind": (
+        "already exists, you have not read it, and since you started another agent "
+        "wrote it or ran a command that may have changed it"
+    ),
+}
+
+
+def _stale_rejection(path: str, reason: str, *, owner: str, seen) -> ToolResult:
+    """쓰지 않고 지금 내용을 돌려준다 — ``edit_file`` 의 해시 불일치와 같은 꼴(:func:`current_lines`), 파일 전체.
+    보여 준 판본을 이 루프의 기록으로 삼는다: 그 위에 다시 쓴 ``write_file`` 은 통과한다(모델 호출 한 번).
+    큰 파일은 관찰의 과대 출력 정책이 받는다(본문은 파일로, 발췌와 읽는 길) — 그래도 기록은 바로 한다(읽기처럼
+    "통째로 받았을 때만" 이 아니다): 안 하면 관찰 캡보다 큰 파일은 다시 쓸 길이 없다."""
+    concurrency_metrics.emit(
+        "stale_write", owner=owner, tool="write_file", reason=reason
+    )
+    data = Path(path).read_bytes()
+    effect_lock.saw(seen, path, data)
+    try:
+        lines = decode_text(data).split("\n")
+    except UnicodeDecodeError:
+        shown = "It is not a UTF-8 text file, so its content is not shown."
+    else:
+        shown = current_lines(lines, 1, len(lines))
+    return ToolResult(
+        False,
+        error=(
+            f'write_file rejected: "{path}" {_STALE_WHY[reason]} — writing now could '
+            "erase that change. Nothing was written. Redo your change on top of the "
+            "current content below and call `write_file` again (or change only the "
+            "lines you meant with `edit_file`).\n" + shown
+        ),
+    )
 
 
 def _small_overwrite_analysis(path: str, new_content: str):
@@ -77,7 +119,9 @@ def _small_overwrite_analysis(path: str, new_content: str):
     return (True, old, nudge)
 
 
-def tool_write_file(args: dict, *, owner: str = "main", stopped=None) -> ToolResult:
+def tool_write_file(
+    args: dict, *, owner: str = "main", stopped=None, seen=None
+) -> ToolResult:
     """Create or overwrite a file with raw content.
 
     Returns the written content in hashline format (LINE#HASH:content) so
@@ -93,6 +137,10 @@ def tool_write_file(args: dict, *, owner: str = "main", stopped=None) -> ToolRes
     still handing the model the refs to edit_file next. A file longer than
     ``_ECHO_FULL_LINES`` echoes only its first and last ``_ECHO_EDGE`` lines
     (v10.77.0) — the rest is a read_file away.
+
+    부수효과 락이 켜졌으면(``seen`` — 이 루프의 판본 기록) 있는 파일을 덮기 전에 남이 바꿨는지 본다
+    (``effect_lock.stale``) — 확인(경로 게이트, 기다리는 동안 락을 내려놓는다) 뒤, 쓰기 바로 앞이다. 바뀌었으면 쓰지
+    않고 지금 내용을 돌려준다(:func:`_stale_rejection`). 쓰면 쓴 판본을 기록한다.
     """
 
     path = args.get("path", "")
@@ -102,6 +150,9 @@ def tool_write_file(args: dict, *, owner: str = "main", stopped=None) -> ToolRes
     denial = _confine.guard([path], "write_file", owner=owner, stopped=stopped)
     if denial is not None:
         return denial
+    reason = effect_lock.stale(seen, path)
+    if reason:
+        return _stale_rejection(path, reason, owner=owner, seen=seen)
     try:
         p = Path(path)
         # Judge small-overwrite BEFORE writing — the old content is gone after.
@@ -109,6 +160,7 @@ def tool_write_file(args: dict, *, owner: str = "main", stopped=None) -> ToolRes
         p.parent.mkdir(parents=True, exist_ok=True)
         # 부수효과 락이 켜졌으면 교체로 — 밖의 독자가 쓰는 중간을 보지 않는다(``fsio`` 패턴 3)
         write_target(p, content, replace=effect_lock.get_scope() != "off")
+        effect_lock.saw(seen, path)
         all_lines = content.split("\n")
         total = len(all_lines)
         header = f"File saved: {path} ({total} lines, {len(content):,} bytes)"
@@ -220,4 +272,5 @@ class WriteFileTool(Tool):
             args,
             owner=getattr(ctx, "owner", None) or "main",
             stopped=getattr(ctx, "stopped", None),
+            seen=getattr(ctx, "seen", None),
         )

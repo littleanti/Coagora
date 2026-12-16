@@ -50,10 +50,20 @@ R(P) 가 그 뒤에 선다 — 읽기가 쓰기를 굶기지 못한다. 단단�
 내려놓은 시간은 단계가 바뀔 때 시각 하나씩 적어 모은다(:class:`_Times` — 들임은 ``_lock`` 아래에서 시각만 적는다).
 대기열에 서기 전에 정지로 떠난 요청은 기록하지 않는다. 꺼져 있으면 요청에 계측 칸이 없고(``times`` 가 ``None``)
 시각을 재지 않는다.
+
+남이 바꾼 파일 위의 덮어쓰기(``write_file`` 의 거절): 루프마다 본 판본의 기록 :class:`Seen`(락 키 → 지문)을 들고
+(루프의 종류에 하나 — ``LoopKind.seen``, 도구에는 ``RunContext.seen`` 으로), 관문은 W·X 가 **끝날 때**(:func:`hold` 를
+나가며 — 확인 때문에 잠시 내려놓는 것은 끝이 아니다) 일련번호 하나와 그 루프를 적는다. 경로마다(W) 그리고 배타
+효과 전체(X)에 **서로 다른 루프의 최근 것 둘**만 둔다 — "이 루프가 시작한 뒤 다른 루프가 끝냈는가" 에 그것으로 답이
+된다(:func:`stale`). 경로 수는 :data:`WRITES_KEPT` 를 넘지 않는다 — 넘치면 가장 오래 갱신되지 않은 경로를 버리고
+버린 번호를 바닥으로 올린다. 바닥보다 먼저 시작한 루프는 기록에 없는 경로를 남이 썼다고 본다(안전한 쪽). 쓰기
+요청은 실제로 바꿨든 아니든(실패·거절 포함) 쓰기로 센다. 계측 줄에는 경로를 싣지 않는다.
 """
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import os
 import threading
 import unicodedata
@@ -93,12 +103,24 @@ _NESTED = (
 
 _X, _W, _R = "X", "W", "R"
 
+#: 끝난 쓰기를 기억하는 경로 수의 상한 — 경로 하나에 ``(번호, 루프)`` 둘
+WRITES_KEPT = 4096
+
 _scope = "off"
 _lock = threading.Lock()
 _running: list[Hold] = []
 _queue: list[Hold] = []
 #: 이 스레드가 지금 쥔 것 — 겹쳐 잡기 검사와 :func:`released`
 _local = threading.local()
+#: 끝난 W·X 의 일련번호(마지막 것) — :class:`Seen` 의 시작점이 이것이다
+_seq = 0
+_loop_ids = itertools.count(1)
+#: 락 키 → 그 경로에 쓰기를 끝낸 서로 다른 루프의 최근 ``(번호, 루프)`` 둘(최근 것부터). 갱신 순서로 늘어선다
+_writes: dict[str, tuple[tuple[int, int], ...]] = {}
+#: 배타 효과의 같은 둘
+_exclusive: tuple[tuple[int, int], ...] = ()
+#: ``_writes`` 에서 넘쳐 버린 가장 큰 번호
+_floor = 0
 
 
 class WaitStopped(Exception):
@@ -149,6 +171,8 @@ class Hold:
     overlap: str = ""
     admitted: threading.Event = field(default_factory=threading.Event)
     times: _Times | None = None
+    #: 요청한 루프(:attr:`Seen.loop`) — 0 은 모름(누구에게나 남이다)
+    loop: int = 0
 
     @property
     def holder(self) -> str:
@@ -161,6 +185,88 @@ class Hold:
         if not self.overlap:
             return ""
         return overlap_note(self.overlap, files=self.mode == _R and not self.key)
+
+
+class Seen:
+    """루프 하나가 본(또는 만든) 파일 판본 — 락 키 → 지문(내용 바이트의 sha256). 락이 켜졌을 때만 만든다.
+
+    ``loop`` 은 관문의 기록에서 이 루프를 가르는 번호, ``since`` 는 만들 때의 관문 번호다 — 그 뒤에 끝난 W·X 만
+    "이 루프가 시작한 뒤" 다. 그 루프의 스레드만 고친다."""
+
+    def __init__(self) -> None:
+        with _lock:
+            self.loop = next(_loop_ids)
+            self.since = _seq
+        self.files: dict[str, str] = {}
+
+
+def fingerprint(path: str, data: bytes | None = None) -> str | None:
+    """``data``(없으면 지금 디스크의 ``path``)의 지문 — 읽을 수 없으면(없는 파일 포함) ``None``."""
+    if data is None:
+        try:
+            data = Path(path).read_bytes()
+        except OSError:
+            return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def saw(seen: Seen | None, path: str, data: bytes | None = None) -> None:
+    """이 루프가 ``path`` 의 이 판본(``data``, 없으면 지금 디스크의 것)을 만들었거나 받았다 — 바로 기록한다. 쓴 쪽
+    (``write_file``·``edit_file``·``fetch`` 의 ``download_to``)과 ``write_file`` 의 거절이 부른다. 거절은 관찰이 잘려도
+    기록한다 — 안 하면 큰 파일은 다시 쓸 길이 없다. 읽기는 :func:`shown` 으로. 락이 꺼졌거나 루프가 없으면 아무것도
+    하지 않는다."""
+    if seen is None or _scope == "off":
+        return
+    digest = fingerprint(path, data)
+    key = lock_key(path)
+    if digest is not None and key:
+        seen.files[key] = digest
+
+
+def shown(seen: Seen | None, path: str, data: bytes) -> tuple[tuple[str, str], ...]:
+    """읽기가 파일 전체로 보여 준 판본(``data`` — 보여 준 바로 그 바이트)을 ``ToolResult.versions`` 로 — 아직 기록하지
+    않는다. 관찰이 잘리지 않았을 때 브리지가 :func:`keep` 한다. 락이 꺼졌거나 루프가 없으면 ``()``."""
+    if seen is None or _scope == "off":
+        return ()
+    key, digest = lock_key(path), fingerprint(path, data)
+    return ((key, digest),) if key and digest else ()
+
+
+def keep(seen: Seen | None, versions: tuple[tuple[str, str], ...]) -> None:
+    """모델이 통째로 받은 결과의 판본들(:func:`shown`)을 루프의 기록으로."""
+    if seen is not None and _scope != "off":
+        seen.files.update(versions)
+
+
+def knows(seen: Seen | None, path: str) -> bool:
+    """이 루프가 기록한 ``path`` 의 판본이 지금 디스크의 것인가 — 기록이 없으면 거짓."""
+    if seen is None or _scope == "off":
+        return False
+    had = seen.files.get(lock_key(path))
+    return had is not None and had == fingerprint(path)
+
+
+def stale(seen: Seen | None, path: str) -> str:
+    """``write_file`` 이 있는 ``path`` 를 덮어써도 되는가 — 되면 ``""``, 아니면 까닭.
+
+    ``"changed"``: 이 루프가 본 판본과 지금 디스크가 다르다. ``"blind"``: 이 루프는 본 적이 없고, 이 루프가 시작한 뒤
+    다른 루프가 이 경로에 쓰기를 끝냈거나 배타 효과를 끝냈다. 없는 파일(새로 만든다)·락 off·루프 없음은 ``""``.
+    그 경로의 W 를 쥔 채로 부른다 — 같은 프로세스의 다른 효과는 그 사이에 이 파일을 바꾸지 못한다."""
+    if seen is None or _scope == "off":
+        return ""
+    now = fingerprint(path)
+    if now is None:
+        return ""
+    key = lock_key(path)
+    had = seen.files.get(key)
+    if had is not None:
+        return "" if had == now else "changed"
+    with _lock:
+        if key not in _writes and seen.since < _floor:
+            return "blind"  # 넘쳐 버린 기록 — 모르면 남이 썼다고 본다
+        marks = (*_writes.get(key, ()), *_exclusive)
+    others = any(n > seen.since and lp != seen.loop for n, lp in marks)
+    return "blind" if others else ""
 
 
 def set_scope(scope: str) -> None:
@@ -195,13 +301,15 @@ def hold(
     stopped: Callable[[], bool] | None = None,
     tool: str = "",
     owner: str = "",
+    seen: Seen | None = None,
 ) -> Iterator[Hold | None]:
     """``intent`` 의 효과를 충돌하는 것과 겹치지 않게 블록을 실행한다.
 
     범위가 ``off`` 이거나 ``NON_WORKSPACE_OR_COMPOSITE`` 면 아무것도 만들지 않고 ``None`` 을 내준다. 그 밖에는 들어갈
     차례를 기다린 뒤 :class:`Hold` 를 내준다 — 기다리다 정지되면 :class:`WaitStopped`. 블록이 어떻게 끝나든 놓고
     다음 대기자를 진행시킨다. 이 스레드가 이미 쥐고 있으면 ``RuntimeError``. ``tool``·``owner`` 는 이름표와 계측 줄에
-    나간다. 계측이 켜져 있고 대기열에 섰던 요청이면 놓은 뒤에 ``lock`` 기록 한 줄을 쓴다.
+    나간다. 계측이 켜져 있고 대기열에 섰던 요청이면 놓은 뒤에 ``lock`` 기록 한 줄을 쓴다. ``seen`` 은 요청한 루프 —
+    들어갔던 W·X 는 놓을 때 그 루프의 것으로 적힌다(:func:`stale`).
     """
     if _scope == "off" or intent.kind is EffectKind.NON_WORKSPACE_OR_COMPOSITE:
         yield None
@@ -210,6 +318,8 @@ def hold(
         raise RuntimeError(_NESTED)
     mode, key = _mode_of(intent)
     req = Hold(mode, key, tool, owner, intent.kind, stopped)
+    if seen is not None:
+        req.loop = seen.loop
     if concurrency_metrics.is_enabled():
         req.times = _Times()
     try:
@@ -221,7 +331,7 @@ def hold(
         times = req.times
         if times is not None:
             times.turn("")
-        _release(req)
+        _release(req, finished=True)
         if times is not None and times.queued_on_arrival is not None:
             _record(req, times)
 
@@ -263,12 +373,20 @@ def queued_count() -> int:
         return len(_queue)
 
 
+def written_count() -> int:
+    """끝난 쓰기를 기억하는 경로 수."""
+    with _lock:
+        return len(_writes)
+
+
 def reset() -> None:
     """범위를 ``off`` 로, 상태를 비운다 — 테스트 격리용."""
-    global _scope, _local
+    global _scope, _local, _seq, _exclusive, _floor
     with _lock:
         _running.clear()
         _queue.clear()
+        _writes.clear()
+        _seq, _exclusive, _floor = 0, (), 0
     _local = threading.local()
     _scope = "off"
 
@@ -400,11 +518,39 @@ def _withdraw(req: Hold) -> None:
         _pump_locked()
 
 
-def _release(req: Hold) -> None:
+def _release(req: Hold, *, finished: bool = False) -> None:
+    """``req`` 를 실행 목록에서 빼고 펌프한다. ``finished`` 는 :func:`hold` 를 나가는 것 — 들어가 있던 W·X 면 그 끝을
+    적는다(:func:`released` 의 내려놓기는 끝이 아니다)."""
     with _lock:
         if req in _running:
             _running.remove(req)
+            if finished and req.mode != _R:
+                _note_locked(req)
             _pump_locked()
+
+
+def _latest_two(marks: tuple, mark: tuple[int, int]) -> tuple:
+    """``mark`` 를 맨 앞에, 그 루프가 아닌 것 중 가장 최근 하나를 뒤에 — 서로 다른 루프의 최근 둘."""
+    return (mark, *[m for m in marks if m[1] != mark[1]][:1])
+
+
+def _note_locked(req: Hold) -> None:
+    """끝난 W·X 하나를 적는다 (``_lock`` 아래). 경로 수가 :data:`WRITES_KEPT` 를 넘으면 가장 오래 갱신되지 않은
+    경로를 버리고 바닥을 올린다."""
+    global _seq, _exclusive, _floor
+    _seq += 1
+    mark = (_seq, req.loop)
+    if req.mode == _X:
+        _exclusive = _latest_two(_exclusive, mark)
+        return
+    marks = _writes.pop(req.key, None)
+    if marks is None and _floor:
+        # 넘쳐 버렸을 수 있는 경로 — 바닥까지는 누가 썼는지 모른다: 남(루프 0)이 바닥에 쓴 것으로 시작한다
+        marks = ((_floor, 0),)
+    _writes[req.key] = _latest_two(marks or (), mark)
+    while len(_writes) > WRITES_KEPT:
+        dropped = _writes.pop(next(iter(_writes)))
+        _floor = max(_floor, dropped[0][0])
 
 
 def _record(req: Hold, times: _Times) -> None:

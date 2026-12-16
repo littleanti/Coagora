@@ -10,6 +10,7 @@ import zlib
 from pathlib import Path
 from typing import ClassVar
 
+from agent_cli.tools import effect_lock
 from agent_cli.tools.base import RunContext, Tool
 from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.result import ToolResult
@@ -115,6 +116,12 @@ def format_hashlines_range(all_lines: list[str], start_idx: int, end_idx: int) -
         tag = compute_line_hash(i, line)
         out.append(f"{i}#{tag}:{line}")
     return "\n".join(out)
+
+
+def decode_text(data: bytes) -> str:
+    """``Path.read_text(encoding="utf-8")`` 와 같은 글 — UTF-8 로 풀고 줄끝(``\\r\\n``·``\\r``)을 ``\\n`` 으로.
+    바이트와 글이 함께 필요한 쪽(본 판본의 지문 — ``effect_lock.saw``)이 읽기 한 번으로 둘을 얻는다."""
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _full_read_est_tokens(text: str, total: int) -> int:
@@ -229,6 +236,7 @@ def _read_one(
     tools_available: frozenset[str] = frozenset(),
     owner: str = "main",
     stopped=None,
+    seen=None,
 ) -> ToolResult:
     """Read a single file with optional stat, search, or partial read modes.
 
@@ -241,6 +249,10 @@ def _read_one(
     ``oversized_cap`` / ``tools_available`` are the loop's per-call context
     (the over-cap threshold + callable tools), used ONLY to make the stat-mode
     follow-up guidance cap-aware; they don't affect the actual read bytes.
+
+    ``seen`` — 이 루프의 판본 기록(``RunContext.seen``). 파일 전체를 내준 읽기(모드 없음, 빈 파일)만 그 판본을
+    결과에 싣는다(``ToolResult.versions`` — 모델이 결과를 통째로 받았을 때만 브리지가 기록한다). 범위·검색·stat 은
+    일부만 보여 주므로 싣지 않는다 — 다른 루프가 바꾼 곳이 그 일부 밖이면 앞서 본 판본을 덮어 그 변경을 가리게 된다.
     """
     if not isinstance(spec, dict):
         return ToolResult(
@@ -283,7 +295,8 @@ def _read_one(
     # 열면 도구를 바꾸는 층(`loop/reroute.py`)이 여기 오기 전에 바꾼다. 그 도구가 없는 루프(못 보는
     # 모델 등)의 매체는 다른 바이너리와 같은 한 줄이다.
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        data = Path(path).read_bytes()
+        text = decode_text(data)
     except UnicodeDecodeError:
         return ToolResult(False, error=f"read_file: {path} is not a text file")
     except Exception as e:
@@ -308,7 +321,11 @@ def _read_one(
         # 머리줄 (v10.77.0): search·stat 처럼 무엇을 받았는지 — 범위가 끝을
         # 넘었는지, 전체 몇 줄 중 어디까지인지 모델이 알 수 있게.
         if not text:
-            return ToolResult(True, output=f"[read] {path}: empty file")
+            return ToolResult(
+                True,
+                output=f"[read] {path}: empty file",
+                versions=effect_lock.shown(seen, path, data),
+            )
         if line_start > 0:
             if line_start > total:
                 return ToolResult(
@@ -338,7 +355,11 @@ def _read_one(
         # for ``total`` instead of ``format_hashlines(text)`` re-splitting the
         # same text (same output: format_hashlines splits on "\n" identically).
         body = format_hashlines_range(all_lines, 0, total)
-        return ToolResult(True, output=f"[read] {path}: all {total} lines\n{body}")
+        return ToolResult(
+            True,
+            output=f"[read] {path}: all {total} lines\n{body}",
+            versions=effect_lock.shown(seen, path, data),
+        )
     except Exception as e:
         return ToolResult(False, error=f"read_file failed: {e}")
 
@@ -430,4 +451,5 @@ class ReadFileTool(Tool):
             tools_available=ctx.tools_available if ctx else frozenset(),
             owner=getattr(ctx, "owner", None) or "main",
             stopped=getattr(ctx, "stopped", None),
+            seen=getattr(ctx, "seen", None),
         )

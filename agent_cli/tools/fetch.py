@@ -829,13 +829,19 @@ def _fetch_single(
 
 
 def tool_fetch(
-    args: dict, *, stopped: Callable[[], bool] | None = None, owner: str = "main"
+    args: dict,
+    *,
+    stopped: Callable[[], bool] | None = None,
+    owner: str = "main",
+    seen=None,
 ) -> ToolResult:
     """Fetch a web page and return content as markdown.
 
     Args:
         url: URL to fetch
         download_to: save the response unchanged to this path instead
+
+    ``seen`` — 이 루프의 판본 기록(``RunContext.seen``). ``download_to`` 로 쓴 판본을 적는다.
     """
     url = args.get("url", "").strip()
     if not url:
@@ -867,6 +873,7 @@ def tool_fetch(
         # (v10.118.0 — 종전의 `HTTP (\d+): ` 재파싱·`_HTTP_FACTS` 덧붙이기 삭제).
         return ToolResult(False, error=error)
     if download_to is not None:
+        effect_lock.saw(seen, download_to)
         return ToolResult(True, output=content)
 
     # No truncation here. If the result is over the oversized cap, the shared
@@ -944,4 +951,5 @@ class FetchTool(Tool):
             args,
             stopped=getattr(ctx, "stopped", None),
             owner=getattr(ctx, "owner", None) or "main",
+            seen=getattr(ctx, "seen", None),
         )

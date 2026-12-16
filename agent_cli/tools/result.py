@@ -26,3 +26,7 @@ class ToolResult:
     #: 그 작업 구간이 든 사람의 요청 번호(``u-``) — 연 것이든 도중에 받은 것이든, 닫았든 아니든. 감사와 `run` 의
     #: 결과 파일이 이것으로 판정한다(`AgentLoop.run` 이 장부에서 싣는다).
     human_requests: tuple[str, ...] = ()
+    #: 이 결과가 파일 **전체**로 보여 준 판본 ``(락 키, 지문)`` — 부수효과 락이 켜졌을 때 ``read_file`` 이 싣는다. 아직
+    #: 루프의 기록이 아니다: 관찰이 잘리지 않고(과대 출력·턴 예산) 모델에게 갔을 때만 브리지가 기록한다
+    #: (``ToolBridge.observe`` → ``effect_lock.keep``). 한 호출의 것은 함께 남거나 함께 버려진다.
+    versions: tuple[tuple[str, str], ...] = ()
