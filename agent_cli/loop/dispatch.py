@@ -602,7 +602,7 @@ class TurnDispatcher:
         fired = guard.observe(
             pairs,
             turn=self.state.turn,
-            work_running=harness_work_running(self.cfg.run_owner),
+            work_running=harness_work_running(self.cfg.work_owner),
         )
         if not fired:
             if self._stale_shown:
@@ -2140,12 +2140,18 @@ def show_open_items(cfg, state) -> None:
     `complete` 정산·런 끝에서 부른다. **main 런만**: 사람 요청을 받는 런(입력 큐가
     있는 종류 — `owns_main_view`)의 장부가 사람이 보는 장부다. 상주·
     스킬 루프도 같은 렌더러를 쓰므로 거르지 않으면 main 의 띠를 덮어쓴다. 같은
-    스냅샷이 연달아 와도 렌더러가 거른다. 모델 입력과 무관하다."""
+    스냅샷이 연달아 와도 렌더러가 거른다. 모델 입력과 무관하다. main 의 병렬 턴은 런이 함께 돌므로 장부를 그 사람
+    (`LoopConfig.work_owner`)의 것으로 넘긴다 — 띠는 사람마다의 합이다. 턴 없는 런(직렬)은 main 의 런이 하나뿐이라 주인을
+    넘기지 않는다(렌더러의 기본 주인 ``main``)."""
     if not cfg.kind.owns_main_view:
         return
     from agent_cli.render import get_renderer
 
-    get_renderer().open_items(state.ledger.snapshot(state.turn))
+    snapshot = state.ledger.snapshot(state.turn)
+    if cfg.origin_turn:
+        get_renderer().open_items(snapshot, owner=cfg.work_owner)
+    else:
+        get_renderer().open_items(snapshot)
 
 
 def _append_observation(

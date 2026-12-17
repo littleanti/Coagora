@@ -19,7 +19,10 @@
 from __future__ import annotations
 
 from agent_cli import item_ids
-from agent_cli.post.office import PostOffice, Turn
+from agent_cli.post.office import SYSTEM, PostOffice, Turn
+
+# 턴을 쓰는 쪽(펌프·웹 화면)은 턴과 시스템 턴의 소유자를 여기서 받는다 — 우편(`agent_cli.post`)을 직접 쓰지 않는다
+__all__ = ["SYSTEM", "Turn", "TurnRegistry"]
 
 
 class TurnRegistry:

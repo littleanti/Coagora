@@ -4,7 +4,8 @@
 
 - 런의 소유자(`constants.run_owner`): main 의 턴에 속한 런(그 턴에서 부른 스킬 런도)은 그 턴 id, 그 밖은 루프의 주소.
   `RunContext` 가 소유자와 턴을 들고, 이번 턴 꼬리의 작업 목록도 그 이름으로 고른다.
-- 배달: 턴이 소유한 작업·모니터의 보고와 그 턴의 체크인은 main 메일함의 그 턴 앞으로 간다 — 잊은 턴이면 시스템 턴.
+- 배달: 턴이 띄운 작업·모니터는 그 턴 소유자(사람)의 것이고(`+pt.15`), 그 보고와 턴의 체크인은 main 메일함의 그 사람
+  앞으로 간다 — 그의 열린 턴이 받고, 없으면 그의 다음 턴을 연다. 창구가 잊은 턴의 체크인은 보내지 않는다.
 - 깨움: 레지스트리의 사본이 main 의 줄을 그 줄의 턴으로 적고(요청·질문은 건 턴, 빚은 든 턴), `Mailbox` 가 런의 턴으로
   묻는다 — 기다리는 회신·깨울 것·잠든 채무자·빚·기다림 표시·체크인. 예약은 시스템 턴만 깨운다. 모델이 읽는 글에서 턴은
   "main" 이다.
@@ -178,7 +179,8 @@ class TestRunOwner:
         )
 
     def test_the_tail_lists_the_turns_own_jobs(self, jobs, monkeypatch):
-        """이번 턴 꼬리의 작업 목록(`render_tail`)은 런의 소유자 것 — 다른 턴의 작업은 없다."""
+        """이번 턴 꼬리의 작업 목록(`render_tail`)은 런이 띄우는 일의 주인 것 — 다른 사람의 작업은 없다. 레지스트리가 없는
+        포트는 턴의 소유자를 모른다 — 주인은 런의 소유자 그대로다(`+pt.15` 의 사람 쪽은 `test_person_work`)."""
         jobs.start("sleep 60", owner="t-4")
         jobs.start("sleep 60", owner="t-5")
         captured: dict = {}
@@ -208,19 +210,38 @@ def _job_mail(text: str = "done") -> dict:
 
 
 class TestDeliveryToATurn:
-    def test_a_turns_report_goes_to_that_turn(self, reg):
+    def test_a_persons_report_goes_to_that_persons_open_turn(self, reg):
+        """`+pt.15` — 사람의 일(``main:<사람>``)의 보고는 그 사람의 열린 턴이 받는다."""
         a = _next_turn_of(reg, ALICE, "u-a1")
         b = _next_turn_of(reg, BOB, "u-b1")
-        assert reg.deliver(a.id, mail=_job_mail(), text="done", author="job") == ""
+        assert (
+            reg.deliver(f"main:{ALICE}", mail=_job_mail(), text="done", author="job")
+            == ""
+        )
         assert reg.absorb_main(b.id) == []
         (got,) = reg.absorb_main(a.id)
         assert got["mail"]["output"] == "done"
 
-    def test_a_report_to_a_forgotten_turn_opens_the_system_turn(self, reg):
-        assert reg.deliver("t-999", mail=_job_mail(), text="done", author="job") == ""
+    def test_a_persons_report_opens_that_persons_next_turn_not_the_system_turn(
+        self, reg
+    ):
+        """`+pt.15` — 그 사람의 턴이 닫혔으면 보고가 그의 다음 턴을 연다(시스템 턴이 아니다)."""
+        a = _next_turn_of(reg, ALICE, "u-a1")
+        reg._post.close_turn(a.id)
+        assert (
+            reg.deliver(f"main:{ALICE}", mail=_job_mail(), text="done", author="job")
+            == ""
+        )
         (env,) = reg._post.queued("main")
-        assert env.origin_turn == "t-999"
-        assert _next_turn(reg._post).owner == SYSTEM
+        assert (env.origin_turn, env.turn_owner) == ("", ALICE)
+        assert _next_turn(reg._post).owner == ALICE
+
+    def test_a_turn_id_is_not_an_address_for_work(self, reg):
+        """`+pt.15` — 작업·모니터의 주인은 턴 id 가 아니다 — 그런 주소로 온 보고는 갈 곳이 없다(빠뜨린 곳이 드러난다)."""
+        assert reg.deliver("t-999", mail=_job_mail(), text="done", author="job") == (
+            'unroutable address "t-999"'
+        )
+        assert reg._post.queued("main") == ()
 
     def test_serial_main_report_carries_no_turn(self, reg):
         assert reg.deliver("main", mail=_job_mail(), text="done", author="job") == ""
@@ -232,12 +253,14 @@ class TestDeliveryToATurn:
     ):
         a = _next_turn_of(reg, ALICE, "u-a1")
         b = _next_turn_of(reg, BOB, "u-b1")
-        jobs.start("sleep 30", owner=a.id)
-        jobs.start("sleep 30", owner=b.id)
+        jobs.start("sleep 30", owner=f"main:{ALICE}")
+        jobs.start("sleep 30", owner=f"main:{BOB}")
         ids = checkin_ids(a.id, reg)
         assert ids == frozenset({"job:1"})
         assert reg.arm_checkin(a.id, ids) == 300
         assert "still running" in reg.fire_checkin(a.id)
+        (env,) = reg._post.queued("main")
+        assert (env.origin_turn, env.turn_owner) == ("", ALICE)
         assert reg.absorb_main(b.id) == []
         (got,) = reg.absorb_main(a.id)
         assert got["mail"]["kind"] == "checkin" and "job #1" in got["mail"]["output"]
@@ -252,7 +275,7 @@ class TestDeliveryToATurn:
         """main 의 `Mailbox` 는 체크인을 런의 턴 이름으로 걸고, 다음 간격을 재고, 푼다 — 다른 턴의 것은 건드리지 않는다."""
         a = _next_turn_of(reg, ALICE, "u-a1")
         b = _next_turn_of(reg, BOB, "u-b1")
-        jobs.start("sleep 30", owner=a.id)
+        jobs.start("sleep 30", owner=f"main:{ALICE}")
         ids = checkin_ids(a.id, reg)
         mb = Mailbox(reg, "main")
         mb.arm_checkin(ids, a.id)
@@ -311,7 +334,7 @@ class TestWakeByTurn:
         }
         assert {(who, r["id"]) for who, r in facts.replies} == set(facts.awaited)
         assert facts.asked == ((rows.a, rows.q),)
-        assert facts.system_turns == {rows.s}
+        assert facts.turn_owners == ((rows.a, ALICE), (rows.b, BOB), (rows.s, SYSTEM))
 
     def test_the_mailbox_asks_by_the_runs_turn(self, reg, rows):
         reg.get("a").state = "busy"  # 앨리스의 턴의 요청을 들고 일한다
@@ -387,7 +410,7 @@ class TestWakeByTurn:
         그 턴을 "main" 으로, 그 턴이 기다리는 것과 함께 적어 받은편지함에 배달한다. 사람 질문은 그 턴이 건 것만 그 줄에
         붙는다 — 다른 턴(a)의 질문은 아니다."""
         reg.mark_waiting(rows.s)
-        jobs.start("sleep 30", owner=rows.s)
+        jobs.start("sleep 30", owner=f"main:{SYSTEM}")  # 시스템 턴이 띄운 일
         reg.arm_checkin(AGENT, checkin_ids(AGENT, reg))
         timer = FakeTimer.made[-1]
         timer.fn(*timer.args)
@@ -422,7 +445,9 @@ class TestWakeJudgementOfTurns:
     """`wake` 의 순수 함수 — 손으로 만든 사본으로."""
 
     def test_schedule_wakes(self):
-        facts = WakeFacts((), (), (), frozenset(), frozenset(), system_turns={"t-3"})
+        facts = WakeFacts(
+            (), (), (), frozenset(), frozenset(), turn_owners=(("t-3", SYSTEM),)
+        )
         assert schedule_wakes("main", None) is True
         assert schedule_wakes("t-3", facts) is True
         assert schedule_wakes("t-4", facts) is False

@@ -69,6 +69,9 @@ class RunContext:
         owner: the run's owner (``constants.run_owner``) — the loop's address,
             or the turn id for a run in one of main's parallel turns. The
             run's turn follows from it (``constants.turn_of``).
+        work_owner: the owner of the harness work the run starts (jobs and
+            monitors, ``constants.work_owner``) — ``owner`` except in one of
+            main's parallel turns, where it is the turn's person.
     """
 
     session_dir: Path | None = None
@@ -79,6 +82,10 @@ class RunContext:
     #: ``owner`` 가 이것이다. 확인 줄의 턴은 이 이름에서 나온다(`constants.turn_of` — 턴이 있는 런은 main 의 턴뿐이라
     #: 소유자가 곧 그 턴이다). 런 상수라 캐시(위 docstring 의 "per-call-VARYING" 조건)에 안 걸린다.
     owner: str = "main"
+    #: 이 런이 띄우는 하니스 일(작업·모니터)의 주인(`constants.work_owner`) — ``owner`` 와 같되, main 의 병렬 턴에 속한
+    #: 런은 그 턴의 소유자(사람)의 것(``main:<소유자>``)이다: 그 일은 턴보다 오래 살고 같은 사람의 다음 턴이 이어받는다.
+    #: 보고가 이 주인 앞으로 간다. 런 상수. 비우면 ``owner`` 다(`__post_init__`).
+    work_owner: str = ""
     #: 모델이 **마지막 도구 결과를 받은 시각**을 돌려주는 콜러블 (v10.34.0,
     #: None = 아직 없음). 값이 아니라 콜러블인 이유: 호출마다 변하는 값을
     #: 필드로 두면 위 캐시를 버려야 한다 — 콜러블은 루프 상수이고 읽을 때
@@ -111,6 +118,10 @@ class RunContext:
     #: 루프 상수 — 객체는 하나이고 그 안이 바뀐다. 파일 도구가 읽고·쓴 판본을 적고 ``write_file`` 이 남이 바꾼
     #: 파일 위의 덮어쓰기를 거절하는 데 쓴다(docs/ARCHITECTURE.md 부수효과 락).
     seen: Seen | None = None
+
+    def __post_init__(self) -> None:
+        if not self.work_owner:
+            object.__setattr__(self, "work_owner", self.owner)
 
 
 # ── Oversized-output policy (ONE policy, every tool) ─────────────

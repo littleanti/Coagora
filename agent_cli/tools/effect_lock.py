@@ -74,6 +74,7 @@ from pathlib import Path
 
 from agent_cli import concurrency_metrics
 from agent_cli.confirm import STOP_POLL_S
+from agent_cli.constants import is_turn_owner
 from agent_cli.tools.effect import EffectIntent, EffectKind
 
 #: 락 범위 — CLI ``--lock-scope`` 가 시작할 때 한 번 고른다
@@ -85,7 +86,7 @@ STOPPED_WHILE_WAITING = (
     "— it did not run."
 )
 
-#: 배타 효과와 겹친 읽기의 결과 끝 한 줄 — ``holder`` 는 겹친 요청의 이름표 :attr:`Hold.holder`(`` `shell` (main) ``·`` `PostToolUse hook` (main) ``)
+#: 배타 효과와 겹친 읽기의 결과 끝 한 줄 — ``holder`` 는 겹친 요청의 이름표 :meth:`Hold.label_for`(`` `shell` (main) ``·`` `PostToolUse hook` (main) ``)
 OVERLAP_NOTE = (
     "[Read while {holder} was running — the file may have been changing; "
     "read it again if that matters.]"
@@ -175,10 +176,18 @@ class Hold:
     #: 요청한 루프(:attr:`Seen.loop`) — 0 은 모름(누구에게나 남이다)
     loop: int = 0
 
-    @property
-    def holder(self) -> str:
-        """겹친 읽기의 표시에 나가는 이름표 — `` `shell` (main) ``."""
-        return f"`{self.tool}` ({self.owner})"
+    def label_for(self, reader: str) -> str:
+        """겹친 읽기의 표시에 나가는 이 요청의 이름표 — `` `shell` (main) ``. 표시는 모델이 읽으므로 턴 id 를 쓰지 않는다:
+        main 의 병렬 턴이 쥔 것은 ``main`` 이고, 읽는 쪽(``reader`` — 그 런의 소유자)이 main 의 다른 턴이면
+        ``another turn of main`` 이다."""
+        who = self.owner
+        if is_turn_owner(who):
+            who = (
+                "another turn of main"
+                if is_turn_owner(reader) and reader != who
+                else "main"
+            )
+        return f"`{self.tool}` ({who})"
 
     @property
     def note(self) -> str:
@@ -462,9 +471,9 @@ def _conflicts(a: Hold, b: Hold) -> bool:
 def _admit_locked(req: Hold) -> None:
     for other in _running:
         if req.mode == _R and other.mode == _X and not req.overlap:
-            req.overlap = other.holder
+            req.overlap = other.label_for(req.owner)
         elif req.mode == _X and other.mode == _R and not other.overlap:
-            other.overlap = req.holder
+            other.overlap = req.label_for(other.owner)
     _running.append(req)
     if req.times is not None:
         req.times.turn("held")

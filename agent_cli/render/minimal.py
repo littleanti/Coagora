@@ -491,7 +491,7 @@ class MinimalRenderer(Renderer):
     def error(self, content: str, turn: int, *, failed: bool = True) -> None:
         self._p(f"  {'✗' if failed else '●'} {content}", highlight=False)
 
-    def open_items(self, snapshot: dict) -> None:
+    def open_items(self, snapshot: dict, *, owner: str = "main") -> None:
         """열린 항목 한 줄 ``open: u-2 n-1 r-1`` (v10.119.0, docs/ledger/DESIGN.md
         §15) — 턴 경계마다 사용량 줄 뒤에 온다. 항목이 없거나 직전과 같은 스냅샷이면
         찍지 않는다. id 는 대괄호 없이 공백으로 잇고 이스케이프한다 — rich 가

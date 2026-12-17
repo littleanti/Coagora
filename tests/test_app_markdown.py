@@ -48,6 +48,7 @@ HARNESS_IMPORTS = {
         "humanSize",
     ),
     "cards": ("obsSummary",),
+    "state": ("session",),
     "share": ("usageLine", "usageTooltip"),
     "channels": (
         "ovAgentIcon",
@@ -95,7 +96,23 @@ globalThis.document = {
   // v10.119.0: channels.js 가 `agentcli:jump`(📋 띠의 점프)를 document 에서 듣는다.
   addEventListener: function () {},
 };
-globalThis.EventSource = function () { return _stubEl(); };
+// SSE 리스너는 이름마다 모은다 — 하니스가 ``__sse.fire(name, data)`` 로 서버 이벤트를 흘린다.
+globalThis.__sse = {
+  on: {},
+  fire: function (name, data) {
+    (this.on[name] || []).forEach(function (f) { f({ data: JSON.stringify(data) }); });
+  },
+};
+globalThis.EventSource = function () {
+  return new Proxy(_stubEl(), {
+    get: function (t, k) {
+      if (k === "addEventListener") {
+        return function (name, f) { (globalThis.__sse.on[name] = globalThis.__sse.on[name] || []).push(f); };
+      }
+      return t[k];
+    },
+  });
+};
 // v9.26.0 따라가기가 로드 시 붙이는 관찰자 — 여기선 아무것도 안 본다.
 globalThis.MutationObserver = function () { return { observe: function () {} }; };
 globalThis.ResizeObserver = function () { return { observe: function () {} }; };
@@ -416,6 +433,57 @@ def test_harness_does_not_pass_the_script_as_an_argv_string():
     src = inspect.getsource(_run_node_harness)
     assert '["node", "-e"' not in src, "하네스가 스크립트를 argv 로 넘긴다"
     assert '["node", script]' in src, "하네스가 파일 실행이 아니다"
+
+
+class TestStopRequestedAndWorkerState:
+    """``worker_state`` 와 "Stopping…"(``session.stopRequested``, input.js) — 바쁨이 바뀌면 끝난다(한가 = 멈추던 턴이
+    끝났다, 한가 → 바쁨 = 새 턴). 병렬 턴(+pt.15)은 바쁜 동안 턴 수만 바뀐 ``worker_state`` 도 보낸다 — 그것은
+    "Stopping…" 을 풀지 않는다. 직렬 이벤트에는 턴 수가 없고 예전처럼 매번 푼다."""
+
+    @staticmethod
+    def _stopping_after(steps: list) -> list:
+        """``steps`` — ``[worker_state, 그 전에 Stop 을 눌렀나]`` 차례. 이벤트마다 그 뒤의 ``stopRequested``."""
+        body = (
+            "const out = [];\n"
+            f"for (const [d, stop] of {json.dumps(steps)}) {{\n"
+            "  if (stop) session.stopRequested = true;\n"
+            "  globalThis.__sse.fire('worker_state', d);\n"
+            "  out.push(session.stopRequested);\n"
+            "}\n"
+            "process.stdout.write(JSON.stringify(out));\n"
+        )
+        return json.loads(
+            _run_node_harness(_harness_import("state", "session") + body, dom_stub=True)
+        )
+
+    def test_a_count_only_update_keeps_stopping_until_the_room_is_idle(self):
+        def busy(active, pending):
+            return {"busy": True, "active_turns": active, "pending_turns": pending}
+
+        assert self._stopping_after(
+            [
+                [busy(2, 0), False],
+                [busy(2, 1), True],  # Stop, 그리고 누가 줄을 섰다
+                [busy(1, 1), False],  # 멈춘 턴 하나가 닫혔다
+                [{"busy": False, "active_turns": 0, "pending_turns": 1}, False],
+            ]
+        ) == [False, True, True, False]
+
+    def test_a_fresh_turn_ends_it(self):
+        """새 턴이 열리면(한가 → 바쁨, 또는 열린 턴이 하나 늘었다) 정지는 그 턴에 다시 걸 수 있다."""
+        assert self._stopping_after(
+            [
+                [{"busy": False, "active_turns": 0, "pending_turns": 0}, False],
+                [{"busy": True, "active_turns": 1, "pending_turns": 0}, True],
+                [{"busy": True, "active_turns": 1, "pending_turns": 1}, True],
+                [{"busy": True, "active_turns": 2, "pending_turns": 0}, False],
+            ]
+        ) == [False, False, True, False]
+
+    def test_serial_events_end_it_every_time(self):
+        assert self._stopping_after(
+            [[{"busy": True}, True], [{"busy": True}, True], [{"busy": False}, True]]
+        ) == [False, False, False]
 
 
 class TestObsSummaryAbsorbedRequest:

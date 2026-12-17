@@ -55,6 +55,14 @@ class LoopConfig:
         주인(``kind.ports.owner``)."""
         return run_owner(self.kind.ports.owner, self.origin_turn)
 
+    @property
+    def work_owner(self) -> str:
+        """이 런이 띄우는 하니스 일(잡·모니터)의 주인(`constants.work_owner`) — 턴보다 오래 사는 일이라 main 의 턴이면 그
+        턴의 소유자(사람)의 것, 그 밖은 `run_owner` 와 같다. 이 런의 꼬리의 잡·StaleGuard 의 "도는 일" 도 이 주인의 것을
+        본다. 턴은 런이 도는 동안 열려 있어 창구가 안다(`Mailbox.work_owner`). 메일함의 주소가 아니라 이 런의 소유자에서
+        구한다 — 스킬 런의 메일함은 그 스킬의 주소지만 일은 호출자의 것이다."""
+        return self.kind.ports.mailbox.work_owner(self.run_owner)
+
     # ── 바인딩을 읽는 속성 — 저장하지 않는다 ──
     # 세션의 모델 바인딩(v10.43.0, providers/binding)은 종류의 것이다. 값을 복사해 두지 않으므로
     # `binding.switch()` 가 바꾼 모델은 다음 LLM 호출부터 실린다.

@@ -8,8 +8,8 @@
 
 화면·펌프에 내주는 항목 모양은 ``{id, conn_id, nickname, text, media, command}`` 하나다 — 대기열 표시·취소
 소유권·런의 귀속이 이 필드를 읽는다. ``command`` 는 들어올 때 한 번 판정한 "명령인가"(5b-3) — 명령은 하니스가 main 의
-안전한 지점(펌프의 차례·턴 경계·제자리 대기)에서 선 순서대로 실행하고, 모델의 우편이 아니다. ``on_change`` 는 상자의 사람 말이 바뀔 때마다 **락 밖에서** 부른다(웹이 대기열을
-다시 그린다 — 렌더러 락과 겹치지 않게).
+안전한 지점(펌프의 차례·턴 경계·제자리 대기)에서 선 순서대로 실행하고, 모델의 우편이 아니다. ``on_change`` 는 상자의 사람 말이 바뀔 때마다, 병렬 턴이면 턴이 열리고 닫힐 때도 **락 밖에서** 부른다(웹이 대기열과
+턴 수를 다시 그린다 — 렌더러 락과 겹치지 않게).
 """
 
 from __future__ import annotations
@@ -127,6 +127,11 @@ class MainInput:
         turn, env = got
         self._changed()
         return turn, intake_item(env)
+
+    def close_turn(self, turns, turn_id: str) -> None:
+        """병렬 턴의 끝 — 그 턴을 닫고(`turns.TurnRegistry.close`) 턴 수가 바뀌었다고 알린다(웹의 ``worker_state``)."""
+        turns.close(turn_id)
+        self._changed()
 
     def take_first_command(self, *, origin_turn: str) -> dict | None:
         """``origin_turn`` 의 런이 받을 사람의 말(`PostOffice.words_for`) 가운데 맨 앞이 명령이면(들어올 때의 판정) 꺼내

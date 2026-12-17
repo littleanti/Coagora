@@ -31,7 +31,7 @@ from agent_cli.context.manager import origin_turn_scope
 from agent_cli.main_input import MAIN, MainInput
 from agent_cli.subagent import agent_stop
 from agent_cli.tools.result import ToolResult
-from agent_cli.turns import TurnRegistry
+from agent_cli.turns import Turn, TurnRegistry
 
 
 class LifetimePolicy(Protocol):
@@ -134,6 +134,13 @@ class PumpSurface(Protocol):
 
     def echo(self, item: dict) -> None:
         """사람의 말로 연 차례를 화면에 — web 은 말풍선. 메일이 연 런은 부르지 않는다(관찰 줄이 말한다)."""
+
+    def turn_began(self, turn: Turn, opened: dict) -> None:
+        """병렬 턴 하나가 그 턴의 스레드에서 시작한다(``opened`` 는 그 턴을 연 흡수 항목) — web 은 그 스레드의 출력을
+        턴 하나의 묶음(렌더러 스코프)에 담는다. 직렬 펌프는 부르지 않는다."""
+
+    def turn_ended(self, turn: Turn) -> None:
+        """그 턴의 스레드에서 턴의 일이 끝났다(턴을 닫기 직전) — `turn_began` 의 짝. 어떻게 끝나든 부른다."""
 
     def bind_stop(self, event: threading.Event | None) -> None:
         """■·Ctrl+C 가 세울 중단 핸들을 표면에 건다(None = 해제) — 직렬은 그 런의 것, 병렬 턴은 방의 것."""
@@ -451,9 +458,10 @@ class TurnsActor(MainActor):
         return self.deps.main_input.wait_to_open_turn(self._turns, timeout=timeout)
 
     def open(self, got):
-        """턴 하나를 연다 — 바쁨을 알리고, 그 턴의 정지 플래그를 짓고, 말풍선을 내고, 그 턴의 스레드를 띄운다. 런은 그
-        스레드가 돌린다(펌프에는 런을 돌려주지 않는다). 스레드가 턴을 맡기 전에 실패하면 그 턴을 닫고 다시 던진다 —
-        `run` 이 main 상자를 닫고 돌던 턴들을 기다린다.
+        """턴 하나를 연다 — 바쁨을 알리고, 그 턴의 정지 플래그를 짓고, 그 턴의 스레드를 띄운다. 말풍선과 런은 그
+        스레드가 낸다(펌프에는 런을 돌려주지 않는다 — 말풍선은 그 턴의 묶음 안에, `PumpSurface.turn_began`). 스레드가
+        턴을 맡기 전에 실패하면 그 말풍선을 여기서 내고(받은 말이 화면에서 사라지지 않게 — 정지 칸을 지은 뒤의 실패만,
+        그 앞의 실패는 말풍선 없이) 그 턴을 닫고 다시 던진다 — `run` 이 main 상자를 닫고 돌던 턴들을 기다린다.
 
         턴은 ``claim`` 을 먼저 쥔 쪽이 맡는다 — 스레드는 첫 일로 쥐고, 펌프는 실패했을 때만 쥔다. ``start()`` 가 기다리는
         동안 Ctrl+C 를 맞으면 스레드가 이미 돌 수 있다: 스레드가 쥐었으면 그 스레드가 턴을 닫으니 펌프는 그 스레드를
@@ -462,6 +470,7 @@ class TurnsActor(MainActor):
         d = self.deps
         d.agent_registry.main_stop_wakes = True
         claim = threading.Lock()
+        owed_echo = None  # 스레드가 턴을 맡지 못하면 펌프가 낼 말풍선
         try:
             with self._lock:
                 # 바쁨은 락 안 — 마지막 턴이 닫히며 알리는 한가함(`_turn_closed`)과 순서가 뒤집히지 않게
@@ -470,12 +479,10 @@ class TurnsActor(MainActor):
                     self._bind_stop(threading.Event())
                 stop = agent_stop.LinkedStop(self._stop, d.main_input.closed)
                 self._stops[turn.id] = stop
-            item = opened.get("message")
-            if item is not None:
-                d.surface.echo(item)
+            owed_echo = opened.get("message")
             thread = threading.Thread(
                 target=self._turn,
-                args=(turn.id, opened, stop, claim),
+                args=(turn, opened, stop, claim),
                 name=f"main-{turn.id}",
                 daemon=True,
             )
@@ -483,7 +490,11 @@ class TurnsActor(MainActor):
             self._threads = [t for t in self._threads if t.is_alive()] + [thread]
         except BaseException:
             if claim.acquire(blocking=False):
-                self._close_turn(turn.id)
+                try:
+                    if owed_echo is not None:
+                        d.surface.echo(owed_echo)
+                finally:
+                    self._close_turn(turn.id)
             else:
                 self._threads.append(thread)
             raise
@@ -491,37 +502,46 @@ class TurnsActor(MainActor):
     # ── 턴 하나 (그 턴의 스레드) ─────────────────────
 
     def _turn(
-        self, turn_id: str, opened: dict, stop: threading.Event, claim: threading.Lock
+        self, turn: Turn, opened: dict, stop: threading.Event, claim: threading.Lock
     ) -> None:
+        """턴 하나의 일 — 그 턴의 스레드. 표면의 턴 묶음(`PumpSurface.turn_began`·`turn_ended`) 안에서 말풍선을 내고,
+        명령이면 라우팅하고 아니면 런을 돌려 끝 정리를 한다. 어떻게 끝나든 턴을 닫는다."""
         if not claim.acquire(blocking=False):
             return  # 펌프가 먼저 쥐고 이 턴을 닫았다 — 띄우다 끊긴 스레드(`open`)
         d = self.deps
         ctx = getattr(d.main, "ctx", None)
+        turn_id = turn.id
         try:
             with origin_turn_scope(ctx, turn_id):
-                start = d.main.start(opened, stop, turn_id)
-                item = opened.get("message")
-                if item is not None and item.get("command"):
-                    try:
-                        routed = d.surface.route(
-                            start.query, item=item, stop=stop, origin_turn=turn_id
-                        )
-                    except Exception as exc:
-                        if not d.surface.run_failed(exc):
-                            raise
+                d.surface.turn_began(turn, opened)
+                try:
+                    item = opened.get("message")
+                    if item is not None:
+                        d.surface.echo(item)
+                    start = d.main.start(opened, stop, turn_id)
+                    if item is not None and item.get("command"):
+                        try:
+                            routed = d.surface.route(
+                                start.query, item=item, stop=stop, origin_turn=turn_id
+                            )
+                        except Exception as exc:
+                            if not d.surface.run_failed(exc):
+                                raise
+                            return
+                        if routed:
+                            return
+                    run_from = _next_ordinal(d.main)
+                    end = self._run(start)
+                    if end.outcome == "session_end":
                         return
-                    if routed:
-                        return
-                run_from = _next_ordinal(d.main)
-                end = self._run(start)
-                if end.outcome == "session_end":
-                    return
-                self._settle(
-                    end,
-                    records=ctx.records_since(run_from) if ctx is not None else [],
-                    origin_turn=turn_id,
-                    audit=self._ended.append,
-                )
+                    self._settle(
+                        end,
+                        records=ctx.records_since(run_from) if ctx is not None else [],
+                        origin_turn=turn_id,
+                        audit=self._ended.append,
+                    )
+                finally:
+                    d.surface.turn_ended(turn)
         except BaseException as exc:
             self._fail(exc)
         finally:
@@ -535,12 +555,13 @@ class TurnsActor(MainActor):
         self.deps.main_input.close()
 
     def _close_turn(self, turn_id: str) -> None:
-        """턴을 닫는다 — 창구의 턴, 그 턴의 체크인 기억(`AgentRegistry.drop_mailbox` — 그 턴 id 로 기다릴 런은 더 없다),
-        이 액터의 정지 칸, 이 순서로(한쪽이 던져도 나머지는 한다). 창구가 먼저다 — 방이 한가해질 때(`_turn_closed`) 창구에
-        열린 턴이 남아 있지 않다. 그 예외는 턴의 실패다."""
+        """턴을 닫는다 — 창구의 턴(`MainInput.close_turn` — 턴 수가 바뀌었다고 알린다), 그 턴의 체크인 기억
+        (`AgentRegistry.drop_mailbox` — 그 턴 id 로 기다릴 런은 더 없다), 이 액터의 정지 칸, 이 순서로(한쪽이 던져도
+        나머지는 한다). 창구가 먼저다 — 방이 한가해질 때(`_turn_closed`) 창구에 열린 턴이 남아 있지 않다. 그 예외는
+        턴의 실패다."""
         try:
             try:
-                self._turns.close(turn_id)
+                self.deps.main_input.close_turn(self._turns, turn_id)
             finally:
                 try:
                     self.deps.agent_registry.drop_mailbox(turn_id)

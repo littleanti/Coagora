@@ -270,7 +270,7 @@ class LLMCaller:
             used, budget, self._compaction_armed
         )
         job_reg = get_job_registry()
-        jobs = job_reg.render_tail(self.cfg.run_owner) if job_reg is not None else ""
+        jobs = job_reg.render_tail(self.cfg.work_owner) if job_reg is not None else ""
         # 정보원 목록 (v10.57.0) — fetch 가 없는 루프(감사자 등)엔 쓸 수 없는 주소다.
         # 파일은 턴마다 읽는다: 🌐 드로어에서 바꾸면 다음 턴부터.
         web = ""

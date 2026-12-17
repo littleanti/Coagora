@@ -481,7 +481,7 @@ class SessionSpec:
     verbose: bool
     record_turns: bool
     #: main 상자의 턴을 함께 여는 상한 — 0 이면 직렬(`pump.MainActor`), N 이면 병렬 턴(`pump.TurnsActor`, F7).
-    #: 부트가 정하는 값이 아직 없다(사용자 플래그 없음) — 조립을 부르는 쪽이 직접 넣는다.
+    #: web 의 ``--concurrency-contract parallel`` 이 ``--max-concurrent-turns`` 로 정한다(run 은 늘 0).
     parallel_turns: int = 0
 
     @classmethod
@@ -497,9 +497,11 @@ class SessionSpec:
         max_depth: int,
         verbose: bool,
         record_turns: bool,
+        parallel_turns: int = 0,
     ) -> SessionSpec:
         """부트가 정한 값 + 디스크 훅(`.agent-cli/hooks.json`, 순수 읽기·캐시) — 그 훅이
-        `AgentRuntime`(상주 에이전트)과 `MainLoop`(main 루프) 양쪽에 닿는다."""
+        `AgentRuntime`(상주 에이전트)과 `MainLoop`(main 루프) 양쪽에 닿는다. ``parallel_turns`` 는 병렬 턴의 상한
+        (web 의 ``--concurrency-contract parallel``, 0 = 직렬)."""
         from agent_cli.hooks import load_hooks
 
         return cls(
@@ -513,6 +515,7 @@ class SessionSpec:
             max_depth=max_depth,
             verbose=verbose,
             record_turns=record_turns,
+            parallel_turns=parallel_turns,
         )
 
     @property

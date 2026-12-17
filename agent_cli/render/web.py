@@ -45,6 +45,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 
+from agent_cli.constants import is_turn_owner
 from agent_cli.fsio import append_line, atomic_write_json
 from agent_cli.instance_file import write_status_file
 from agent_cli.render.base import Renderer
@@ -155,6 +156,9 @@ class WebRenderer(Renderer):
         super().__init__()
         self._lock = threading.Lock()
         self._status_step = threading.Lock()  # status.json 을 읽고 쓰는 한 걸음
+        # 병렬 턴이면 여러 스레드가 내는 스티키 — 뜨고 내는 한 걸음(먼저 뜬 값이 나중에 나가 새 값을 덮지 않게)
+        self._worker_state_step = threading.Lock()  # ``worker_state``
+        self._open_items_step = threading.Lock()  # ``open_items``(📋 띠)
         # Session dir for the live ``status.json`` sidecar (busy/awaiting/viewers)
         # a front controller (the board) reads instead of polling /api/health.
         # Resolved once (cwd is the workspace at startup) so later cwd changes
@@ -174,6 +178,8 @@ class WebRenderer(Renderer):
         # Worker busy/idle mirror (set by worker_busy/worker_idle) — a plain
         # queryable bool for the idle-reaper, independent of the sticky payload.
         self._worker_busy = False
+        #: 병렬 턴의 ``(열린 턴, 기다리는 턴)`` — 직렬은 None(``worker_state`` 가 ``busy`` 만 싣는다, `turn_counts`)
+        self._turn_counts: tuple[int, int] | None = None
         # 🔎 감사 런 진행 중 (v10.42.0) — status.json `auditing` 의 소스. 하니스
         # 작업 실행기의 on_change 가 note_harness 로 갱신한다.
         self._auditing = False
@@ -274,6 +280,9 @@ class WebRenderer(Renderer):
         # 재생이 레코드의 `request_id` 로 채운다. 장부는 history 를 모르므로 스냅샷의
         # `hidx` 는 여기서 채운다.
         self._request_hidx: dict[str, int] = {}
+        #: 장부의 주인(`LoopConfig.work_owner`) → 그 런의 마지막 장부 스냅샷 — 📋 띠는 이것들의 합이다(병렬 턴은 사람마다
+        #: 런이 함께 돈다; 직렬은 ``main`` 하나).
+        self._open_items_by_owner: dict[str, dict] = {}
 
     # ─── Event distribution ─────────────────────────
 
@@ -705,7 +714,17 @@ class WebRenderer(Renderer):
 
     def open_confirms(self, confirms: list) -> None:
         """사람에게 건 열린 확인 sticky (6d) — ❓ 트레이의 확인 항목들(main·에이전트). 라이브 브로드캐스트 + 재접속
-        snapshot 복원, status.json ``awaiting_input`` 의 한 출처."""
+        snapshot 복원, status.json ``awaiting_input`` 의 한 출처. main 의 병렬 턴이 연 확인(묻는 쪽이 턴 id)은 그 턴
+        카드의 이름표(``main · <턴> · <소유자>`` — `WebSurface.turn_began`)로 부른다 — 답은 여전히 번호마다 처음 것
+        하나다."""
+        with self._lock:
+            confirms = [
+                {**c, "label": self._prompt_scope_labels[c["asker"]]["agent"]}
+                if is_turn_owner(str(c.get("asker") or ""))
+                and c["asker"] in self._prompt_scope_labels
+                else c
+                for c in confirms
+            ]
         self.set_sticky("open_confirms", "open_confirms", {"confirms": confirms})
 
     def broadcast_knob(self, state: dict) -> None:
@@ -1485,26 +1504,64 @@ class WebRenderer(Renderer):
         with self._lock:
             self._request_hidx[str(request_id)] = int(hidx)
 
-    def open_items(self, snapshot: dict) -> None:
+    def open_items(self, snapshot: dict, *, owner: str = "main") -> None:
         """장부 스티키 ``open_items`` (v10.119.0, docs/ledger/DESIGN.md §15).
 
         항목의 ``hidx`` 를 원문 레코드 서수로 채우고(모르면 ``None`` — 행은 점프
         없이 그린다), **직전 payload 와 같으면 보내지 않는다**(호출 자리가 넷이라
         같은 장부가 연달아 온다 — 늦은 접속은 스티키가 보장한다). 아직 띠가 없을 때
-        빈 장부도 보내지 않는다. `_flips_status` 라 status.json 도 함께 다시 쓴다."""
-        with self._lock:
-            items = [
-                {
-                    **it,
-                    "hidx": it.get("hidx")
-                    if it.get("hidx") is not None
-                    else self._request_hidx.get(str(it.get("id"))),
-                }
-                for it in snapshot.get("items") or []
-            ]
-        payload = {"items": items, "budget": dict(snapshot.get("budget") or {})}
+        빈 장부도 보내지 않는다. `_flips_status` 라 status.json 도 함께 다시 쓴다.
+
+        ``owner`` 는 그 장부의 주인(`LoopConfig.work_owner`, F7 ``+pt.15``) — 띠는 열린 항목이 있는 주인마다의 마지막
+        스냅샷의 합이다: 항목은 주인을 처음 본 순서로 잇고, 예산은 그 주인들 가운데 가장 적게 남은 것. 빈 스냅샷은 그 주인을
+        띠에서 뺀다 — 열린 항목이 있는 주인이 없으면 예산은 이 스냅샷의 것이다. 직렬은 주인이 ``main`` 하나라 그 스냅샷
+        그대로다. 병렬 턴이 닫히면 그 주인을 뺀다(`close_open_items`). 띠를 뜨고 내는 일은 한 걸음이다(``_open_items_step``
+        — 턴들이 저마다 부른다)."""
+        with self._open_items_step:
+            with self._lock:
+                if snapshot.get("items"):
+                    self._open_items_by_owner[owner] = snapshot
+                else:
+                    self._open_items_by_owner.pop(owner, None)
+                payload = self._open_items_payload_locked(snapshot)
+            self._send_open_items(payload)
+
+    def close_open_items(self, owner: str) -> None:
+        """main 의 병렬 턴이 닫혔다 — 그 주인(`constants.work_owner`)의 장부를 띠에서 뺀다. 장부는 그 턴의 런의 것이고 런의
+        끝이 그 턴이 든 빚과 사람의 요청을 닫는다. 그 턴이 **건** 요청은 닫지 않는다 — 회신을 기다리는 그 항목은 회신이
+        와서 그 사람의 다음 턴을 열 때까지 띠에서 빠진다(그 다음 턴의 장부도 턴마다라 싣지 않는다 — 병렬 턴만의 한계).
+        띠에 그 주인이 없으면 아무것도 하지 않는다."""
+        with self._open_items_step:
+            with self._lock:
+                gone = self._open_items_by_owner.pop(owner, None)
+                if gone is None:
+                    return
+                payload = self._open_items_payload_locked(gone)
+            self._send_open_items(payload)
+
+    def _open_items_payload_locked(self, fallback: dict) -> dict:
+        """띠 한 장 — 열린 항목이 있는 주인들의 항목과 그 가운데 가장 적은 예산(없으면 ``fallback`` 스냅샷의 예산).
+        ``_lock`` 안에서."""
+        live = list(self._open_items_by_owner.values())
+        items = [
+            {
+                **it,
+                "hidx": it.get("hidx")
+                if it.get("hidx") is not None
+                else self._request_hidx.get(str(it.get("id"))),
+            }
+            for snap in live
+            for it in snap.get("items") or []
+        ]
+        budgets = [dict(s.get("budget") or {}) for s in live] or [
+            dict(fallback.get("budget") or {})
+        ]
+        return {"items": items, "budget": min(budgets, key=lambda b: b.get("left", 0))}
+
+    def _send_open_items(self, payload: dict) -> None:
+        """직전 payload 와 같거나, 아직 띠가 없는데 빈 장부면 보내지 않는다. ``_open_items_step`` 안에서."""
         prev = self.hub.sticky_payload("open_items")
-        if prev == payload or (prev is None and not items):
+        if prev == payload or (prev is None and not payload["items"]):
             return
         self.set_sticky("open_items", "open_items", payload)
 
@@ -1744,16 +1801,43 @@ class WebRenderer(Renderer):
         gets the correct send-button state immediately via the snapshot
         replay, without waiting for the next transition.
         """
-        self._worker_busy = True
-        self.set_sticky("worker_state", "worker_state", {"busy": True})
+        with self._worker_state_step:
+            with self._lock:
+                self._worker_busy = True
+                payload = self._worker_state_locked()
+            self.set_sticky("worker_state", "worker_state", payload)
 
     def worker_idle(self) -> None:
         """Signal that the chat worker is back at the top-level
         wait (``wait_to_open``) and ready to accept the next user message.
         Re-enables the frontend ``Send`` button. See ``worker_busy``
         for the persistence + reconnect semantics."""
-        self._worker_busy = False
-        self.set_sticky("worker_state", "worker_state", {"busy": False})
+        with self._worker_state_step:
+            with self._lock:
+                self._worker_busy = False
+                payload = self._worker_state_locked()
+            self.set_sticky("worker_state", "worker_state", payload)
+
+    def turn_counts(self, active: int, pending: int) -> None:
+        """병렬 턴의 수 (F7 ``+pt.15``) — 열린 턴 ``active`` 와 열리기를 기다리는 턴 ``pending``(상한에 막힌 사람의 말·
+        명령과 우편의 소유자 수). ``worker_state`` 에 ``active_turns``·``pending_turns`` 로 싣고(바뀔 때만 다시 낸다),
+        status.json 에 ``active_turns`` 로 싣는다. 직렬 세션은 부르지 않는다 — ``worker_state`` 는 ``busy`` 만이다.
+        대기열 걸음(`WebServer.broadcast_queue`)이 다른 스레드에서 부르므로 ``worker_busy``·``worker_idle`` 과 한 걸음
+        (``_worker_state_step``)으로 뜨고 낸다 — 먼저 뜬 ``busy`` 가 나중에 나가 덮지 않는다."""
+        with self._worker_state_step:
+            with self._lock:
+                if self._turn_counts == (active, pending):
+                    return
+                self._turn_counts = (active, pending)
+                payload = self._worker_state_locked()
+            self.set_sticky("worker_state", "worker_state", payload)
+
+    def _worker_state_locked(self) -> dict:
+        """``worker_state`` 의 모양 — ``{busy}``, 병렬 턴이면 ``{busy, active_turns, pending_turns}``. ``_lock`` 안에서."""
+        payload: dict = {"busy": self._worker_busy}
+        if self._turn_counts is not None:
+            payload["active_turns"], payload["pending_turns"] = self._turn_counts
+        return payload
 
     def worker_is_busy(self) -> bool:
         """Whether the chat worker is mid-message (LLM turn / tool / prompt
@@ -1850,6 +1934,7 @@ class WebRenderer(Renderer):
             with self._lock:
                 busy = self._worker_busy
                 auditing = self._auditing
+                active_turns = self._turn_counts[0] if self._turn_counts else 0
             sticky = dict(self.hub.sticky_items())
             viewers = self.hub.viewer_count()
             awaiting = _needs_answer(sticky)
@@ -1882,6 +1967,7 @@ class WebRenderer(Renderer):
                     stuck=stuck,
                     jobs=jobs,
                     waiting=waiting,
+                    active_turns=active_turns,
                 )
             except OSError:
                 pass  # best-effort: a status write must never break the session

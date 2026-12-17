@@ -21,10 +21,12 @@ from agent_cli.constants import (
     harness_mail_tool,
     is_turn_owner,
     run_owner,
+    work_owner,
 )
 from agent_cli.item_ids import number_of
 from agent_cli.jobs import _short
 from agent_cli.post.envelope import is_human_words
+from agent_cli.post.office import SYSTEM
 from agent_cli.session_slots import (
     get_agent_registry,
     get_job_registry,
@@ -66,7 +68,8 @@ class WakeFacts(NamedTuple):
     (`PostOffice.waiting_addresses` — 받아들여진 `wait` 로 기다리는 쪽). ``replies`` 는 닫히지 않은 r
     줄의 ``(요청자, {"id", "from", "text"})`` — 기다리는 회신(`awaited_of`)의 원본이다. ``asked`` 는 열린 질문(q 줄)의
     ``(묻는 쪽, id)`` 연 순서 — 그 답이 묻는 쪽을 깨운다(6a). 요청자·묻는 쪽·빚진 쪽은 런의 소유자다(`run_owner` — main 의
-    턴에 속한 줄은 그 턴 id). ``system_turns`` 는 열린 시스템 턴(무소유 우편을 받는 턴, D2-b) — 예약 발화를 받는다."""
+    턴에 속한 줄은 그 턴 id). ``turn_owners`` 는 열린 턴의 ``(턴 id, 소유자)`` 연 순서 — 턴의 하니스 일은 그 소유자의 것이고
+    (`turn_work_owner`), 시스템 턴(무소유 우편을 받는 턴, D2-b)이 예약 발화를 받는다."""
 
     agents: tuple[AgentFact, ...]
     owing: tuple[tuple[str, str], ...]
@@ -75,7 +78,14 @@ class WakeFacts(NamedTuple):
     waiting: frozenset[str] = frozenset()
     replies: tuple[tuple[str, dict], ...] = ()
     asked: tuple[tuple[str, str], ...] = ()
-    system_turns: frozenset[str] = frozenset()
+    turn_owners: tuple[tuple[str, str], ...] = ()
+
+
+def turn_work_owner(facts: WakeFacts | None, owner: str) -> str:
+    """런의 소유자 ``owner`` 의 하니스 일(잡·모니터)의 주인 — 열린 턴이면 그 소유자(사람)의 것(`constants.work_owner`),
+    아니면 ``owner`` 그대로. 사본(``facts``)의 열린 턴에서 읽는다."""
+    turn_owner = dict(facts.turn_owners).get(owner, "") if facts is not None else ""
+    return work_owner(owner, turn_owner)
 
 
 def shown_owner(owner: str) -> str:
@@ -205,7 +215,7 @@ def wake_items(
     `wait` 의 수락·제자리 대기의 "아직 기다릴 것"(`Mailbox.wake_sources`)과 받아들여진 `wait` 의 값(`Mailbox.accept_wait` → `WaitingOn`)이
     이 하나를 묻는다.
 
-    돌고 있는 백그라운드 작업·살아 있는 모니터는 소유자 것만, 에이전트 활동은 **요청자별**(`agent_relations` —
+    돌고 있는 백그라운드 작업·살아 있는 모니터는 소유자 것만(main 의 턴이면 그 턴 소유자의 것 — `turn_work_owner`), 에이전트 활동은 **요청자별**(`agent_relations` —
     세션 전체 `has_agent_work` 로 보면 상주 에이전트 자신이 busy 라 늘 참이 된다), 예약은 ``with_schedule`` 일
     때(세션 것 — 근거인지는 `schedule_wakes`), 그리고 이 소유자가 사람에게 건 열린 질문(6a — 그 답이 깨운다). 순환 대기(v10.77.0): 나에게 회신을 빚진 채 **스스로 잠든**
     에이전트는 그를 깨울 것이 있을 때만 센다 — 거슬러 올라가며(``_seen`` 으로 순환을 자른다) A→B→A 고리면 두
@@ -219,17 +229,19 @@ def wake_items(
     에이전트 몫은 레지스트리의 사본(``facts`` — 없으면 맨 위에서 한 번 뜬다)을 재귀 내내 함께 쓴다. ``agents`` 는
     에이전트 레지스트리(없으면 None) — 부르는 쪽이 넘긴다(v10.133.26)."""
     out: list[tuple[str, str]] = []
+    if agents is not None and facts is None:
+        facts = agents.wake_facts()
+    work = turn_work_owner(facts, owner)
     jobs = get_job_registry()
     if jobs is not None:
-        for j in jobs.running(owner):
+        for j in jobs.running(work):
             out.append((f"job:{j.id}", f"job #{j.id} (`{j.command[:60]}`)"))
     mons = get_monitor_registry()
     if mons is not None:
         for m in mons.list_all():
-            if m.owner == owner:
+            if m.owner == work:
                 out.append((f"mon:{m.id}", f"monitor {m.id}"))
     if agents is not None:
-        facts = facts if facts is not None else agents.wake_facts()
         out.extend(relation_items(facts, owner, _seen))
         for debtor, waits_on in parked_view(
             owner, _seen | {owner}, agents=agents, facts=facts
@@ -257,9 +269,9 @@ def schedule_wakes(owner: str, facts: WakeFacts | None) -> bool:
     """켜진 예약이 이 소유자의 `wait` 를 받아들일 근거인가 — main 만. 예약은 세션 것이라 main 에게 발화한다(사람의
     말로 main 앞에 선다). 에이전트·private 주소(하니스 작업)의 근거로 세면 예약이 그를 깨우지 않는데도
     `wait` 가 받아들여져 막힌다 (v10.84.0 private, 5b 변화 8 에이전트). main 의 병렬 턴이면 시스템 턴만이다 — 발화는
-    무소유라 시스템 턴이 받는다(D2-b, ``facts.system_turns``)."""
+    무소유라 시스템 턴이 받는다(D2-b, ``facts.turn_owners``)."""
     if is_turn_owner(owner):
-        return facts is not None and owner in facts.system_turns
+        return facts is not None and dict(facts.turn_owners).get(owner) == SYSTEM
     return owner == "main"
 
 
@@ -288,7 +300,7 @@ def parked_view(
 
 
 def harness_work_running(owner: str) -> bool:
-    """이 소유자의 하니스 작업이 도는 중인가 — 돌고 있는 `shell background` 작업이나 살아 있는
+    """이 주인(`constants.work_owner`)의 하니스 작업이 도는 중인가 — 돌고 있는 `shell background` 작업이나 살아 있는
     모니터 (v10.120.0). StaleGuard 가 그 턴을 제자리로 세지 않는다: 작업을 기다리며 같은 로그를
     다시 보는 것은 고리가 아니다(오프라인 대입의 폴링 오탐 — apt-get 을 tail 로 반복해 봄)."""
     jobs = get_job_registry()
@@ -396,13 +408,15 @@ def wait_checkin(
 ) -> str:
     """중간 깨우기 알림 본문 — 비어 있으면(아무것도 안 돌고 있음) 보내지 않는다.
 
-    작업 줄은 경과 시간·명령·로그 변화(P(a): `JobRegistry.log_growth`), monitor 줄은
+    ``owner`` 는 기다리는 런의 소유자 — 작업·monitor 는 그 주인(`AgentRegistry.work_owner` — main 의 턴이면 그 턴 소유자)의
+    것이다. 작업 줄은 경과 시간·명령·로그 변화(P(a): `JobRegistry.log_growth`), monitor 줄은
     조건과 남은 시간, 에이전트 줄은 레지스트리가 이미 아는 것(`checkin_agent_lines`).
     과제 시간은 하니스도 모른다 — 사실만 주고 판단은 모델이 한다."""
     lines: list[str] = []
     stops: list[str] = []
+    work = registry.work_owner(owner) if registry is not None else owner
     jobs = get_job_registry()
-    running = jobs.running(owner) if jobs is not None else []
+    running = jobs.running(work) if jobs is not None else []
     for j in running:
         lines.append(f"job #{j.id} · {j.elapsed()} · `{_short(j.command)}`")
         growth = jobs.log_growth(j, log_marks.get(j.id, jobs.log_size(j)))
@@ -416,7 +430,7 @@ def wait_checkin(
     had_monitor = False
     if mons is not None:
         for m in mons.list_all():
-            if m.owner != owner:
+            if m.owner != work:
                 continue
             had_monitor = True
             left = format_duration(m.deadline_at - now)
@@ -604,6 +618,12 @@ class Mailbox:
                 facts=facts,
             )
         ]
+
+    def work_owner(self, owner: str) -> str:
+        """소유자가 ``owner``(`LoopConfig.run_owner`)인 런이 띄우는 하니스 일의 주인(`AgentRegistry.work_owner` — main 의
+        턴이면 그 턴의 소유자의 것), 레지스트리가 없으면 ``owner`` 그대로. 이 메일함의 주소(스킬 런이면 그 스킬)는 보지
+        않는다 — 일은 런의 소유자(스킬 런이면 호출자)의 것이다."""
+        return self._registry.work_owner(owner) if self._registry is not None else owner
 
     def cancel_checkin(self, origin_turn: str) -> None:
         if self._registry is not None:

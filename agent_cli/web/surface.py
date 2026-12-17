@@ -2,15 +2,19 @@
 
 run 과 다른 것만 여기 있다: 전송 버튼 상태(``worker_idle/busy``), 말풍선 에코, Stop 버튼의 중단 핸들(``server.set_stop_handle``), 웹 전용 슬래시
 명령(``/help``·``/sh``·``/compact``)이 공용 디스패치보다 먼저, 런 예외는
-화면에 알리고 계속(워커가 죽으면 큐만 쌓인다), 결과 파일은 없다(화면이 결과).
+화면에 알리고 계속(워커가 죽으면 큐만 쌓인다), 결과 파일은 없다(화면이 결과). 병렬 턴은 턴마다 렌더러 스코프 하나
+(``kind="turn"`` — 그 턴의 말풍선·런이 카드 하나에 든다).
 """
 
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 
+from agent_cli.constants import work_owner
 from agent_cli.providers.capabilities import binding_sees_kind
+from agent_cli.turns import SYSTEM, Turn
 
 #: 매체 딸린 메시지가 그 종류를 못 보는 모델에 갈 때의 알림 — 종류마다 (그림 v10.60.0, 영상 5단계). run 은
 #: 부트 검사로 즉시 끝내지만 웹은 런을 열어야 다음 메시지를 받는다.
@@ -38,6 +42,8 @@ class WebSurface:
         # Stop 버튼이 세울 중단 핸들 — 직렬이면 그 런의 것, 병렬 턴이면 방의 것(모든 턴이 본다). 종전엔
         # 반복마다 클로저가 잡았다(``noqa: B023``).
         self._stop: threading.Event | None = None
+        #: 열린 턴 id → 그 턴을 시작한 시각(monotonic) — 턴 카드의 끝에 걸린 시간을 적는다
+        self._turn_started: dict[str, float] = {}
 
     def idle(self) -> None:
         # 프런트에 "다음 메시지 대기" — ``_latest_worker_state`` 로 가서
@@ -59,6 +65,40 @@ class WebSurface:
             author=nickname,
             hidx=hidx,
             media=item.get("media") or None,  # v10.60.0 말풍선 아래 썸네일
+        )
+
+    def turn_began(self, turn: Turn, opened: dict) -> None:
+        # 그 턴의 스레드의 출력을 카드 하나에 — 제목은 "main · <턴> · <소유자>: <말의 첫 줄>"(우편이 연 턴은 "mail").
+        # 확인 트레이도 이 이름표로 그 턴을 부른다(`WebRenderer.open_confirms`). 화면 분리의 최소다 — 턴 화면은 F8.
+        item = opened.get("message")
+        text = str((item or {}).get("text") or "").strip()
+        self._turn_started[turn.id] = time.monotonic()
+        self._renderer.begin_scope(
+            task_id=turn.id,
+            kind="turn",
+            label=text.splitlines()[0][:80] if text else "mail",
+            agent=f"main · {turn.id} · {self._person_label(turn.owner, item)}",
+        )
+
+    def turn_ended(self, turn: Turn) -> None:
+        started = self._turn_started.pop(turn.id, None)
+        self._renderer.end_scope(
+            task_id=turn.id,
+            kind="turn",
+            duration_s=time.monotonic() - started if started is not None else 0.0,
+        )
+        # 닫힌 턴의 장부는 📋 띠에서 빠진다(`WebRenderer.close_open_items`) — 띠의 주인은 그 턴 런의 일 주인이다
+        self._renderer.close_open_items(work_owner(turn.id, turn.owner))
+
+    def _person_label(self, owner: str, item: dict | None) -> str:
+        """턴 소유자의 이름표 — 시스템 턴은 ``system``, 사람 주소(``user:<별명>``)는 별명, 접속(``conn_id``)은 그 말의
+        별명이나 지금 별명."""
+        if owner == SYSTEM:
+            return "system"
+        if owner == "user" or owner.startswith("user:"):
+            return owner.removeprefix("user:")
+        return str((item or {}).get("nickname") or "") or (
+            self._renderer.hub.nickname_for(owner)
         )
 
     def bind_stop(self, event: threading.Event | None) -> None:

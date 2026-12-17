@@ -81,7 +81,7 @@ from agent_cli.confirm import ACTION_OF, answer_command
 from agent_cli.constants import EMPTY_WORDS, is_blank_words
 from agent_cli.fsio import is_swap_temp
 from agent_cli.knobs import web_states
-from agent_cli.main_input import EmptyWords, MainInput, human_addr
+from agent_cli.main_input import MAIN, EmptyWords, MainInput, human_addr
 from agent_cli.providers.capabilities import binding_knows_kind
 from agent_cli.render.web import WebRenderer
 from agent_cli.render.web_hub import WebConnection
@@ -515,9 +515,13 @@ class WebServer:
         """Push the live queue state to all clients — 창구의 락을 놓은 뒤에 불린다(``queue_state`` 는 렌더러 락을
         잡는다; `MainInput` 도 레지스트리도 대기열 변경 알림을 락 밖에서 부른다). 대기열을 뜨고 내는 것이 한 걸음이다
         (``_queue_step``): 입력을 넣는 스레드·펌프·에이전트 워커가 부르므로, 묶지 않으면 먼저 뜬 대기열이 나중에 나가
-        이미 꺼낸 말이 입력창 위에 남는다."""
+        이미 꺼낸 말이 입력창 위에 남는다. 병렬 턴이면 열린 턴과 기다리는 턴의 수도 같은 걸음에 낸다(``worker_state``
+        — 상한에 막힌 사람의 말·명령이 기다린다는 것이 보이게)."""
         with self._queue_step:
             self.renderer.queue_state(self.queue_snapshot())
+            counts = self.main_input.post.turn_counts(MAIN)
+            if counts is not None:
+                self.renderer.turn_counts(*counts)
 
     def broadcast_knobs(self) -> None:
         """세션 노브 전부의 지금 상태를 스티키 ``knob:<name>`` 으로 낸다 — 뜨고(`knobs.web_states`) 내는 것이 한

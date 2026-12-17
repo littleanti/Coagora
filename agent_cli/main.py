@@ -425,6 +425,35 @@ def _apply_lock_scope(scope: str) -> None:
         raise typer.Exit(2) from None
 
 
+#: ``web --concurrency-contract`` 의 값 — main 이 여러 사람의 요청을 받는 법(docs/parallel-turns/PORT_DESIGN.md F7)
+CONCURRENCY_CONTRACTS = ("serial", "parallel")
+
+
+def _parallel_turns(contract: str, max_concurrent_turns: int) -> int:
+    """``--concurrency-contract``·``--max-concurrent-turns`` → `SessionSpec.parallel_turns`(0 = 직렬). 모르는 계약과
+    1 보다 작은 상한은 종료 코드 2 — 상한은 병렬일 때만 본다(직렬은 상한을 쓰지 않으므로 무시한다)."""
+    if contract not in CONCURRENCY_CONTRACTS:
+        console.print(
+            f"unknown concurrency contract {contract!r} "
+            f"(expected: {' | '.join(CONCURRENCY_CONTRACTS)})",
+            style=C["error"],
+            markup=False,
+            highlight=False,
+        )
+        raise typer.Exit(2)
+    if contract == "serial":
+        return 0
+    if max_concurrent_turns < 1:
+        console.print(
+            f"--max-concurrent-turns must be at least 1, got {max_concurrent_turns}",
+            style=C["error"],
+            markup=False,
+            highlight=False,
+        )
+        raise typer.Exit(2)
+    return max_concurrent_turns
+
+
 def _enable_concurrency_metrics(session_dir) -> None:
     """``--concurrency-metrics`` — 세션 폴더를 안 뒤에 한 번, 프로세스 전역 기록을 켠다(`concurrency_metrics`)."""
     from agent_cli import concurrency_metrics
@@ -1173,15 +1202,37 @@ _ALLOWED_HOST_OPTION = typer.Option(
     "against DNS rebinding. Give the name the browser uses, e.g. a "
     "gateway's name.",
 )
-_LOCK_SCOPE_OPTION = typer.Option(
-    "off",
-    "--lock-scope",
-    help="Side-effect lock between loops sharing this workspace (main and "
+_LOCK_SCOPE_HELP = (
+    "Side-effect lock between loops sharing this workspace (main and "
     "resident agents): off | conflict | workspace. 'conflict' makes writes to "
     "the same file wait for each other, a read wait only for a write to the same "
     "file, and shell, MCP and other unclassified tools take the whole workspace; "
     "'workspace' makes every file or shell call take the whole workspace; 'off' "
-    "does not lock. Fixed at startup.",
+    "does not lock. Fixed at startup."
+)
+_LOCK_SCOPE_OPTION = typer.Option("off", "--lock-scope", help=_LOCK_SCOPE_HELP)
+#: web 은 기본값이 계약을 따른다 — 병렬 턴이면 conflict(주지 않았을 때만; 준 값이 이긴다)
+_WEB_LOCK_SCOPE_OPTION = typer.Option(
+    None,
+    "--lock-scope",
+    help=_LOCK_SCOPE_HELP
+    + " Default: off, or conflict with --concurrency-contract parallel.",
+    show_default=False,
+)
+_CONCURRENCY_CONTRACT_OPTION = typer.Option(
+    "serial",
+    "--concurrency-contract",
+    help="How main takes requests from several people: serial | parallel. "
+    "'serial' runs one turn at a time and queues the rest; 'parallel' runs one "
+    "turn per person at once, up to --max-concurrent-turns, and a person's "
+    "next words wait for their own turn. Fixed at startup.",
+)
+_MAX_CONCURRENT_TURNS_OPTION = typer.Option(
+    4,
+    "--max-concurrent-turns",
+    help="With --concurrency-contract parallel: how many turns run at once "
+    "(at least 1); a further person's words or commands wait for a free turn. "
+    "Ignored with serial.",
 )
 _CONCURRENCY_METRICS_OPTION = typer.Option(
     False,
@@ -2355,8 +2406,10 @@ def web(
     allowed_host: list[str] | None = _ALLOWED_HOST_OPTION,
     title: str = _TITLE_OPTION,
     endpoint: str | None = _ENDPOINT_OPTION,
-    lock_scope: str = _LOCK_SCOPE_OPTION,
+    lock_scope: str | None = _WEB_LOCK_SCOPE_OPTION,
     concurrency_metrics: bool = _CONCURRENCY_METRICS_OPTION,
+    concurrency_contract: str = _CONCURRENCY_CONTRACT_OPTION,
+    max_concurrent_turns: int = _MAX_CONCURRENT_TURNS_OPTION,
 ) -> None:
     """Start a browser room for one agent session.
 
@@ -2365,6 +2418,9 @@ def web(
     generated at startup unless --token is given, and the URL carrying it is
     printed (and opened in a local browser unless --no-browser).
     """
+    parallel_turns = _parallel_turns(concurrency_contract, max_concurrent_turns)
+    if lock_scope is None:
+        lock_scope = "conflict" if parallel_turns else "off"
     _apply_lock_scope(lock_scope)
     # Lazy imports — optional ``web`` extra. Surface a friendlier error
     # when the dependency is missing rather than a raw ImportError out
@@ -2555,6 +2611,7 @@ def web(
         max_depth=max_depth,
         verbose=verbose,
         record_turns=record_turns,
+        parallel_turns=parallel_turns,
     )
     # main 앞 사람의 말은 서버가 들고 있다 — 배선은 run 과 같다 (v10.130.8)
     main_input = server.main_input

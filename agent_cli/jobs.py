@@ -167,7 +167,8 @@ class Job:
     pid: int
     command: str
     log: Path  # 작업 디렉터리 기준 상대 경로 (꼬리·통지에 그대로 보인다)
-    owner: str  # "main" | "agent:<key>"
+    #: "main" | "agent:<key>" | 병렬 턴이면 "main:<사람>"(`constants.work_owner`)
+    owner: str
     handle: ProcHandle = field(repr=False)
     started_at: float = field(default_factory=time.time)
     rc: int | None = None

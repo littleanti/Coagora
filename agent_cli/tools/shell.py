@@ -247,12 +247,13 @@ def tool_shell_background(
     args: dict,
     *,
     owner: str,
+    work_owner: str,
     note: str = "",
     stopped: Callable[[], bool] | None = None,
 ) -> ToolResult:
     """``background: true`` (v10.47.0, docs/jobs/DESIGN.md) — 하니스가 자식으로
-    띄우고 로그로 보낸 뒤 즉시 돌아온다. 끝나면 소유자에게 통지가 간다. ``note``
-    는 결과 앞에 붙는 사정(전경 한도 초과로 여기 왔다)."""
+    띄우고 로그로 보낸 뒤 즉시 돌아온다. 끝나면 작업의 주인(``work_owner`` — `RunContext.work_owner`)에게 통지가 간다.
+    확인은 런의 소유자(``owner``)가 연다. ``note`` 는 결과 앞에 붙는 사정(전경 한도 초과로 여기 왔다)."""
     from agent_cli.jobs import JobsUnavailable
 
     cmd, removed = strip_detachers(args.get("command", ""))
@@ -274,7 +275,7 @@ def tool_shell_background(
             "foreground with a `timeout` instead",
         )
     try:
-        job = reg.start(cmd, owner=owner)
+        job = reg.start(cmd, owner=work_owner)
     except JobsUnavailable as exc:
         return ToolResult(False, error=str(exc))
     except OSError as exc:
@@ -295,7 +296,7 @@ def tool_shell_background(
 ADOPT_SETTLE_S = 0.1
 
 
-def _adopt_leftovers(cmd: str, pgid: int, owner: str) -> str:
+def _adopt_leftovers(cmd: str, pgid: int, work_owner: str) -> str:
     """전경 명령이 남긴 프로세스 그룹을 작업 레지스트리가 넘겨받는다 (v10.135.0, 사용자 결정
     2026-11-14 — 바로 죽이지 않는다). 남긴 것이 없으면 ""(결과는 종전과 바이트까지 같다).
 
@@ -311,7 +312,7 @@ def _adopt_leftovers(cmd: str, pgid: int, owner: str) -> str:
     if reg is None or not reg.available:
         return ""  # 넘겨받을 곳이 없다(레지스트리 없는 런) — 종전과 같다
     n = jobs.group_size(pgid)
-    job = reg.adopt(cmd, pgid, owner=owner)
+    job = reg.adopt(cmd, pgid, owner=work_owner)
     return (
         f"[{n} process{'es' if n != 1 else ''} kept running after this command; now "
         f"tracked as job #{job.id} — stopped when the session ends, {job.stop_hint} "
@@ -320,10 +321,15 @@ def _adopt_leftovers(cmd: str, pgid: int, owner: str) -> str:
 
 
 def tool_shell(
-    args: dict, *, owner: str = "main", stopped: Callable[[], bool] | None = None
+    args: dict,
+    *,
+    owner: str = "main",
+    work_owner: str | None = None,
+    stopped: Callable[[], bool] | None = None,
 ) -> ToolResult:
     """Run a shell command and return stdout/stderr. ``stopped`` — 이 런의 정지가 섰는가
-    (`RunContext.stopped`); 서면 명령의 프로세스 그룹을 끝내고 그 사실을 돌려준다 (v10.146.2)."""
+    (`RunContext.stopped`); 서면 명령의 프로세스 그룹을 끝내고 그 사실을 돌려준다 (v10.146.2). ``owner`` 는 확인을 여는 런의
+    소유자, ``work_owner`` 는 명령이 남긴 프로세스를 넘겨받는 작업의 주인(`RunContext.work_owner`, 없으면 ``owner``)."""
 
     cmd = args.get("command", "")
     if not cmd or not cmd.strip():
@@ -377,7 +383,9 @@ def tool_shell(
             parts.append(f"[stderr]\n{err}")
         if proc.returncode != 0:
             parts.append(f"[exit code: {proc.returncode}]")
-        adopted = _adopt_leftovers(cmd, proc.pid, owner)
+        adopted = _adopt_leftovers(
+            cmd, proc.pid, owner if work_owner is None else work_owner
+        )
         if adopted:
             parts.append(adopted)
         return ToolResult(True, output="\n".join(parts) if parts else "(no output)")
@@ -595,13 +603,19 @@ class ShellTool(Tool):
                     f"{FOREGROUND_LIMIT} seconds, so the command was started as a "
                     "background job instead. "
                 )
+        owner = getattr(ctx, "owner", None) or "main"
+        work_owner = getattr(ctx, "work_owner", None) or owner
         if background:
-            owner = getattr(ctx, "owner", None) or "main"
             return tool_shell_background(
-                args, owner=owner, note=note, stopped=getattr(ctx, "stopped", None)
+                args,
+                owner=owner,
+                work_owner=work_owner,
+                note=note,
+                stopped=getattr(ctx, "stopped", None),
             )
         return tool_shell(
             args,
-            owner=getattr(ctx, "owner", None) or "main",
+            owner=owner,
+            work_owner=work_owner,
             stopped=getattr(ctx, "stopped", None),
         )

@@ -368,6 +368,10 @@ HARNESS_OWNER_PREFIX = "harness:"
 #: 스킬 런의 주소 (6b) — 사람에게 물은 질문의 답·닫힘이 드는 상자. 스킬 런이 턴 경계와 `wait` 에서 읽는다
 SKILL_OWNER_PREFIX = "skill:"
 _PRIVATE_OWNER_PREFIXES = (HARNESS_OWNER_PREFIX, SKILL_OWNER_PREFIX)
+#: main 의 병렬 턴이 띄운 하니스 일(잡·모니터)의 주인 — ``main:<턴의 소유자>``(`work_owner`). 소유자는 사람(접속
+#: ``conn_id``·사람 주소)이거나 시스템(`post.office.SYSTEM`)이다 — 클라이언트가 주장하는 ``conn_id`` 가 어떤 글자여도
+#: 다른 주소(``agent:``·턴 id)와 겹치지 않게 머리를 붙인다.
+PERSON_WORK_PREFIX = "main:"
 
 
 #: 하니스 통지(잡·모니터·체크인)의 레코드 계약 — 한 표 (v10.84.0, 사용자 결정 C):
@@ -424,6 +428,27 @@ def turn_of(owner: str) -> str:
     그 턴에서 부른 스킬 런 — 포트의 주인이 main 이다)뿐이라 소유자가 곧 그 턴이다: 도구가 여는 확인 줄의 턴과 그 턴
     앞으로 가는 보고·체크인이 소유자 하나에서 나온다(`RunContext` 는 소유자만 든다)."""
     return owner if is_turn_owner(owner) else ""
+
+
+def work_owner(owner: str, turn_owner: str) -> str:
+    """런이 띄운 하니스 일(잡·모니터)의 주인 — 런의 소유자 ``owner``(`run_owner`)가 main 의 턴이고 그 턴의 소유자
+    ``turn_owner`` 를 알면 ``main:<소유자>``(`PERSON_WORK_PREFIX`), 아니면 ``owner`` 그대로(직렬 main·에이전트·private).
+    턴보다 오래 사는 일은 턴이 아니라 사람의 것이다(docs/parallel-turns/PORT_DESIGN.md F7 ``+pt.15``) — 사람마다 열린 턴은
+    하나라(D2) 턴이 도는 동안 "그 사람" 과 "그 열린 턴" 이 같고, 턴이 닫힌 뒤에도 그 사람의 다음 턴이 그 일을 본다.
+    확인·효과 락의 주인·계측 줄의 주인은 "누가 했나" 라 턴(``owner``)으로 둔다."""
+    if is_turn_owner(owner) and turn_owner:
+        return PERSON_WORK_PREFIX + turn_owner
+    return owner
+
+
+def person_of_work(owner: str) -> str:
+    """사람의 일의 주인(`work_owner` 의 ``main:<소유자>``)이면 그 소유자, 아니면 "" — 그 일의 보고·체크인은 main 상자에
+    그 소유자 앞으로(``Envelope.turn_owner``) 간다."""
+    return (
+        owner.removeprefix(PERSON_WORK_PREFIX)
+        if owner.startswith(PERSON_WORK_PREFIX)
+        else ""
+    )
 
 
 #: main 의 사용자 런이 끝날 때마다 하니스가 감사 작업에 주는 과제

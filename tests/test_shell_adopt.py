@@ -129,4 +129,8 @@ class TestOwnerFromTheTool:
             ShellTool()._run(
                 {"command": "echo x"}, ctx=SimpleNamespace(owner="agent:k")
             )
-        assert t.call_args.kwargs == {"owner": "agent:k", "stopped": None}
+        assert t.call_args.kwargs == {
+            "owner": "agent:k",
+            "work_owner": "agent:k",
+            "stopped": None,
+        }

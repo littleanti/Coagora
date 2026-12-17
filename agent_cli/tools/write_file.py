@@ -42,9 +42,10 @@ _ECHO_EDGE = 10
 #: 남이 바꾼 파일 위의 덮어쓰기 거절 — 까닭(``effect_lock.stale``)마다 한 구절
 _STALE_WHY = {
     "changed": "has changed since you last read or wrote it",
+    # 쓴 쪽은 에이전트일 수도, 같은 대화의 다른 턴일 수도 있다 — 둘 다에 맞는 말로
     "blind": (
-        "already exists, you have not read it, and since you started another agent "
-        "wrote it or ran a command that may have changed it"
+        "already exists, you have not read it, and since you started, other work in "
+        "this session wrote it or ran a command that may have changed it"
     ),
 }
 

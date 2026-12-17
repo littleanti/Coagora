@@ -265,6 +265,9 @@ $input.addEventListener("keydown", function (e) {
   }
 });
 
+// Open turns in the last worker_state (parallel turns, +pt.15; 0 when the
+// event carries no counts).
+let activeTurns = 0;
 es.addEventListener("worker_state", function (e) {
   // Server-side flip: worker_busy fires right after popping a
   // user message, worker_idle right before the next dequeue
@@ -274,10 +277,18 @@ es.addEventListener("worker_state", function (e) {
   // state on the very first event, without having to wait for
   // the worker to actually transition.
   const d = JSON.parse(e.data);
+  const wasActive = activeTurns;
   session.workerBusy = !!d.busy;
-  // Any worker_state transition ends a pending stop: idle = the turn
-  // we were stopping has finished; busy = a fresh turn started.
-  session.stopRequested = false;
+  activeTurns = d.active_turns || 0;
+  // A real transition ends a pending stop: idle = the turns we were
+  // stopping have finished; one more open turn (idle has none) = a fresh
+  // turn started (Stop applies to it anew). Parallel turns (+pt.15) also
+  // send count-only updates while busy — a person queued, a stopped turn
+  // closed — those keep it, so "Stopping…" does not flip back to "Stop".
+  // Serial events carry no counts and end it on every event, as before.
+  if (!("active_turns" in d) || !session.workerBusy || activeTurns > wasActive) {
+    session.stopRequested = false;
+  }
   updateSendEnabled();
   // 런이 끝났다 — 첫 이미지 런이 모델의 vision 여부를 정했을 수 있다 (v10.60.0).
   if (!session.workerBusy) attachRefreshSupport();

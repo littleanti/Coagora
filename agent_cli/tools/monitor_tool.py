@@ -272,7 +272,7 @@ class MonitorTool(Tool):
                 cond,
                 # 보고는 **건 쪽으로** 간다. `ctx` 가 없는 경로(직접 호출)는
                 # main 으로 — 그 경우 애초에 상주 루프가 아니다.
-                owner=ctx.owner if ctx is not None else "main",
+                owner=ctx.work_owner if ctx is not None else "main",
                 deadline_s=deadline_s,
                 once=True if once is None else bool(once),
                 state=state,

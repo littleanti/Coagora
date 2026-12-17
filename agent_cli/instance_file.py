@@ -107,6 +107,7 @@ def write_status_file(
     stuck: dict | None = None,
     jobs: dict | None = None,
     waiting: bool = False,
+    active_turns: int = 0,
 ) -> None:
     """Atomically (over)write the live status sidecar.
 
@@ -133,7 +134,10 @@ def write_status_file(
     `wait` 로 기다리는 에이전트 — ``working`` 에는 세지 않는다.
 
     ``waiting`` (v10.165.0, additive): main 이 제자리에서 기다리는 중(받아들여진 `wait` 의 대기 줄과 함께 서고
-    내린다). ``busy`` 도 참이다 — 기다림은 작업 구간 안이다. 거짓이면 생략."""
+    내린다). ``busy`` 도 참이다 — 기다림은 작업 구간 안이다. 거짓이면 생략.
+
+    ``active_turns`` (v10.189.0+pt.15, additive): 병렬 턴(``--concurrency-contract parallel``)에서 지금 열린 main 의
+    턴 수 — 여러 사람의 요청이 함께 도는 중. 0 이면 생략(직렬 세션은 늘 생략)."""
     info = {
         "busy": bool(busy),
         "awaiting_input": bool(awaiting_input),
@@ -155,6 +159,8 @@ def write_status_file(
         info["jobs"] = jobs
     if waiting:  # v10.165.0 — main 이 제자리에서 기다리는 중 (board "Waiting")
         info["waiting"] = True
+    if active_turns:  # +pt.15 — 병렬 턴의 열린 턴 수
+        info["active_turns"] = int(active_turns)
     path = status_file_path(session_dir)
     # fsio.atomic_write_json 이 같은 의미론(유니크 tmp + replace + 부모
     # 소실 가드)을 소유 — 자체 mkstemp 구현을 수렴 (v4.27.1 레이스 교훈은

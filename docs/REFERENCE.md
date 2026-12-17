@@ -489,7 +489,7 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
   거절되면 아무것도 쓰지 않고 실패 결과에 지금 파일 전체를 `edit_file` 의 해시 불일치와 같은 꼴로 줍니다 —
   `` write_file rejected: "f.txt" has changed since you last read or wrote it — writing now could erase that change. Nothing was written. Redo your change on top of the current content below and call `write_file` again (or change only the lines you meant with `edit_file`). `` 다음 줄에
   `Current lines 1–N (fresh refs — retry from these, no re-read needed):` 와 `LINE#HASH:내용` 줄들(본 적 없는 파일이면 까닭이
-  `already exists, you have not read it, and since you started another agent wrote it or ran a command that may have changed it`,
+  `already exists, you have not read it, and since you started, other work in this session wrote it or ran a command that may have changed it`(쓴 쪽이 에이전트든 같은 대화의 다른 턴이든 같은 문장, `+pt.15`),
   UTF-8 글이 아닌 파일이면 내용 대신 `It is not a UTF-8 text file, so its content is not shown.`). 보여 준 판본을 그 루프가 본
   것으로 기억하므로 그 위에 다시 쓴 `write_file` 은 통과합니다 — 모델 호출 한 번이 더 듭니다. 큰 파일은 다른 큰 결과처럼 본문이
   파일로 가고 발췌와 나눠 읽는 방법이 갑니다 — 그래도 보여 준 판본으로 기억합니다(안 그러면 그런 파일은 다시 쓸 수 없습니다).
@@ -523,7 +523,7 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
 |---|---|
 | `event` | `lock`(락 요청 하나), `stale_write`(남이 바꾼 파일 위의 `write_file` 거절 하나 — 아래) |
 | `timestamp` · `mono_ms` | 줄을 쓴 때(락을 놓은 직후) — ISO-8601 UTC(다른 기록과 맞춰 볼 때), 단조 시계 밀리초(같은 프로세스 안에서 구간을 잴 때) |
-| `owner` | 누구의 호출인가 — 루프의 주인 `main`·`agent:<key>`(스레드 이름이 아니다) |
+| `owner` | 누구의 호출인가 — 루프의 주인 `main`·`agent:<key>`(스레드 이름이 아니다). 병렬 턴(`--concurrency-contract parallel`)의 main 은 그 턴 id `t-N` |
 | `tool` | 도구 이름(`write_file`·`shell` …). 같은 파일 `edit_file` 묶음은 한 줄 `edit_file`, 훅 명령은 `PreToolUse hook`·`PostToolUse hook`·`PostToolUseFailure hook` |
 | `kind` | 도구가 선언한 효과 — `FILE_READ`·`FILE_WRITE`·`WORKSPACE_READ`·`SHELL`·`UNKNOWN_WORKSPACE_EFFECT`(MCP 도구 기본) 등 |
 | `mode` | 락이 본 모드 — `X` 작업공간 전체, `W` 파일 쓰기, `R` 읽기(`code_index` 같은 작업공간 전체 읽기도 `R`). `workspace` 범위는 모두 `X` |
@@ -549,6 +549,49 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
 - **모델 호출의 토큰은 여기 없습니다**: 호출마다의 입력·출력·캐시 적중(`cache_read_input_tokens`)·캐시 쓰기 토큰은 이미
   `turns.jsonl`(`--record-turns`, 기본 켬)의 줄마다 있습니다 — main 은 세션 폴더의 것, 에이전트는 `agents/<key>/turns.jsonl`.
   두 기록은 `timestamp`(둘 다 ISO UTC)로 맞춰 봅니다.
+
+### 여러 사람이 동시에 (`--concurrency-contract parallel`, `+pt.15`)
+
+`web` 방에는 여러 사람이 들어와 저마다 말할 수 있습니다. 기본(`--concurrency-contract serial`)은 예전 그대로 main 이 한 번에
+요청 하나를 처리하고, 그동안 온 말은 입력창 위 대기열에서 기다리다 다음 턴 경계에 함께 들어갑니다. `parallel` 을 주면 **사람마다
+턴이 따로 돕니다** — 앞사람의 긴 작업이 뒷사람의 짧은 질문을 막지 않습니다(뒷사람의 첫 모델 호출은 앞사람의 턴 길이와 무관합니다).
+
+- **턴**: 어느 열린 턴에도 가지 않는 말 하나가 그 사람의 턴을 엽니다. 턴 id 는 `t-N` 이고 장부 항목(`u-N`·`r-N`·`c-N` …)과 같은
+  번호를 이어 씁니다. 같은 사람의 다음 말은 그 사람의 열린 턴이 다음 턴 경계에 받습니다 — **사람마다 열린 턴은 하나**입니다.
+  "사람" 은 브라우저 접속 하나입니다 — 탭 둘은 두 사람이고, 페이지를 새로 고치거나 다시 접속하면 새 사람으로 셉니다. 에이전트의
+  회신·질문의 답은 그것을 건 턴(끝났으면 그 사람의 다음 턴)이 받고, 주인이 없는 우편(예약 발화, 에이전트가 main 에게 건 요청 등)은
+  `system` 턴이 받습니다.
+- **상한과 차례**: 함께 도는 턴은 `--max-concurrent-turns`(기본 4)개까지입니다 — `system` 턴도 셉니다. 다 차면 다른 사람의 말과
+  명령(`/help` 등)은 자리가 날 때까지 기다리고, 자리가 나면 도착 순서로 턴을 엽니다. 이미 턴이 열린 사람의 명령은
+  기다리지 않고 그 턴 안에서 처리됩니다.
+- **턴보다 오래 사는 일은 사람의 것입니다**: 턴이 띄운 백그라운드 작업(`shell` 의 `background`, 명령이 남긴 프로세스)과 모니터는 그
+  턴이 아니라 그 사람의 것입니다. 끝났다는 보고와 `wait` 의 체크인은 그 사람의 열린 턴이 받고, 열린 턴이 없으면 그 보고가 그 사람의
+  다음 턴을 엽니다. 그 사람의 다음 턴은 그 작업을 꼬리와 `wait` 에서 봅니다 — 다른 사람의 턴은 보지 않습니다. 🧵 칩과
+  status.json `jobs.list[].owner` 의 주인은 `main:<사람>` 입니다(사람은 접속 id, 시스템 턴이면 `main:system`).
+- **누가 했나는 턴입니다**: 위험 명령 확인 카드는 `main · t-N · <별명>` 으로 묻는 턴을 부릅니다(답은 예전처럼 확인마다 먼저 온
+  하나). 부수효과 락의 주인과 `concurrency.jsonl` 의 `owner` 는 턴 id `t-N` 입니다. 모델이 읽는 글에는 턴 id 가 나오지 않습니다 —
+  다른 턴이 쥔 셸과 겹친 읽기의 표시는 `` [Read while `shell` (another turn of main) was running — …] ``, 같은 턴이나 에이전트가
+  읽었으면 `` `shell` (main) `` 입니다.
+- **정지**: Stop 버튼(`/api/stop`, 범위 `main`)은 도는 턴을 **모두** 멈춥니다. 턴 하나만 멈추는 단추는 아직 없습니다. 누른 뒤에는
+  방이 한가해질 때까지 `Stopping…` 으로 남고(누가 줄을 서거나 멈춘 턴이 하나씩 닫혀도), 새 턴이 열리면 다시 누를 수 있습니다.
+- **화면**: 턴마다 대화에 펼친 카드 하나가 열리고(제목 `main · t-N · <별명>: <말의 첫 줄>`, 우편이 연 턴은 `mail`) 그 턴의
+  말풍선·생각·도구·답이 그 안에 듭니다. 입력창 상태 이벤트 `worker_state` 는 `{busy, active_turns, pending_turns}` 이고
+  (`pending_turns` 는 상한에 막혀 열리기를 기다리는 사람 수 — 사람의 말·명령도, 그 사람 앞으로 온 작업 보고나 시스템 턴을
+  기다리는 우편도 서는 대로 셉니다), status.json 에는 열린 턴이 있을 때만 `active_turns` 가 실립니다.
+  📋 열린 항목 띠는 도는 턴마다의 장부를 합쳐 보입니다(직렬과 같은 띠) — 턴이 닫히면 그 턴의 항목은 띠에서 빠지고, 남은 예산은
+  열린 항목이 있는 턴 가운데 가장 적은 것입니다.
+- **parallel 이 바꾸는 기본값**: `--lock-scope` 를 주지 않으면 `conflict` 입니다 — 턴들이 같은 작업공간을 함께 만지므로 충돌하는
+  도구 호출만 차례로 돌립니다("부수효과 락" 절). 직접 준 값(`off` 포함)이 이깁니다.
+- **한계**:
+  - 턴들은 대화(컨텍스트) 하나를 나눠 씁니다 — 한 턴의 모델 호출은 다른 턴이 그때까지 남긴 기록도 봅니다. 턴별 범위는 아직 없습니다.
+  - ⏳ 제자리 대기 띠와 🔁 제자리 고리 띠는 main 하나의 것이라 병렬 턴에서는 그리지 않습니다. 턴 목록·턴별 정지 단추도 아직 없습니다.
+  - 📋 띠는 턴마다의 장부라, 턴이 닫히면 그 턴이 건 요청(에이전트에게 맡기고 회신을 기다리는 것)도 띠에서 빠집니다. 회신이 오면 그
+    사람의 다음 턴이 열려 그 회신을 받지만, 그동안 그 기다림은 띠에 보이지 않습니다.
+  - 변경 패널의 Undo 는 마지막 "목록 지우기" 만 되돌리고 파일은 건드리지 않으므로 병렬에서도 그대로 씁니다.
+- **기록**: 턴의 런이 남긴 `history.jsonl` 레코드에는 `origin_turn`(`t-N`)이 붙습니다 — 장부의 항목·회신이 어느 턴의 것인지 거기서
+  봅니다(직렬 레코드에는 키가 없습니다, `docs/history-schema/DESIGN.md`). `history` 도구의 표에는 열이 없습니다.
+- **재시작(`--resume`)**: 열린 턴은 저장하지 않습니다 — 되살린 방에는 열린 턴이 없고, 번호는 기록에 남은 마지막 번호 뒤부터입니다.
+  턴 카드는 다른 카드처럼 세션 폴더의 `scopes.jsonl` 에 남아 되살아납니다.
 
 ### 🔔 monitor — 조건 감시
 
@@ -872,7 +915,7 @@ agent-cli 인스턴스 하나를 단일 세션으로 브라우저 UI 에 노출.
 
 **답변 트레이는 채널과 무관**: 상주 에이전트의 질문도, 메인 LLM 의 질문·위험 명령 확인도 입력창 위 트레이에 모인다 — 다른 대화를 보는 중에도 놓치지 않고 인라인으로 답한다(누가 먼저 답하면 모두에게서 사라진다). **입력창은 항상 채팅 전용**이라 "답변 대기라 입력이 잠기는" 혼선이 없다. 하단 대기 큐는 `⏳[닉네임]` 으로 표시되다가 **`✓주입됨`**/**`✕취소됨`** 영수증을 잠시 보여준다. **main 앞 메일(에이전트 회신·모니터 보고·백그라운드 작업 종료·감사 결과 등)도 같은 대기열에 `⏳ [job] 🧵 job #1 finished …` 처럼 선다**(v10.51.0) — main 이 바쁘면 다음 턴 경계까지 거기 서 있다가 `✓ 주입됨` 으로 빠지고, 내용은 타임라인의 관찰 줄로 들어갑니다. 메일은 취소할 수 없고, main 이 놀아 곧바로 흡수되면(1.5초 안) 대기열에 나타나지 않습니다 — 관찰 줄 하나가 전부입니다(따로 도착 힌트 줄·깨우기 카드는 없습니다). 질문(❓)은 트레이로 갑니다. CLI(`run`)는 main 이 바쁠 때만 `⏳ 대기 · [job] … — 지금 턴이 끝나면 main 에 전달` 한 줄을 찍습니다. **v10.55.0 부터 메일은 main 의 열린 요청이기도 합니다** (v10.56.0 부터는 사람 요청·메일·회신 빚·질문이 꼬리의 `## Open Items` 한 목록에 닫는 순서대로 — 행동(`reply(id)`·`answer(id)`) 먼저, `complete` 의 `answers` 마지막 — 오르고, id 는 `u-1`·`n-3`·`r-5`·`q-7a3f` 처럼 접두가 닫는 법을 말합니다. `complete` 결과는 언제나 사용자에게 가고, 열린 항목이 남으면 런이 이어지되 되돌림은 런마다 8회까지입니다. main 도 에이전트의 회신 기대 메시지를 `reply(id)` 로 갚습니다. 꼬리와 안내 문구는 닫는 법을 호출 모양(`reply(id="…")`) 대신 "도구 이름 + id" 문장(`` → `reply` with id "r-1" ``)으로 적습니다 — 방언마다 호출 모양이 달라(native_fc 는 텍스트 문법이 없다) 남의 문법을 베껴 산문으로 끝내는 길을 막기 위해서입니다. 재생 측정: 끝내야 할 때 `complete` 로 끝냄 38/50 → 47/50, 산문 종료 10 → 1.): 답·모니터·작업·감사·사망 메일은 꼬리의 `## Open Requests` 에 `[n3] (mail) "🧵 job #1 finished …"` 로 오르고, 사용자 요청과 같이 `complete` 의 `answers` 로 닫힙니다(빠뜨리면 한 번 되묻고, 끝내 빠지면 최종 답에 미답으로 표시). 질문과 회신을 기대하는 메시지는 `## Owed Replies` 의 빚입니다. **v10.141.0 (사용자 결정): 에이전트의 회신(명시 `reply`·런 끝 폴백 요약)과 통지(`expects_reply` false)는 항목을 만들지 않습니다** — 회신은 도착하면 기다리던 `r-…` 항목을 닫고 내용만 전하며, 통지는 읽으면 끝입니다(`complete` 의 `answers` 에 넣을 것이 없습니다). 메일이 깨운 런은 따로 시작 메시지 없이 그 메일로 시작합니다. **🔍 프롬프트 인스펙터도 현재 대화 상대를 따른다** — 에이전트 채널에서 누르면 그 에이전트의 시스템 프롬프트+컨텍스트를 보여준다.
 
-**📋 열린 항목 띠 (v10.119.0)**: 입력창 위 띠는 셋이고 순서는 ❓ 트레이 → 📋 열린 항목 → ⏳ 대기열입니다. 📋 띠는 모델이 지금 갚아야 하는 것 — 꼬리의 `## Open Items` 와 같은 장부 — 을 사람에게 보입니다. 행마다 id 칩(`u-2`·`n-1`·`r-1`) · 누가 · 머리말 · 닫는 법(`→ complete` / `→ complete, answers` / `→ reply "r-1"`) · 열린 뒤 지난 턴 수가 서고, 띠 머리 오른쪽에 되묻기 예산 `budget 6/8` 이 섭니다(0 이면 주황). 행을 누르면 원문 카드로 점프합니다(엿보기라 돌아가기는 한 단계). 닫힌 항목은 `✓ closed` 글자로 1.5초 남았다 사라지고(v10.119.1 — 제목은 긋지 않습니다), 열린 것이 없으면 띠가 숨습니다. 대기열 행에도 같은 id 칩이 붙어, 디큐된 요청이 같은 id 로 📋 띠에 오르는 것을 따라갈 수 있습니다. 띠는 보고 점프만 합니다 — 대기열은 취소, 트레이는 답하기라 할 수 있는 행동이 달라 합치지 않습니다. 늦게 접속한 뷰어도 같은 띠를 받습니다. 항목이 많아도 띠는 3행까지만 보이고(v10.122.0) 나머지는 끝의 `+N more ▾` 를 눌러 펼칩니다 — 펼친 목록은 화면의 약 35% 안에서 스크롤되고 머리와 `Show less ▴` 는 늘 보입니다. 닫힘 영수증은 3행에 남는 자리가 있을 때만 보입니다. 모델 입력은 바뀌지 않습니다. CLI(`run`)는 턴 경계마다 `open: u-2 n-1 r-1` 한 줄을 흐리게 찍습니다(열린 것이 없거나 직전과 같으면 생략).
+**📋 열린 항목 띠 (v10.119.0)**: 입력창 위 띠는 셋이고 순서는 ❓ 트레이 → 📋 열린 항목 → ⏳ 대기열입니다. 📋 띠는 모델이 지금 갚아야 하는 것 — 꼬리의 `## Open Items` 와 같은 장부 — 을 사람에게 보입니다. 행마다 id 칩(`u-2`·`n-1`·`r-1`) · 누가 · 머리말 · 닫는 법(`→ complete` / `→ complete, answers` / `→ reply "r-1"`) · 열린 뒤 지난 턴 수가 서고, 띠 머리 오른쪽에 되묻기 예산 `budget 6/8` 이 섭니다(0 이면 주황). 행을 누르면 원문 카드로 점프합니다(엿보기라 돌아가기는 한 단계). 닫힌 항목은 `✓ closed` 글자로 1.5초 남았다 사라지고(v10.119.1 — 제목은 긋지 않습니다), 열린 것이 없으면 띠가 숨습니다. 대기열 행에도 같은 id 칩이 붙어, 디큐된 요청이 같은 id 로 📋 띠에 오르는 것을 따라갈 수 있습니다. 띠는 보고 점프만 합니다 — 대기열은 취소, 트레이는 답하기라 할 수 있는 행동이 달라 합치지 않습니다. 늦게 접속한 뷰어도 같은 띠를 받습니다. 항목이 많아도 띠는 3행까지만 보이고(v10.122.0) 나머지는 끝의 `+N more ▾` 를 눌러 펼칩니다 — 펼친 목록은 화면의 약 35% 안에서 스크롤되고 머리와 `Show less ▴` 는 늘 보입니다. 닫힘 영수증은 3행에 남는 자리가 있을 때만 보입니다. 모델 입력은 바뀌지 않습니다. CLI(`run`)는 턴 경계마다 `open: u-2 n-1 r-1` 한 줄을 흐리게 찍습니다(열린 것이 없거나 직전과 같으면 생략). 병렬 턴(`--concurrency-contract parallel`)에서는 도는 턴마다의 장부를 합쳐 한 띠로 보입니다 — 닫힌 턴의 항목은 빠지고, 남은 예산은 열린 항목이 있는 턴 가운데 가장 적은 것(`+pt.15`).
 
 **🔁 제자리 고리 (v10.120.0)**: 모델이 새 결과 없이 같은 자리를 돌면 — 호출 글자는 조금씩 바뀌어도 같은 도구가 최근 8턴 안에 이미 낸 결과만 3턴 연달아 다시 낸다(성공한 쓰기·빈 출력·`(no output)` 은 세지 않고 — 실패한 쓰기는 v10.177.16 부터 센다, `wait`·`monitor`·하니스 작업이 도는 동안은 세지 않는다) — 입력창 바로 위에 `🔁 No new results for N turns — the model may be going in circles.` 한 줄과 `Stop` 버튼이 섭니다. 제자리 턴이 이어지면 N 이 늘고, 새 결과가 나오거나 런이 끝나면 띠가 내려갑니다. **같은 런에서 두 번째로 걸리면 웹 main 런은 멈추고 ❓ 트레이로 묻습니다** — `c — Continue` / `s — Stop`(기본 Continue). 확인의 코멘트 칸에 쓴 글은 Hint 로, 입력창에 친 메시지와 같은 길로 다음 턴에 들어갑니다(대기열 → `[닉네임]: …` 요청, 장부 `u-N`). Stop 은 런을 끝내고 `Stopped by the user after N turns without new results.` 를 남깁니다. ⚡ 자동 승인이 켜져 있어도 묻습니다 — 자동 승인은 위험 셸·경로 확인에만 적용됩니다. 기다리는 동안 띠의 Stop 은 그 확인에 Stop 으로 답합니다. CLI(`run`)·벤치·에이전트 런은 묻지 않습니다 — 제자리 턴이 진전 없는 응답의 연속 상한(10, v10.177.16)에 닿으면 그때 끝납니다. CLI 는 흐린 `🔁 no new results for N turns` 한 줄, 그리고 모든 발화가 `failures.jsonl` 에 `failure_signal: "stale_loop"` 로 남습니다. 모델 입력은 Hint 를 보낸 경우의 사용자 메시지 말고는 바뀌지 않습니다. 근거·규칙·등가성은 `docs/stale-guard/DESIGN.md`.
 
@@ -888,8 +931,10 @@ agent-cli 인스턴스 하나를 단일 세션으로 브라우저 UI 에 노출.
 | `--trust-local` | **loopback(127.0.0.1/::1) 요청은 토큰 인증 생략.** 앞단에 인증을 직접 하는 신뢰된 로컬 게이트웨이/프록시를 둘 때 — 게이트웨이가 토큰을 매 요청 주입할 필요 없음. **localhost 바인드(`--host 127.0.0.1`)일 때만 안전.** 비-loopback 요청과 끈 상태에선 토큰 그대로 요구. | `false` |
 | `--base-path` | **리버스 프록시가 `/<prefix>/*` 를 이 인스턴스로 라우팅(+prefix strip)할 때의 URL 경로 prefix** (예 `/s/doom`). UI 의 모든 URL 은 상대경로이고 serve 되는 index.html 에 `<base href="<prefix>/">` 가 주입돼 prefix 하위로 resolve 됩니다. 기본 `''` = 루트(`<base href="/">`, 기존과 동일). | `''` (루트) |
 | `--allowed-host NAME` | **`Host` 로 받을 이름을 더한다**(반복 가능, v10.189.0). IP 주소·`localhost`·이 컴퓨터의 이름(과 그 `.local` 꼴)은 언제나 받는다 — 그 밖의 이름은 403. 브라우저가 방을 부르는 이름(예: 게이트웨이의 이름)을 적는다. 아래 "요청 출처" | (없음) |
-| `--lock-scope` | **부수효과 락** — `run` 과 같다(`off`·`conflict`·`workspace`, 시작할 때 고정, 모르는 값은 종료 코드 `2`). 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` |
+| `--lock-scope` | **부수효과 락** — `run` 과 같다(`off`·`conflict`·`workspace`, 시작할 때 고정, 모르는 값은 종료 코드 `2`). 주지 않으면 `--concurrency-contract parallel` 에서는 `conflict` 다(준 값이 이긴다). 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` (parallel 이면 `conflict`) |
 | `--concurrency-metrics` | **동시성 계측** — `run` 과 같다(세션 폴더의 `concurrency.jsonl`, 락 요청 한 줄씩). 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
+| `--concurrency-contract` | **여러 사람의 요청을 받는 법** (`+pt.15`) — `serial`(한 번에 한 턴, 나머지는 대기열) · `parallel`(사람마다 턴 하나씩 함께, `--max-concurrent-turns` 까지). 시작할 때 고정. 모르는 값은 `unknown concurrency contract '<값>' (expected: serial \| parallel)` 과 종료 코드 `2`(다른 옵션보다 먼저 본다). 설명은 "여러 사람이 동시에" 절. `run` 에는 없다 | `serial` |
+| `--max-concurrent-turns` | **함께 도는 턴의 상한** (`+pt.15`) — `--concurrency-contract parallel` 에서만 쓴다. 1 보다 작으면 `--max-concurrent-turns must be at least 1, got <N>` 과 종료 코드 `2`. `serial` 에서는 무시한다(값을 보지 않는다). `run` 에는 없다 | `4` |
 | `--title` | **방 제목** (v10.71.0) — 헤더 첫 줄(제목만의 줄 — 칩·노브·아이콘은 그 아래 줄, v10.74.1)과 브라우저 탭(`<제목> · agent-cli`), 배너 `Title:` 줄, `web.json` 의 `title`. 세션 메타에 남아 `--resume` 이 지킨다. agent-board 는 글의 topic 을 spawn 마다 넘기므로 보드에서 고친 제목은 다음 재시작에 들어온다. 없으면 제목 줄 없이 탭은 `agent-cli` | (없음) |
 | `--endpoint NAME` | 쓸 모델 서버 이름 (v10.144.0; env `AGENT_CLI_ENDPOINT`) — `run` 과 같은 순서로 고르고 세션에 기록한다. 배너 `Server:` 줄, 머리 줄의 서버 칩, `web.json` 의 `endpoint`. 방이 뜬 뒤에는 바뀌지 않는다(다른 서버는 보드에서 복제). agent-board 는 글에 기록된 서버를 spawn 마다 넘긴다 | 세션 기록 → config `endpoint` |
 

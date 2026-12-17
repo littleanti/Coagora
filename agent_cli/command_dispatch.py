@@ -123,6 +123,12 @@ class _ConsoleSurface:
     def echo(self, item: dict) -> None:
         pass  # 그리지 않는다 — 터미널에는 친 줄이 이미 있다
 
+    def turn_began(self, turn, opened: dict) -> None:
+        """터미널은 턴을 그리지 않는다 — `run` 에는 병렬 턴이 없다(직렬 펌프는 이 자리를 부르지 않는다)."""
+
+    def turn_ended(self, turn) -> None:
+        """터미널은 턴을 그리지 않는다(`turn_began`)."""
+
     def bind_stop(self, event: threading.Event | None) -> None:
         self._stop = event
 

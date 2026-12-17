@@ -180,7 +180,9 @@ function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx) {
   else if (kind === "harness") card.classList.add("scope-harness");
 
   const header = el("div", ["task-header"]);
-  const chevron = el("span", ["task-chevron"], "▶");
+  // main 의 병렬 턴(F7, kind "turn")은 main 의 대화라 펼친 채로 연다 — 그 밖의 스코프는 접힌 채로
+  const open = kind === "turn";
+  const chevron = el("span", ["task-chevron"], open ? "▼" : "▶");
   const title = el("span", ["task-title"]);
   // Scope card title adapts to kind: a skill subloop (🪄 label), a harness
   // job (🔎), or a recorded scope of another kind (agent: task).
@@ -203,7 +205,7 @@ function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx) {
   header.appendChild(meta);
 
   const body = el("div", ["task-body"]);
-  body.hidden = true; // default collapsed
+  body.hidden = !open; // default collapsed
 
   // Collapse from ANY position (not just the top arrow):
   //   1. the whole header row toggles (chevron is decorative),

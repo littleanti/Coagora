@@ -352,7 +352,9 @@ def close_debts_owed_to(registry, tm, label: str) -> None:
     곳 없는 갚음으로(빚진 쪽의 지금 런 끝까지 남아 그 뒤의 `reply` 는 "가지 못했다" 로 듣는다 —
     `PostOffice.forget_requests_of`), 빚진 쪽마다 깨우지 않는 통지 한 통(`requester_gone`) — 그 빚은 다음 꼬리부터
     Open Items 에 없다. 아직 아무 런도 집지 않은 요청은 빚진 쪽 상자에서 빠진다 — 통지는 없다(본 적 없는 id 다), 그
-    상대의 대기열·로스터 수가 준다. ``label`` 은 사라진 쪽의 이름표. 세션 종료(되살릴 에이전트)는 여기 오지 않는다."""
+    상대의 대기열·로스터 수가 준다. ``label`` 은 사라진 쪽의 이름표. 세션 종료(되살릴 에이전트)는 여기 오지 않는다.
+    main 앞 통지는 그 빚을 든 턴(줄의 ``held_by`` — 병렬 턴)에 간다: 그 턴이 열려 있으면 그 턴이, 닫혔지만 창구가 아직
+    기억하면 그 소유자의 열린 턴(없으면 그의 다음 턴)이, 잊었으면 무소유 우편처럼 시스템 턴이 받는다(D2·D2-b)."""
     gone = registry._post.forget_requests_of(f"agent:{tm.key}", registry._run_of)
     for row in gone:
         if row.state != "picked":
@@ -372,7 +374,8 @@ def close_debts_owed_to(registry, tm, label: str) -> None:
                     "ledger": "none",
                     "wakes_main": False,
                 },
-                origin_turn="",
+                # 빚을 든 턴 앞으로 — 열려 있으면 그 턴이, 닫혔지만 창구가 기억하면 그 소유자의 턴이 받는다(직렬은 "")
+                origin_turn=row.held_by,
             )
             continue
         peer = registry.get(row.dst.removeprefix("agent:"))

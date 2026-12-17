@@ -821,6 +821,10 @@ class TestTurnsActor:
         # 세션 종료로 끝난 B 도, 전파한 A 도 끝 정리를 하지 않는다
         assert reg.turns == []
         assert not any(c[0] == "run_ended" for c in surface.calls)
+        # 그래도 두 턴 모두 표면의 턴 묶음을 닫는다(`turn_ended` — 웹이면 턴 카드와 📋 띠의 그 턴 몫)
+        assert {c[1] for c in surface.calls if c[0] == "turn_ended"} == {
+            s.origin_turn for s in starts
+        }
 
     def test_running_turns_keep_the_pump_alive_and_busy(self):
         inside, release = threading.Event(), threading.Event()
@@ -955,6 +959,12 @@ class _Surface:
         pass
 
     def echo(self, item):
+        pass
+
+    def turn_began(self, turn, opened):
+        pass
+
+    def turn_ended(self, turn):
         pass
 
     def bind_stop(self, event):
@@ -1382,8 +1392,8 @@ class TestTurnClaim:
             return ToolResult(False, error="stopped", stopped=True)
 
         made: list = []
-        mi, reg = MainInput(), _Registry()
-        pump = _actor(mi, run_main, registry=reg)
+        mi, reg, surface = MainInput(), _Registry(), FakeSurface()
+        pump = _actor(mi, run_main, surface=surface, registry=reg)
         monkeypatch.setattr(
             pump_mod,
             "threading",
@@ -1399,6 +1409,8 @@ class TestTurnClaim:
         assert [type(e) for e in errors] == [KeyboardInterrupt]
         assert len(reg.turns) == 1 and reg.dropped == reg.turns
         assert pump._failure is None
+        # 말풍선은 턴을 맡은 스레드가 한 번 냈다 — 펌프는 다시 내지 않는다(두 번 뜨는 말풍선)
+        assert [c for c in surface.calls if c[0] == "echo"] == [("echo", "A")]
 
     def test_a_thread_that_had_not_claimed_its_turn_does_nothing(self, monkeypatch):
         """펌프가 먼저 쥐었다 — 펌프가 턴을 닫고 다시 던진다. 늦게 도는 스레드는 턴을 쥐지 못해 런을 열지 않는다."""
@@ -1428,6 +1440,36 @@ class TestTurnClaim:
         assert [type(e) for e in errors] == [KeyboardInterrupt]
         assert ran == [] and reg.turns == [] and len(reg.dropped) == 1
         assert ("idle",) in surface.calls and pump._failure is None
+        # 말풍선은 펌프가 한 번 냈다 — 늦게 돈 스레드는 내지 않는다
+        assert [c for c in surface.calls if c[0] == "echo"] == [("echo", "A")]
+
+    def test_a_turn_whose_thread_cannot_start_still_shows_its_words(self, monkeypatch):
+        """턴 스레드를 띄우지 못했다 — 펌프가 턴을 쥐고 그 스레드가 낼 말풍선을 낸 뒤(받은 말이 화면에서 사라지지 않게)
+        턴을 닫고 다시 던진다. 턴 묶음은 열리지 않았다."""
+
+        class _NoThread(threading.Thread):
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+        mi, reg, surface = MainInput(), _Registry(), FakeSurface()
+        pump = _actor(mi, lambda start: None, surface=surface, registry=reg)
+        monkeypatch.setattr(
+            pump_mod,
+            "threading",
+            SimpleNamespace(
+                Thread=_NoThread,
+                Lock=threading.Lock,
+                RLock=threading.RLock,
+                Event=threading.Event,
+            ),
+        )
+        with _pumping(pump, mi) as errors:
+            mi.enqueue("conn-a", "A", origin_turn="")
+            _until(lambda: errors, "the pump raises")
+            assert mi.post.turns() == () and pump._stops == {}
+        assert [str(e) for e in errors] == ["can't start new thread"]
+        assert [c for c in surface.calls if c[0] == "echo"] == [("echo", "A")]
+        assert not any(c[0] == "turn_began" for c in surface.calls)
 
     def test_the_office_closes_the_turn_before_the_room_goes_idle(self):
         """턴을 닫는 순서 — 창구의 턴 → 그 턴의 체크인 기억(`drop_mailbox`) → 액터의 정지 칸(마지막이면 한가함). 방이

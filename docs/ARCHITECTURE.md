@@ -77,7 +77,7 @@ agent_cli/
 ├── token_estimator.py       토큰 추정(chars/4)과 `utf8_len` — import 없는 잎
 ├── instance_file.py         세션별 `web.json`·`status.json` 쓰기·읽기·지우기 — 서버와 렌더러가 같이 쓴다(`fsio` 만 import)
 ├── concurrency_metrics.py   동시성 계측 `--concurrency-metrics` — 프로세스 전역 `<session>/concurrency.jsonl` 기록(`emit`)과 계측 시계 `now_ms`(`fsio` 만 import)
-├── main_input.py            main 앞 사람의 입력 `MainInput` — 창구의 main 상자에 봉투로 넣기·보이기·취소·런(병렬이면 턴)을 열 것 기다리기
+├── main_input.py            main 앞 사람의 입력 `MainInput` — 창구의 main 상자에 봉투로 넣기·보이기·취소·런(병렬이면 턴)을 열 것 기다리기·턴 닫기
 ├── turns.py                 턴 장부 `TurnRegistry` — 창구의 턴 칸 위에 `t-N` id·동시 턴 상한, 다음 턴 열기·닫기·목록 (PORT_DESIGN F7)
 ├── item_ids.py              열린 항목 id `<접두>-<토큰>` 의 할당·해석 — 접두가 닫는 법을 말한다 (docs/ledger/DESIGN.md)
 ├── images.py                그림 종류에 고유한 것 — 형식·크기 판정, 자리표시, 축소, 손상본 판정, 공급자 조각 모양, 능력 프로브 그림 (docs/vision/DESIGN.md)
@@ -847,9 +847,11 @@ id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌�
 하나에 대해서는 열린 턴이 있으면 그것을 받을 턴이 열려 있지 않은가, 열린 턴이 없으면 상자의 한가함이다(`PostOffice.idle_for` — main 에게
 가는 메일을 레지스트리가 배달할 때마다 배달 구간에서 읽는다: 그 메일이 새 런·턴을 여는가). 턴 없는 런(직렬)은 빈 턴 `""` 으로 같은 길을 간다.
 
-턴을 여는 것은 펌프다(`pump.TurnsActor`, `SessionSpec.parallel_turns` 가 1 이상일 때 — 사용자 플래그는 아직 없고 기본은 직렬
-`MainActor`). 펌프 스레드는 `MainInput.wait_to_open_turn`(→ `TurnRegistry.open_next`)으로 턴과 그것을 연 봉투를 받아 바쁨을 알리고
-말풍선을 내고 그 턴의 스레드를 띄운다. 턴의 스레드는 `origin_turn_scope` 안에서 그 턴의 일을 한다 — 명령이면 그 턴의 정지와 턴으로 라우팅하고(표면
+턴을 여는 것은 펌프다(`pump.TurnsActor`, `SessionSpec.parallel_turns` 가 1 이상일 때 — `web --concurrency-contract parallel` 이
+`--max-concurrent-turns` 를 상한으로 세운다. 기본과 `run` 은 직렬 `MainActor`). 펌프 스레드는 `MainInput.wait_to_open_turn`(→
+`TurnRegistry.open_next`)으로 턴과 그것을 연 봉투를 받아 바쁨을 알리고 그 턴의 스레드를 띄운다. 턴의 스레드는 `origin_turn_scope` 안에서
+표면의 턴 묶음(`PumpSurface.turn_began`·`turn_ended` — 웹은 그 스레드의 렌더러 스코프 하나, run 은 없음)을 열고 그 안에서 말풍선을 낸 뒤
+그 턴의 일을 한다 — 명령이면 그 턴의 정지와 턴으로 라우팅하고(표면
 `route(…, stop=, origin_turn=)`), 아니면 런(`Start.origin_turn` = 턴 id)을 돌리고 그 턴의 끝 정리(`_settle` — 정지 회신·답 없음 회신은
 그 턴이 든 빚만)를 한 뒤, 어떻게 끝나든 턴을 닫는다. 런 도중 턴 경계에서 흡수한 명령도 그 턴의 정지로 간다(`TurnsActor.route`). 정지는
 턴마다 자기 플래그(`agent_stop.LinkedStop` — 엔진이 스스로 세우는 정지는 그 턴만)이고 그 플래그는 방의 플래그와 main 상자의 닫힘을
@@ -859,22 +861,30 @@ id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌�
 펌프가 처음 것을 다시 던진다. 펌프 자신의 예외(턴 열기의 실패·Ctrl+C)는 열다 만 턴을 닫고 main 상자를 닫은 뒤, 돌던 턴이 모두 끝나기를
 기다려 다시 던진다 — 남는 턴 스레드는 없다. 턴은 그 스레드와 펌프 가운데 먼저 쥔 쪽 하나가 맡는다(턴마다의 `claim`): 스레드는 첫 일로
 쥐고, 펌프는 스레드를 띄우다 실패했을 때만 쥔다 — `start()` 를 기다리는 동안 Ctrl+C 가 들어 스레드가 이미 쥐었으면 펌프는 그 스레드를
-기다리고, 펌프가 쥐었으면 턴을 닫는다(그 스레드는 돌더라도 쥐지 못해 아무것도 하지 않고 끝난다). 턴을 닫는 순서는 창구의 턴 →
-그 턴의 체크인 기억(`AgentRegistry.drop_mailbox(턴 id)`) → 액터의 정지 칸이다 — 방이 한가하다고 알릴 때 창구에 열린 턴이 없다.
+기다리고, 펌프가 쥐었으면 턴을 닫는다(그 스레드는 돌더라도 쥐지 못해 아무것도 하지 않고 끝난다). 턴을 닫는 순서는 창구의 턴
+(`MainInput.close_turn` — 턴 수가 바뀌었다고 표면에 알린다) → 그 턴의 체크인 기억(`AgentRegistry.drop_mailbox(턴 id)`) → 액터의 정지 칸이다 —
+방이 한가하다고 알릴 때 창구에 열린 턴이 없다.
 
 턴의 소유(C8): 런의 소유자는 `constants.run_owner` 하나다 — main 의 턴에 속한 런(그 턴에서 부른 스킬 런도)은 그 턴 id, 그 밖은 루프의
-주소(`LoopConfig.run_owner`). `RunContext` 는 그 소유자(`owner`) 하나를 든다(런의 턴은 거기서 나온다 — `constants.turn_of`) — 런이 띄운 작업·모니터의 소유자, 도구가
-여는 확인의 묻는 쪽, 동시성 계측(`concurrency.jsonl` 의 `lock`·`stale_write`)의 `owner`, 이번 턴 꼬리의 작업 목록(`render_tail`)이 그
-이름이다. 직렬은 턴이 없어 `main` 그대로다. 턴이 소유한 작업·모니터의 보고와 그 턴의 체크인은 main 메일함의 그 턴 앞으로 간다
-(`AgentRegistry.deliver`·`fire_checkin` — 봉투의 `origin_turn`): 턴이 열려 있으면 그 턴이, 닫혔지만 창구가 아직 기억하면(그 턴이
-적힌 장부 줄·줄 선 봉투가 남아 있다) 그 소유자의 다음 턴이, 잊었으면 시스템 턴이 받는다. 닫힌 턴은 그것을 가리키는 것이 없어지는 대로
-잊으므로(`PostOffice.close_turn`) 턴보다 오래 산 작업·모니터의 보고는 보통 시스템 턴을 연다. 그런 작업·모니터는 소유자가 끝난 턴 id 라
-같은 사람의 다음 턴들에게 보이지 않는다 — 이번 턴 꼬리의 작업 목록(`render_tail`)·`running`·`wait` 의 깨울 것(`wake_sources`)·StaleGuard
-의 작업 판정(`harness_work_running`) 어디에도 서지 않는다. `wait` 의 깨울 것도 런의 소유자로 묻는다 — `Mailbox` 의 `accept_wait`·`wake_sources`·`parked_debtors`·`debts_to`·
+주소(`LoopConfig.run_owner`). `RunContext` 는 그 소유자(`owner`)를 든다(런의 턴은 거기서 나온다 — `constants.turn_of`) — 도구가
+여는 확인의 묻는 쪽, 부수효과 락의 보유자, 동시성 계측(`concurrency.jsonl` 의 `lock`·`stale_write`)의 `owner` 가 그 이름이다. 직렬은
+턴이 없어 `main` 그대로다.
+
+턴보다 오래 사는 일은 사람의 것이다: 런이 띄운 작업(`shell` 의 백그라운드·남은 프로세스 입양)과 모니터의 소유자는 런의 일 주인
+(`RunContext.work_owner` ← `LoopConfig.work_owner` ← `Mailbox.work_owner` ← `AgentRegistry.work_owner`, 런의 소유자 `LoopConfig.run_owner` 로
+묻는다 — 메일함의 주소가 아니다: 스킬 런의 메일함은 그 스킬의 주소지만 일은 호출자의 것이다)이다 — `constants.work_owner`:
+턴에 속한 런이면 `main:<그 턴의 소유자>`(`PostOffice.turn_owner` — 런이 도는 동안 턴은 열려 있어 늘 풀린다; 시스템 턴이면 `main:system`),
+그 밖은 런의 소유자 그대로다(직렬 `main`, 에이전트 `agent:<key>`). 그 보고와 체크인은 main 메일함에 턴 없이 그 사람 앞으로 간다
+(`AgentRegistry.deliver`·`fire_checkin` — 봉투의 `origin_turn` 은 비우고 `turn_owner` 에 `constants.person_of_work` 의 사람): 그 사람의
+턴이 열려 있으면 그 턴이, 없으면 그 보고가 그 사람의 다음 턴을 연다. 턴 id 는 작업의 주소가 아니다 — `deliver` 는 받지 않는다. 체크인의
+턴을 창구가 잊었으면(사람을 모르면) 보내지 않는다. 그 사람의 다음 턴은 그 일을 본다 — 이번 턴 꼬리의 작업 목록(`render_tail`)·
+`running`·`wait` 의 깨울 것(`wake_items` — `wake.turn_work_owner`)·체크인(`wait_checkin`)·StaleGuard 의 작업 판정(`harness_work_running`)·
+📋 띠(`Renderer.open_items(owner=)`)가 모두 일 주인으로 묻는다. 다른 사람의 턴은 보지 않는다. `wait` 의 깨울 것도 런의 소유자로 묻는다 — `Mailbox` 의 `accept_wait`·`wake_sources`·`parked_debtors`·`debts_to`·
 `awaited`·체크인·기다림 표시는 런의 턴을 받고, 레지스트리의 사본(`AgentRegistry.wake_facts`)은 main 의 줄을 그 줄의 턴으로 적는다(요청·
-질문은 건 턴 `origin_turn`, 빚은 든 턴 `held_by`, 에이전트가 든 main 의 요청은 그 봉투의 턴). 예약은 시스템 턴만 깨운다
-(`wake.schedule_wakes` — `WakeFacts.system_turns`). 모델이 읽는 글에서 턴은 `main` 이다(`wake.shown_owner`·`wake_name`). StaleGuard 의
-작업 판정(`harness_work_running`)과 확인도 런의 소유자로, Hint 는 그것을 물은 턴 앞으로 간다(`MainInput.enqueue(origin_turn=)`). 장부의
+질문은 건 턴 `origin_turn`, 빚은 든 턴 `held_by`, 에이전트가 든 main 의 요청은 그 봉투의 턴). 요청자가 사라졌다는 통지
+(`agent_stop.close_debts_owed_to`)는 그 빚을 든 턴 앞으로 간다. 예약은 시스템 턴만 깨운다(`wake.schedule_wakes` — `WakeFacts.turn_owners`
+에서 소유자가 `SYSTEM` 인 턴). 모델이 읽는 글에서 턴은 `main` 이다(`wake.shown_owner`·`wake_name`, 락의 이름표 `Hold.label_for` — 다른 턴이
+읽으면 `another turn of main`). StaleGuard 의 확인은 런의 소유자로, Hint 는 그것을 물은 턴 앞으로 간다(`MainInput.enqueue(origin_turn=)`). 장부의
 기다리는 회신과 열린 질문(`QuestionPort.awaited`·`open_questions` ← `Ledger`)도 런의 턴으로 읽는다. 턴 id 는 재개 뒤 다시 나올 수 있지만
 (`turns` 머리말) `concurrency.jsonl` 에 적힌 턴은 모두 history 에도 있다 — 턴은 도구가 돌기 전에 query 레코드를 적고 재개가 history 에서
 카운터를 잇는다.
@@ -960,7 +970,8 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
   있을 때만(`hooks.shell.matching_hooks`, `run_hooks` 가 도는 명령과 같은 판정). 도구의 보유와 겹치지 않는다: PreToolUse 의 보유는
   `_run_pre_hooks` 안에서 끝나고 도구가 따로 잡으며, Post 는 도구가 놓은 뒤 `_run_post_hooks` 가 따로 잡는다(묶음은 편집마다의 Pre 와 한 번의 Post).
   Python 훅(`HookRunner.fire`)은 락 밖이다. 브리지는 세 자리 모두 도구 이름(훅 명령은 사건 — `PostToolUse hook`)과 이 루프의 주인(`RunContext.owner`)을
-  `hold(tool=…, owner=…)` 로 넘기고, 이름표는 `Hold.holder` 가 만든다 — 도구는 `` `shell` (main) ``, 훅 명령은 `` `PostToolUse hook` (main) ``.
+  `hold(tool=…, owner=…)` 로 넘기고, 이름표는 `Hold.label_for(읽는 쪽)` 가 만든다 — 도구는 `` `shell` (main) ``, 훅 명령은 `` `PostToolUse hook` (main) ``.
+  main 의 턴이 쥐었으면 그 턴 id 대신 `main` 이고, 다른 턴이 읽으면 `another turn of main` 이다(모델이 읽는 글에 턴 id 를 내지 않는다).
   범위가 `off` 면 브리지는 인텐트도, 훅 명령이 맞는지도 계산하지 않는다. 정지는 줄 서기 전·기다리는 동안·들어간 직후에 본다. 멈추면 그 호출은 실행되지 않고
   (`STOPPED_WHILE_WAITING`) PreToolUse 뒤 정지와 같은 계약이다 — 실행 기록·PostToolUse·이력을 남기지 않는다. PreToolUse 훅 명령이 기다리다
   멈춰도 같다(같은 문구, 막힌 호출로 돌아간다 — 같은 파일 묶음은 막힌 반환 한 곳이 까닭이 정지일 때(`PRE_HOOK_STOPPED` 포함) 조각마다 `stopped` 를 붙여 관찰이 정지가 된다). Post 훅 명령이 기다리다 멈추면 그 훅만 건너뛰고 결과·이력은 그대로다.
@@ -1306,7 +1317,7 @@ hypothesis 는 예제 DB 를 끄고 홈을 수트 임시 디렉터리로 옮긴�
 ### 11.1 `run` — 단발 실행
 
 `run` 과 `web` 은 같은 세션 조립(`runtime.py`: `SessionSpec` → stores → owners → `wire_session`)과 같은 펌프(`pump.MainActor` — 에이전트 워커와 같은 루프 `actor.run_actor`)를 쓴다.
-병렬 턴의 펌프(`pump.TurnsActor`, §6 턴)는 `SessionSpec.parallel_turns` 로 고르고 아직 어느 호스트도 고르지 않는다.
+병렬 턴의 펌프(`pump.TurnsActor`, §6 턴)는 `SessionSpec.parallel_turns` 로 고르고, 그것을 세우는 호스트는 `web` 하나다(§11.2).
 다른 것은 펌프 표면과 수명 정책뿐이다 — `run` 은 큐·에이전트·모니터·예약이 전부 조용하면 끝나고(`QuietPolicy`), `web` 은 종료 요청까지 산다(`ForeverPolicy`).
 세션은 `web --resume <id>` 로 이어 갈 수 있다.
 
@@ -1319,9 +1330,23 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
 - 서버: FastAPI 앱 `web/server.py::create_app` 이 `WebServer`(렌더러·워커 스레드·API 상태)를 감싼다. 엔드포인트 목록은 그 파일 머리에 있다.
 - 렌더러와 허브: 이벤트 모양·스코프·재생·status.json 은 `WebRenderer`(`render/web.py`), 연결·재생 버퍼·스티키·뷰어 별명은 `EventHub`(`render/web_hub.py`).
   렌더러의 `_emit` 이 이벤트 하나를 한 번 직렬화해 `hub.publish` 에 넘기면, 허브가 재생 버퍼와 열린 연결 전부의 큐에 넣는다.
-- 읽은 값을 내는 일은 읽기와 내기가 한 걸음이다: 다른 곳의 상태를 떠서 스티키·status.json 으로 내는 함수 — 명단(`AgentRegistry._notify_roster`), 대기열(`WebServer.broadcast_queue`), 작업(`JobRegistry._changed`), 노브(`WebServer.broadcast_knobs`), status.json(`WebRenderer._publish_status`) — 는 여러 스레드가 부르므로 각자 그 일만 하는 락 하나로 뜨기와 내기를 묶는다. 묶지 않으면 먼저 뜬 값이 나중에 나가 새 값을 덮는다. 그 락은 그 걸음에만 쓴다(레지스트리의 `_cv`·작업 표의 락·렌더러의 `_lock` 을 쥔 채 렌더러를 부르지 않는다).
+- 읽은 값을 내는 일은 읽기와 내기가 한 걸음이다: 다른 곳의 상태를 떠서 스티키·status.json 으로 내는 함수 — 명단(`AgentRegistry._notify_roster`), 대기열(`WebServer.broadcast_queue`), 작업(`JobRegistry._changed`), 노브(`WebServer.broadcast_knobs`), status.json(`WebRenderer._publish_status`), 입력창 상태(`WebRenderer.worker_busy`·`worker_idle`·
+`turn_counts` — `_worker_state_step`), 📋 띠(`WebRenderer.open_items`·`close_open_items` — `_open_items_step`) — 는 여러 스레드가 부르므로 각자 그 일만 하는 락 하나로 뜨기와 내기를 묶는다. 묶지 않으면 먼저 뜬 값이 나중에 나가 새 값을 덮는다. 그 락은 그 걸음에만 쓴다(레지스트리의 `_cv`·작업 표의 락·렌더러의 `_lock` 을 쥔 채 렌더러를 부르지 않는다).
 - 관문: 순수 ASGI `_AuthMiddleware` 하나가 요청 출처(`_origin_refusal` — `Host` 이름·`Origin`, 403)를 먼저, 인증(401)을 그다음에 본다. 엔드포인트에는 둘 다 없다.
 - 다중 뷰어 — 모두 동등하게 입력·대기열을 쓸 수 있다.
+- 병렬 턴: `web --concurrency-contract parallel` 이 `SessionSpec.parallel_turns` 를 `--max-concurrent-turns` 로 세우고(`main._parallel_turns`),
+  `--lock-scope` 를 주지 않았으면 `conflict` 로 연다. 사람은 접속(`conn_id`)이다. 턴 수는 `WebServer.broadcast_queue` 가 대기열과 같은
+  걸음에서 창구(`PostOffice.turn_counts` — 열린 턴, 상한에 막혀 기다리는 소유자)를 떠 `WebRenderer.turn_counts` 로 낸다 — `worker_state` 가
+  `{busy, active_turns, pending_turns}` 가 되고 status.json 은 열린 턴이 있을 때만 `active_turns` 를 싣는다(직렬은 창구에 턴이 없어 `{busy}`
+  그대로). 그 걸음은 main 상자가 바뀔 때마다 돈다 — 사람의 말은 `MainInput` 의 알림(넣기·꺼내기·취소·턴 열기·닫기), 메일은
+  레지스트리의 알림(`AgentRegistry.on_pending_change` — 메일이 서거나 흡수·회수될 때). 그래서 상한이 찬 동안 선 보고·메일도 곧바로
+  `pending_turns` 에 든다. 턴마다 `WebSurface.turn_began` 이 그 턴 스레드의
+  렌더러 스코프(`kind="turn"`, 이름표 `main · t-N · <사람>`)를 열고, 확인 카드(`WebRenderer.open_confirms`)는 묻는 턴의 이름표를 받는다.
+  📋 띠(`WebRenderer.open_items`)는 열린 항목이 있는 일 주인마다 마지막 장부를 들고 그 합을 낸다(남은 예산은 그 가운데 가장 적은 것,
+  빈 장부는 주인을 뺀다). 장부는 턴의 런의 것이라 턴이 닫히면 `WebSurface.turn_ended` 가 그 주인을 뺀다(`close_open_items`) — 그 턴이 건
+  요청의 회신 기다림도 함께 빠진다(런의 끝은 그 턴이 든 빚과 사람의 요청을 닫지만 그 턴이 건 요청은 닫지 않는다): 회신이 와서 그 사람의
+  다음 턴을 열 때까지 띠에 없고, 그 다음 턴의 장부도 턴마다라 싣지 않는다(병렬 턴의 한계). 띠와 `worker_state` 는 턴들이 저마다 내므로
+  뜨고 내는 일이 한 걸음이다(아래 "읽기와 내기가 한 걸음"). `/api/stop` 은 방의 정지라 모든 턴을 멈춘다.
 - `--base-path <prefix>`: 프런트 URL 이 전부 상대 경로이고 `index` 가 `<base href="<prefix>/">` 를 넣어, 리버스 프록시의 경로 접두 밑에서 돈다.
 - 세션별 `web.json`(주소·토큰·pid, 있으면 title·endpoint)과 `status.json` 을 `instance_file.py` 가 쓴다 — 바깥 오케스트레이터(보드)가 읽는다. `--idle-timeout` 이면 `web/idle.py` 가 스스로 끝낸다.
 - 프런트(`web/static/`)는 빌드 없는 ES 모듈이다(docs/web-modules/DESIGN.md). 요소는 `dom.js` 의 `el(tag, classes, text)`(세 번째 인자는 textContent)로 만들고,

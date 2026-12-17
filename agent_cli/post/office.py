@@ -55,8 +55,9 @@ class _Mark:
 #: `next_run`·`next_turn` — 상자가 닫혔다(줄 선 것이 있어도 — 닫힘이 이긴다)
 CLOSED = _Mark("CLOSED")
 
-#: 무소유 봉투(모니터·예약 발화·사망 통지·줄이 사라진 회신·턴 없는 요청)의 소유자 — 그런 봉투는 이 소유자의 턴,
-#: 시스템 턴이 받는다(D2-b).
+#: 무소유 봉투(예약 발화·사망 통지·줄이 사라진 회신·턴 없는 요청)의 소유자 — 그런 봉투는 이 소유자의 턴, 시스템 턴이
+#: 받는다(D2-b). 턴이 띄운 작업·모니터의 보고는 무소유가 아니다 — 그 턴 소유자 앞으로 온다(``turn_owner``,
+#: `constants.work_owner`).
 SYSTEM = "system"
 
 
@@ -426,6 +427,26 @@ class PostOffice:
         """열린 턴 — 연 순서."""
         with self.cv:
             return tuple(Turn(t, o) for o, t in self._open_turns.items())
+
+    def turn_owner(self, turn_id: str) -> str:
+        """아는 턴(열린 턴, 장부의 줄·줄 선 봉투가 아직 가리키는 끝난 턴)의 소유자 — 모르면 ""."""
+        with self.cv:
+            return self._owner_of_turn.get(turn_id, "")
+
+    def turn_counts(self, addr: str) -> tuple[int, int] | None:
+        """``addr`` 의 턴 수 — ``(열린 턴, 열리기를 기다리는 턴)``. 기다리는 턴은 어느 열린 턴에도 가지 않는 깨우는 봉투의
+        소유자 수다(소유자마다 턴 하나 — 상한이 차서 기다리는 사람의 말·명령과 무소유 우편). 런이 모두 턴인 상자
+        (`use_turns`)가 아니면 None — 직렬에는 턴이 없다."""
+        with self.cv:
+            if addr not in self._turn_boxes:
+                return None
+            waiting = {
+                self._owner_of(e)
+                for e in self._box_or_empty(addr).arrivals(
+                    waking_only=True, words=True, where=self._opens_a_turn
+                )
+            }
+            return len(self._open_turns), len(waiting)
 
     # ── 기다림 표시 ─────────────────────────────────
     #

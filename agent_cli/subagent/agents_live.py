@@ -52,12 +52,14 @@ from agent_cli.constants import (
     is_blank_words,
     is_private_owner,
     is_turn_owner,
+    person_of_work,
     run_owner,
     turn_of,
+    work_owner,
 )
 from agent_cli.loop.kind import LoopKindError
 from agent_cli.main_input import intake_item
-from agent_cli.post.office import CLOSED, SYSTEM, PostOffice
+from agent_cli.post.office import CLOSED, PostOffice
 from agent_cli.post.request_book import RowError
 from agent_cli.session.store import AGENTS_DIR
 from agent_cli.session_slots import get_job_registry
@@ -538,10 +540,13 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                     (run_owner(r.src, r.origin_turn), r.rid)
                     for r in self._post.open_questions()
                 ),
-                system_turns=frozenset(
-                    t.id for t in self._post.turns() if t.owner == SYSTEM
-                ),
+                turn_owners=tuple((t.id, t.owner) for t in self._post.turns()),
             )
+
+    def work_owner(self, owner: str) -> str:
+        """런의 소유자 ``owner``(`constants.run_owner`)가 띄우는 하니스 일의 주인 — main 의 턴이면 그 턴의 소유자(사람)의
+        것(`constants.work_owner`), 아니면 ``owner`` 그대로. 턴은 런이 도는 동안 열려 있으므로 창구가 안다."""
+        return work_owner(owner, self._post.turn_owner(turn_of(owner)))
 
     def checkin_agent_lines(
         self, addr: str, step_marks: dict[str, int]
@@ -1026,11 +1031,15 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
 
         알림은 사실 진술("still running: …")이라 진짜 보고와 같은 순간에 와도
         거짓이 아니다 — 그래서 "런 진행 중" 상태도, 락 안의 확인+추가도 없다.
-        main 이면 메일함(`_push_reply` — 한가한 펌프가 런을 연다), main 의 턴(C8)이면 메일함의 그 턴 앞으로, 상주면
-        받은편지함(`request`, 봉투 ``checkin``). 모두 ``ledger: "none"`` — 장부 항목이 되지 않는다."""
+        main 이면 메일함(`_push_reply` — 한가한 펌프가 런을 연다), main 의 턴(C8)이면 메일함의 그 턴 소유자 앞으로
+        (``turn_owner`` — 기다리는 그 턴이 그 사람의 열린 턴이다; 창구가 그 턴을 이미 잊었으면 그 기다림은 끝났다 — 보내지
+        않는다), 상주면 받은편지함(`request`, 봉투 ``checkin``). 모두 ``ledger: "none"`` — 장부 항목이 되지 않는다."""
         with self._cv:
             ck = self._checkin_armed.pop(owner, None)
         if ck is None:
+            return ""
+        person = self._post.turn_owner(owner) if is_turn_owner(owner) else ""
+        if is_turn_owner(owner) and not person:
             return ""
         next_s = CHECKIN_STEPS_S[min(ck.step + 1, len(CHECKIN_STEPS_S) - 1)]
         text = wait_checkin(
@@ -1045,7 +1054,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             return ""
         with self._cv:
             self._checkin_last[owner] = (ck.ids, ck.step)
-        if owner == "main" or is_turn_owner(owner):
+        if owner == "main" or person:
             self._push_reply(
                 {
                     "kind": "checkin",
@@ -1055,7 +1064,8 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                     "author": "main",
                     "expects_reply": False,
                 },
-                origin_turn=turn_of(owner),
+                origin_turn="",
+                turn_owner=person,
             )
         elif owner.startswith("agent:"):
             self.request(
@@ -1750,19 +1760,22 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
     ) -> str:
         """주소 하나로 배달 — 백엔드 둘. 에러 문자열 또는 "".
 
-        ``addr`` 은 ``"main"`` 또는 ``"agent:<key>"``. 모니터·작업 통지가 이
+        ``addr`` 은 ``"main"``·``"main:<소유자>"``·``"agent:<key>"``·private 주소. 모니터·작업 통지가 이
         한 곳으로 배달된다.
 
         main 은 메일함에 ``mail``(구조)을, 에이전트는 받은편지함에 ``text``(평문)를, private 주소는
         private 메일함에 ``mail`` 을 받는다. 통지라 받는 쪽은 회신을 빚지지 않는다(``expects_reply=False``).
-        main 의 턴(``t-N`` — 그 턴의 런이 띄운 작업·모니터, C8)은 main 메일함에 그 턴 앞으로 — 그 턴이 열려 있으면 그
-        턴이, 닫혔지만 창구가 아직 기억하면(그 턴이 적힌 장부 줄·줄 선 봉투가 남아 있다) 그 소유자의 다음 턴이, 잊었으면
-        시스템 턴이 받는다(D2-b). 닫힌 턴은 그것을 가리키는 것이 없어지는 대로 잊으므로(`PostOffice.close_turn`) 턴보다
-        오래 산 작업·모니터의 보고는 보통 시스템 턴을 연다.
+        main 의 병렬 턴이 띄운 일(``main:<소유자>`` — `constants.work_owner`)은 main 메일함에 그 소유자 앞으로
+        (``Envelope.turn_owner``) — 그 사람의 열린 턴이 받고, 없으면 그 보고가 그의 다음 턴을 연다(D2). 턴보다 오래 산
+        작업·모니터의 보고도 같다 — 시스템 턴으로 가지 않는다.
         """
         try:
-            if addr == "main" or is_turn_owner(addr):
-                self._push_reply(mail, origin_turn=turn_of(addr))
+            if addr == "main":
+                self._push_reply(mail, origin_turn="")
+                return ""
+            person = person_of_work(addr)
+            if person:
+                self._push_reply(mail, origin_turn="", turn_owner=person)
                 return ""
             if addr.startswith("agent:"):
                 # 종류·장부 표지를 봉투 재료로 넘긴다 (v10.84.0) — 종전엔 떨어뜨려
@@ -1797,6 +1810,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         closes_as: str = "user_answered",
         lines=(),
         origin_turn: str,
+        turn_owner: str = "",
     ) -> None:
         with self._cv:
             idle_at_delivery = self._push_reply_in_section(
@@ -1805,6 +1819,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                 closes_as=closes_as,
                 lines=lines,
                 origin_turn=origin_turn,
+                turn_owner=turn_owner,
             )
         self._push_reply_after(reply, lines, idle_at_delivery)
 
@@ -1816,15 +1831,17 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         closes_as: str = "user_answered",
         lines=(),
         origin_turn: str,
+        turn_owner: str = "",
     ) -> bool:
         """main 메일 한 통을 넣는다 — ``_cv`` 를 쥔 채로 부른다. 배달 순간 main 이 한가했는가를 돌려준다(배달 구간에서
         읽는다 — 락을 놓으면 펌프가 이 메일로 런을 열 수 있다). 구간 뒤의 일은 `_push_reply_after`. ``origin_turn`` 은
-        그 메일이 갈 main 의 턴(그 턴이 띄운 작업·모니터의 보고와 그 턴의 체크인 — C8), 정한 턴이 없으면 "" — 회신·답은
-        그래도 창구가 그 줄의 턴을 단다(`PostOffice._with_origin_turn`)."""
+        그 메일이 갈 main 의 턴(빚을 든 턴 앞으로 가는 사라짐 통지), 정한 턴이 없으면 "" — 회신·답은 그래도 창구가 그
+        줄의 턴을 단다(`PostOffice._with_origin_turn`). ``turn_owner`` 는 그 메일을 받을 턴의 소유자(사람의 일의 보고와
+        턴의 체크인 — D2 가 그 사람의 열린 턴에 주거나 그의 다음 턴을 연다), 없으면 ""."""
         self._stamp_mail(reply)
         env = envelope_of_main_mail(reply)
-        if origin_turn:
-            env = replace(env, origin_turn=origin_turn)
+        if origin_turn or turn_owner:
+            env = replace(env, origin_turn=origin_turn, turn_owner=turn_owner)
         self._post_deliver(env, settles=settles, closes_as=closes_as)
         # 병렬 턴이면 그 메일을 받을 턴이 열려 있지 않은가(열려 있으면 그 턴이 흡수한다)
         idle_at_delivery = self._post.idle_for("main", env.id)

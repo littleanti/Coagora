@@ -184,7 +184,8 @@ class TestLockScopeOption:
             assert effect_lock.get_scope() == "off"
 
     def test_run_and_web_share_the_help(self):
-        assert _option_help("run", "--lock-scope") == _option_help(
-            "web", "--lock-scope"
-        )
+        """web 은 같은 글에 기본값의 갈래 하나를 더한다 — 병렬 턴이면 conflict (``+pt.15``)."""
+        assert _option_help("web", "--lock-scope") == _option_help(
+            "run", "--lock-scope"
+        ) + (" Default: off, or conflict with --concurrency-contract parallel.")
         assert "off | conflict | workspace" in _option_help("run", "--lock-scope")

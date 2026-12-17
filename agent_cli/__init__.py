@@ -1,3 +1,3 @@
 """agent_cli -- modular agentic loop CLI."""
 
-__version__ = "10.189.0+pt.14"
+__version__ = "10.189.0+pt.15"

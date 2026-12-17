@@ -35,6 +35,12 @@ class FakeSurface:
     def echo(self, item):
         self.calls.append(("echo", item.get("text")))
 
+    def turn_began(self, turn, opened):
+        self.calls.append(("turn_began", turn.id, turn.owner))
+
+    def turn_ended(self, turn):
+        self.calls.append(("turn_ended", turn.id))
+
     def bind_stop(self, event):
         self.calls.append(("bind_stop", event is not None))
         self.stop_events.append(event)
