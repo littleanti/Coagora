@@ -111,7 +111,7 @@ def render_step(
     # ``item`` (v10.165.0): 작업 구간 도중 흡수된 배달의 id — web 이 그 관찰 카드에 달아 블록 머리 줄에서 찾아간다.
     # ``hidx`` (v10.6.0): 이 카드가 그리는 history 레코드의 서수 — 챗의 모델 시점
     # 경계 판정용. 레코드보다 먼저 그리는 카드는 ``ctx.next_ordinal``, 뒤에 그리는
-    # 카드는 ``ctx.last_ordinal`` 을 넘긴다. CLI 는 무시한다.
+    # 카드는 ``ctx.own_last_ordinal``(그 턴이 마지막으로 붙인 것)을 넘긴다. CLI 는 무시한다.
     # ``media`` (v10.60.0): 관찰에 딸린 이미지 참조 — web 썸네일.
     if hidx is not None:
         _renderer.note_record(hidx)

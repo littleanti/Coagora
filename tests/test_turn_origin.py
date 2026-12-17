@@ -2,7 +2,7 @@
 
 턴을 여는 쪽(F7)은 아직 없다 — 여기서는 가짜 턴 id 로 기반을 고정한다:
 
-- 레코드: 턴에 속한 런의 history 레코드에만 ``origin_turn`` 이 붙는다(스레드별). 턴 없는 기록은 키가 없다.
+- 레코드: 턴에 속한 런의 레코드(캐시·history)에만 ``origin_turn`` 이 붙는다(스레드별). 턴 없는 기록은 키가 없다.
 - 턴 id: ``t-N`` 은 요청·배달과 같은 번호 공간이고(D1), 재개하면 기록에서 번호를 이어받아 겹치지 않는다.
 - 재개: 기록의 ``origin_turn`` 은 다시 열어도 남고 모델에게 가는 메시지에는 실리지 않는다.
 - 우편: 요청의 턴이 그 줄에 적히고, 회신은 갚는 길(명시 회신·답 없음·지워진 요청)과 무관하게 그 턴 앞으로 간다.
@@ -40,7 +40,7 @@ def _records(session_dir: Path) -> list[dict]:
 
 
 class TestSerialPathUnchanged:
-    """턴 없는 기록은 HEAD 와 같다 — 키 자체가 없다. 턴의 표시는 history 파일에만 붙는다."""
+    """턴 없는 기록은 HEAD 와 같다 — 키 자체가 없다. 턴의 표시는 레코드에 붙고 모델에게 가는 메시지에는 실리지 않는다."""
 
     def test_records_outside_a_turn_carry_no_origin_turn_key(self, tmp_path):
         ctx = ContextManager(tmp_path / "s")
@@ -54,18 +54,20 @@ class TestSerialPathUnchanged:
             ctx.add({"role": "user", "content": "hello"})
         assert "origin_turn" not in _records(tmp_path / "s")[0]
 
-    def test_cache_and_llm_messages_are_untouched(self, tmp_path):
+    def test_the_cache_carries_the_turn_and_llm_messages_do_not(self, tmp_path):
+        """레코드(캐시)는 턴을 든다 — 재개한 캐시가 history 에서 읽어 드는 것과 같다(여러 턴이 쓰는 컨텍스트에서 자기
+        턴의 것을 가르는 표지). 모델에게 가는 메시지에는 실리지 않는다."""
         ctx = ContextManager(tmp_path / "s")
         user = {"role": "user", "content": "hello"}
         with ctx.turn_scope("t-1"):
             returned = ctx.add(user)
             ctx.add({"role": "assistant", "content": "hi"})
-        # 넘긴 dict·돌려받은 dict·캐시·모델 메시지 어디에도 없다 — history 파일에만 있다
-        assert user == {"role": "user", "content": "hello"}
-        assert "origin_turn" not in returned
-        assert all("origin_turn" not in m for m in ctx.get_raw_messages())
+        assert returned is user and user["origin_turn"] == "t-1"
+        assert [m["origin_turn"] for m in ctx.get_raw_messages()] == ["t-1", "t-1"]
         assert "origin_turn" not in json.dumps(ctx.get_messages())
         assert [r["origin_turn"] for r in _records(tmp_path / "s")] == ["t-1", "t-1"]
+        resumed = ContextManager(tmp_path / "s", resume=True)
+        assert [m["origin_turn"] for m in resumed.get_raw_messages()] == ["t-1", "t-1"]
 
     def test_no_turn_leaves_the_ctx_alone(self):
         """턴 없는 런은 ctx 를 건드리지 않는다 — ``turn_scope`` 가 없는 ctx(테스트 더미·헤드리스)도 그대로 돈다."""

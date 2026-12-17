@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -260,6 +261,65 @@ class TestRestore:
         assert [m for _, m in s.log(path="src/a.py")] == ["edit", "session start"]
         assert s.log(path="never.txt") == []
         assert s.label(s.head()) == "delete"
+
+
+class TestRestoreHoldsTheIndexLock:
+    """복원은 실제 색인을 쓴다(``checkout <커밋> -- <경로>``) — 체크포인트와 같은 락 안에서 (R15, 병렬 턴의 전제). 락
+    밖이면 한 턴의 체크포인트(``add``·``commit``)와 다른 턴의 복원이 한 색인을 동시에 고친다.
+
+    이 테스트가 락을 쥔 동안 다른 스레드의 복원은 ``checkout`` 에 닿지 못한다 — 락을 기다리기 시작한 것(또는 락 없이
+    끝난 것)을 Event 로 알고 나서 놓는다. 기다림마다 시한이 있다."""
+
+    _BOUND = 10
+
+    @pytest.mark.parametrize("explicit", [False, True])
+    def test_checkout_waits_for_a_running_checkpoint(self, ws, explicit):
+        s = _store(ws)
+        first = s.head()
+        (ws / "main.db-wal").write_bytes(b"corrupted")
+        s.checkpoint("after damage", force=True)
+        progressed = threading.Event()  # 복원이 락을 기다리기 시작했거나 끝났다
+        held = threading.Event()  # 이 테스트가 락을 쥐고 있다
+
+        class Watched:
+            def __init__(self, real) -> None:
+                self.real = real
+
+            def __enter__(self):
+                progressed.set()
+                return self.real.__enter__()
+
+            def __exit__(self, *exc):
+                return self.real.__exit__(*exc)
+
+        real_lock = s._lock
+        s._lock = Watched(real_lock)
+        checkouts: list[bool] = []
+        git = s._git
+
+        def watched_git(*args, **kw):
+            if args[:1] == ("checkout",):
+                checkouts.append(held.is_set())
+            return git(*args, **kw)
+
+        s._git = watched_git
+        out: list = []
+
+        def restore() -> None:
+            out.append(s.restore("main.db-wal", at=first if explicit else None))
+            progressed.set()
+
+        with real_lock:
+            held.set()
+            t = threading.Thread(target=restore)
+            t.start()
+            assert progressed.wait(self._BOUND)
+            held.clear()
+        t.join(self._BOUND)
+        assert not t.is_alive()
+        assert checkouts == [False]  # 락을 쥔 동안에는 색인을 고치지 않았다
+        assert out[0][0] is True, out
+        assert (ws / "main.db-wal").read_bytes() == b"wal-bytes"
 
 
 class TestSessionBoundary:

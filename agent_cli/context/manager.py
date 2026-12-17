@@ -244,6 +244,32 @@ class CompactResult:
         return self.after < self.before
 
 
+@dataclass
+class _TurnSlot:
+    """한 턴이 컨텍스트에 두는 자기 칸 — 여러 턴이 한 컨텍스트에 함께 쓸 때 서로 덮으면 안 되는 것 (병렬 턴의 전제).
+
+    턴 구간(`ContextManager.turn_scope`)이 열려 있는 동안 살고, 그 구간의 스레드가 읽고 쓴다. 턴 밖의 일(직렬·부팅)은
+    컨텍스트의 칸 하나(``ContextManager._slot``)를 쓴다 — 직렬에는 그것뿐이라 칸을 나누기 전과 같다."""
+
+    #: 레코드에 찍는 LLM 턴 번호 — 루프가 턴 경계마다 적는다(`set_turn`). 0 은 런을 연 질의.
+    turn: int = 0
+    #: 요청 꼬리의 세션 상태 — 루프가 호출마다 적는다(`set_session_state`). 컨텍스트는 짓지도 저장하지도 않는다.
+    session_state: str = ""
+    #: 이 칸에서 마지막으로 붙인 레코드의 history 서수 (`own_last_ordinal`)
+    last_ordinal: int | None = None
+    #: 압축을 부른 루프의 요약기와 경계 요청의 방 (`set_compactor`)
+    compactor: Callable[..., str] | None = None
+    boundary_room: Callable[[], int] | None = None
+    #: 압축이 내보낼 매체의 설명 (`set_describer`)
+    describer: Callable[[list], dict] | None = None
+    #: 압축 기록 — TurnRecorder (`set_recorder`)
+    recorder: object | None = None
+    #: 그 루프의 미답 요청 id (`set_open_requests`) — 압축 핀은 살아 있는 모든 칸의 합이다(`_pinned_indices`)
+    open_requests: Callable[[], Iterable[str]] | None = None
+    #: 이 칸을 쓰는 열린 턴 구간 수 — 0 이 되면 칸을 거둔다
+    holders: int = 0
+
+
 class ContextManager:
     """Conversation history with token-budget compaction + persistence.
 
@@ -369,19 +395,14 @@ class ContextManager:
         self._nl_cache: list[dict] | None = []
         self._history_path = self.session_dir / "history.jsonl"
         self._compaction_path = self.session_dir / "compaction.json"
-        # Current LLM turn — stamped onto each history.jsonl record's retrieval
-        # `turn` field so history can range/group by turn. The loop sets
-        # it at each turn boundary; 0 covers the run-starting query.
-        self._current_turn: int = 0
-        # 기록하는 스레드의 턴(``t-N``, F6 — `turn_scope`). 스레드마다 따로다: 턴 하나는 스레드 하나에서 돌고 여러
-        # 턴이 이 컨텍스트를 함께 쓸 수 있다(``_current_turn`` 처럼 한 자리면 레코드끼리 섞인다).
+        # 칸 (`_TurnSlot`) — LLM 턴 번호(history 레코드의 retrieval `turn`), 요청 꼬리의 세션 상태, 마지막으로 붙인
+        # 레코드의 서수, 압축 콜백·기록기, 미답 요청 핀. 턴 밖의 일은 ``_slot`` 하나를 쓰고, 턴 구간(`turn_scope`)은 열려
+        # 있는 동안 자기 칸을 ``_turn_slots`` 에 둔다 — 여러 턴이 이 컨텍스트를 함께 써도 서로의 칸을 덮지 않는다.
+        # ``_turn_slots`` 는 ``_lock`` 안에서만 바뀐다.
+        self._slot = _TurnSlot()
+        self._turn_slots: dict[str, _TurnSlot] = {}
+        # 기록하는 스레드의 턴(``t-N``, F6 — `turn_scope`). 스레드마다 따로다: 턴 하나는 스레드 하나에서 돈다.
         self._turn_local = threading.local()
-
-        # Volatile session-state block, re-set by the loop before each call and
-        # appended to the last message at feed time. Storage only — this object
-        # never builds it (it has no turn counter or agent registry) and never
-        # persists it.
-        self._session_state: str = ""
 
         # Compaction state. ``_summary`` empty until first compaction
         # completes. ``_dynamic_start_index`` tracks how many history
@@ -400,27 +421,12 @@ class ContextManager:
         self._last_summary_shape: str = ""
         self._last_shape_fallback: str = ""
         self._dynamic_start_index: int = 0
-        # 미답 사용자 요청의 id 를 돌려주는 콜백 (v10.41.0) — 그 요청의 user
-        # 레코드는 압축·FIFO 에서 **원문 그대로** 남긴다. 루프가 등록한다
-        # (`LoopState.ledger.request_ids`); 없으면 핀도 없다.
-        self._open_requests: Callable[[], Iterable[str]] | None = None
 
         # Compaction can be disabled via the constructor flag, which the
         # ``AgentLoop`` plumbs from its own constructor argument.
+        # 요약기·설명·기록기·핀은 AgentLoop 가 칸에 붙인다(`set_compactor` 등) — 없어도 된다: 단위 테스트는 루프 없이
+        # ContextManager 를 돌린다.
         self._compaction_enabled = compaction_enabled
-
-        # Injected by AgentLoop after construction. ``_compactor_callback``
-        # = function ``(messages) -> summary text``; ``_recorder`` =
-        # TurnRecorder (or None for headless paths). Both stay optional
-        # so unit tests can drive ContextManager without a full loop.
-        self._compactor_callback: Callable[..., str] | None = None
-        # 압축이 내보낼 매체의 설명을 만드는 콜백 (영상 입력 4단계 (b), §18) — 루프가 붙인다(`set_describer`).
-        # 없으면(테스트·옛 호출자) 압축은 설명 호출을 하지 않는다.
-        self._describer: Callable[[list], dict] | None = None
-        # 경계 모양 (v10.123.0): 요청 머리를 아는 쪽(루프)이 경계 messages 가 쓸 수
-        # 있는 토큰을 알려 준다. None 이면 경계 모양을 쓰지 않는다(전사 모양만).
-        self._boundary_room: Callable[[], int] | None = None
-        self._recorder = None
 
         self.session_dir.mkdir(parents=True, exist_ok=True)
 
@@ -438,11 +444,15 @@ class ContextManager:
                 self._restore_cache()
 
     # ── Public API ────────────────────────────────────
+    # 콜백 넷(``set_describer``·``set_compactor``·``set_recorder``·``set_open_requests``)은 부른 스레드의 칸에 붙는다 —
+    # 턴 구간 안이면 그 턴의 칸, 밖이면 컨텍스트의 칸. 압축은 부른 스레드의 칸에서 꺼내 쓰므로 한 턴의 압축이 다른 턴
+    # 루프의 요약기·설명(그 루프의 호출별 상태와 정지)·기록기를 빌리지 않는다. 핀만은 모든 칸의 합이다.
 
     def set_describer(self, callback: Callable[[list], dict] | None) -> None:
         """압축이 내보낼 매체의 설명을 만드는 콜백 — ``callback(refs)`` 는 `MediaRef` 목록을 받아 설명을 만들고
-        기록에 적는다(`LLMCaller.describe_media`). AgentLoop 가 `set_compactor` 와 함께 붙인다."""
-        self._describer = callback
+        기록에 적는다(`LLMCaller.describe_media`). AgentLoop 가 `set_compactor` 와 함께 붙인다. 없으면(테스트·옛 호출자)
+        압축은 설명 호출을 하지 않는다."""
+        self._turn_slot().describer = callback
 
     def set_compactor(
         self,
@@ -458,8 +468,9 @@ class ContextManager:
         이쪽(``_compact``)이 고른다. ``boundary_room`` 은 경계 요청의 messages 가 쓸 수
         있는 토큰(창 − system·tools − 출력 상한)을 돌려준다; 주어질 때만 경계 모양을
         먼저 시도한다. 없으면(테스트의 가짜 요약기) 전사 모양만 — 종전 그대로."""
-        self._compactor_callback = callback
-        self._boundary_room = boundary_room if callback is not None else None
+        slot = self._turn_slot()
+        slot.compactor = callback
+        slot.boundary_room = boundary_room if callback is not None else None
 
     def set_media_viewers(self, tools: list[str]) -> None:
         """매체를 다시 보는 도구 이름들(`view_image`·`view_video` 가운데 그 루프에 있는 것) — 루프가 시작할 때
@@ -472,7 +483,7 @@ class ContextManager:
     def set_recorder(self, recorder) -> None:
         """Register a TurnRecorder instance for compaction event logging
         (NFR-CC-6). May be ``None`` (headless / no session)."""
-        self._recorder = recorder
+        self._turn_slot().recorder = recorder
 
     def set_open_requests(self, callback: Callable[[], Iterable[str]]) -> None:
         """미답 사용자 요청 id 를 돌려주는 콜백 등록 (v10.41.0). 압축·FIFO 는
@@ -480,17 +491,22 @@ class ContextManager:
         않는다 — 요청 본문은 history 에만 있고 꼬리 ``## Open Requests`` 는 앞
         120자뿐이라, 요약기에 맡기면 오래 미답인 요청이 흐려졌다. 답하고 나면
         목록에서 빠지니 다음 압축 때 자연히 잘린다."""
-        self._open_requests = callback
+        self._turn_slot().open_requests = callback
 
     def _pinned_indices(self) -> set[int]:
-        """지금 자르면 안 되는 캐시 인덱스 — 미답 요청의 user 레코드.
+        """지금 자르면 안 되는 캐시 인덱스 — 미답 요청의 user 레코드. 열린 칸 모두의 요청이다: 캐시는 함께 쓰므로 한
+        턴의 압축이 다른 턴의 미답 요청을 자르면 안 된다. 부르는 쪽이 ``_lock`` 을 쥔다(칸 목록이 그 안에서만 바뀐다).
 
         요약 상한(``_SUMMARY_CHAR_CAP``)보다 큰 요청은 핀하지 않는다: 원문
         보존은 요약보다 쌀 때만 뜻이 있고, 붙여넣은 로그 같은 거대 요청을
         영구히 들고 있으면 나머지 작업 맥락이 그만큼 밀려난다."""
-        if self._open_requests is None:
-            return set()
-        ids = {str(i) for i in self._open_requests()}
+        sources = [self._slot, *self._turn_slots.values()]
+        ids = {
+            str(i)
+            for slot in sources
+            if slot.open_requests is not None
+            for i in slot.open_requests()
+        }
         if not ids:
             return set()
         cap = _SUMMARY_CHAR_CAP // 4
@@ -533,10 +549,18 @@ class ContextManager:
 
         레코드는 저마다 다른 객체여야 한다 — 이미 붙인 dict 를 다시 붙이지 않는다. 압축 커밋은 내보낼 레코드를
         동일성(``id``)으로 가리므로(``_compact`` 3단계) 같은 객체가 두 자리에 있으면 남길 자리까지 함께 빠진다.
+
+        턴 구간 안이면 레코드에 그 턴(``origin_turn``)을 단다 — 넘긴 dict 그대로(재개한 캐시는 history 에서 읽어 이미
+        든다). 한 컨텍스트를 여러 턴이 쓸 때 자기 턴의 것만 접고(`fold_resolved_interventions`) 읽는(`records_since`)
+        표지다. 모델에게 가는 메시지에는 실리지 않는다(렌더는 이 키를 보지 않는다).
         """
+        origin = self._origin()
+        if origin:
+            message["origin_turn"] = origin
         msg_tokens = self._scaled_tokens(message)  # 실측 앵커와 같은 척도
         self._cache.append(message)
         self._cache_hidx.append(self._history_ordinal)  # P0-8a: history 정렬
+        self._turn_slot().last_ordinal = self._history_ordinal
         self._history_ordinal += 1
         self.last_added_at = time.time()
         # Incremental render: keep the natural-language mirror in step so
@@ -572,12 +596,17 @@ class ContextManager:
     @_locked
     def records_since(self, ordinal: int) -> list[dict]:
         """서수 ``ordinal`` 부터 ``add`` 된 캐시 레코드들(순서대로) — 한 턴이 기록한 것을
-        턴 끝에 읽는다 (v10.120.0, StaleGuard). 뒤에서부터 훑어 그 턴 몫만 본다."""
+        턴 끝에 읽는다 (v10.120.0, StaleGuard). 뒤에서부터 훑어 그 턴 몫만 본다.
+
+        부른 스레드의 턴의 것만이다 — 턴 구간 안이면 그 턴의 레코드(사이에 다른 턴의 레코드가 끼어 있어도 건너뛴다),
+        밖이면 턴 없는 레코드. 직렬은 모든 레코드가 턴 없는 것이라 거르는 것이 없다."""
+        origin = self._origin()
         out: list[dict] = []
         for msg, hidx in zip(reversed(self._cache), reversed(self._cache_hidx)):
             if hidx < ordinal:
                 break
-            out.append(msg)
+            if msg.get("origin_turn", "") == origin:
+                out.append(msg)
         out.reverse()
         return out
 
@@ -589,9 +618,16 @@ class ContextManager:
 
     @property
     def last_ordinal(self) -> int | None:
-        """마지막으로 ``add`` 된 레코드의 history 서수 (없으면 None) — 레코드
-        뒤에 그려지는 카드(관찰)용."""
+        """마지막으로 ``add`` 된 레코드의 history 서수 (없으면 None) — 누가 붙였든. 레코드 뒤에 그리는 카드는
+        :attr:`own_last_ordinal` 을 쓴다(여러 턴이 쓰면 이것은 다른 턴의 레코드일 수 있다)."""
         return self._history_ordinal - 1 if self._history_ordinal else None
+
+    @property
+    def own_last_ordinal(self) -> int | None:
+        """부른 스레드의 턴이 마지막으로 붙인 레코드의 history 서수 (없으면 None) — 자기 레코드 **뒤에** 그리는
+        카드(관찰·중단 기록·받은 우편·장부 행)용. 턴 구간 밖이면 턴 밖에서 마지막으로 붙인 것이라 직렬에서는
+        :attr:`last_ordinal` 과 같다(재개한 컨텍스트의 마지막 레코드도 턴 밖의 것으로 친다 — `_restore_cache`)."""
+        return self._turn_slot().last_ordinal
 
     #: 마지막 ``add`` 의 시각 (0.0 = 아직 없음, v10.79.0) — `wait` 중간 깨우기가
     #: 에이전트 줄의 "last one 40s ago" 에 쓴다. 락 없는 근사값(`snapshot()` 의
@@ -600,21 +636,45 @@ class ContextManager:
 
     def set_turn(self, turn: int) -> None:
         """Set the current LLM turn index. The loop calls this at each turn
-        boundary so subsequent history records carry the right ``turn``."""
-        self._current_turn = turn
+        boundary so subsequent history records carry the right ``turn``.
+        부른 스레드의 칸에 적는다 — 동시 턴의 레코드가 서로의 번호를 달지 않는다."""
+        self._turn_slot().turn = turn
 
     @contextmanager
     def turn_scope(self, origin_turn: str) -> Iterator[None]:
-        """이 스레드가 이 구간에서 남기는 history 레코드에 ``origin_turn`` 을 단다 (F6) — 런 하나를 감싼다
-        (`AgentLoop.run`, 루프 밖 명령은 `try_dispatch_agent_or_skill`). 스레드마다 따로이고, 겹쳐 열면(같은 ctx 를 쓰는
-        스킬 런) 안쪽이 끝날 때 바깥 값으로 돌아간다. 빈 값은 키를 쓰지 않는다. history 파일에만 붙는다 — 캐시와
-        모델에게 가는 메시지는 그대로다."""
+        """이 스레드가 이 구간에서 남기는 레코드에 ``origin_turn`` 을 단다 (F6) — 런 하나를 감싼다
+        (`AgentLoop.run`, 루프 밖 명령은 `try_dispatch_agent_or_skill`). 스레드마다 따로이고, 겹쳐 열면 안쪽이 끝날 때
+        바깥 값으로 돌아간다. 빈 값은 키를 쓰지 않는다. 레코드(캐시·history)에 붙고 모델에게 가는 메시지에는
+        실리지 않는다.
+
+        구간이 열려 있는 동안 그 턴의 칸(`_TurnSlot`)이 선다 — 이 스레드의 `set_turn`·`set_session_state`·콜백 등록과
+        기록이 그 칸을 쓴다. 같은 턴의 구간이 여럿 열리면(다른 스레드) 칸 하나를 같이 쓰고 마지막 구간이 닫힐 때
+        거둔다. 같은 턴을 겹쳐 연 안쪽 구간은 바깥의 칸을 그대로 쓴다."""
         previous = getattr(self._turn_local, "origin_turn", "")
+        enters = bool(origin_turn) and origin_turn != previous
+        if enters:
+            with self._lock:
+                slot = self._turn_slots.setdefault(origin_turn, _TurnSlot())
+                slot.holders += 1
         self._turn_local.origin_turn = origin_turn
         try:
             yield
         finally:
             self._turn_local.origin_turn = previous
+            if enters:
+                with self._lock:
+                    slot.holders -= 1
+                    if not slot.holders:
+                        del self._turn_slots[origin_turn]
+
+    def _origin(self) -> str:
+        """부른 스레드가 지금 든 턴(``t-N``) — 턴 구간 밖이면 빈 문자열."""
+        return getattr(self._turn_local, "origin_turn", "")
+
+    def _turn_slot(self) -> _TurnSlot:
+        """부른 스레드의 칸 — 턴 구간 안이면 그 턴의 것, 밖이면 컨텍스트의 것(직렬은 언제나 이것)."""
+        origin = self._origin()
+        return self._turn_slots[origin] if origin else self._slot
 
     @property
     def token_ratio(self) -> float | None:
@@ -723,8 +783,9 @@ class ContextManager:
         # user request is exactly when the memory index and the agent roster
         # matter most). Last, so the volatile state is the true tail: strongest
         # recency, and zero KV-prefix cost (see prompts/session_state.py).
-        if self._session_state:
-            tail += "\n\n" + self._session_state
+        state = self._turn_slot().session_state
+        if state:
+            tail += "\n\n" + state
         if tail and result and result[-1].get("role") == "tool":
             # 서버 파싱 방언: 꼬리는 도구 결과가 아니라 하니스의 말 — `tool` 뒤에
             # user 메시지로 따로 둔다 (OpenAI 규격상 허용; 종전엔 본문 끝에 붙여
@@ -851,8 +912,9 @@ class ContextManager:
     def set_session_state(self, text: str) -> None:
         """Set the session-state block appended to the last message by
         :meth:`get_messages`. Called by the loop each turn (it owns the turn
-        counter / agent registry); ``""`` disables it. Never persisted."""
-        self._session_state = text or ""
+        counter / agent registry); ``""`` disables it. Never persisted.
+        부른 스레드의 칸에 적는다 — 동시 턴은 서로의 꼬리를 싣지 않는다(적고 곧 `get_messages` 하는 것이 한 스레드다)."""
+        self._turn_slot().session_state = text or ""
 
     @_locked
     def record_on_media(self, field: str, values: dict[str, str]) -> None:
@@ -1008,7 +1070,7 @@ class ContextManager:
             if self._cache_tokens <= target_tokens:
                 return
             # Compaction disabled (CLI flag or env): skip directly to FIFO.
-            if not self._compaction_enabled or self._compactor_callback is None:
+            if not self._compaction_enabled or self._turn_slot().compactor is None:
                 self._evict_fifo(target_tokens)
                 return
 
@@ -1043,7 +1105,7 @@ class ContextManager:
         요약하는 동안 다른 스레드가 붙이거나 뺀 레코드는 세지 않는다.
         """
         before = self._cache_tokens
-        if not self._compaction_enabled or self._compactor_callback is None:
+        if not self._compaction_enabled or self._turn_slot().compactor is None:
             return CompactResult(before, before, disabled=True)
         try:
             tokens = self._compact()
@@ -1196,8 +1258,9 @@ class ContextManager:
             ):
                 fallback_used = True
 
-            if self._recorder is not None:
-                self._recorder.record_compaction(
+            recorder = self._turn_slot().recorder
+            if recorder is not None:
+                recorder.record_compaction(
                     tokens_before=tokens[0],
                     tokens_after=tokens[1],
                     evicted_count=len(evict_set),
@@ -1226,7 +1289,7 @@ class ContextManager:
         경계 모양을 버리는 경우: 요청이 창을 넘을 추정(``too_large``), 호출 예외·
         비정상 종료(``error: …``), 빈 본문(``empty`` — native_fc 에서 도구 호출만 한
         응답 포함), 제목이 두 개 미만(``not_summary`` — 과제를 이어 한 응답)."""
-        if self._boundary_room is not None:
+        if self._turn_slot().boundary_room is not None:
             summary, reason = self._try_boundary(evict_set)
             if summary is not None:
                 info["shape"] = "boundary"
@@ -1254,13 +1317,13 @@ class ContextManager:
             return None, "no_prefix"
         messages, est = built
         try:
-            room = int(self._boundary_room())
+            room = int(self._turn_slot().boundary_room())
         except Exception as e:  # 방을 못 재면 경계 모양을 쓰지 않는다
             return None, _short_reason(f"error: room: {e}")
         if est > room:
             return None, f"too_large: ~{est} > {room} tokens"
         try:
-            text = self._compactor_callback(messages, shape="boundary")
+            text = self._turn_slot().compactor(messages, shape="boundary")
         except Exception as e:
             return None, _short_reason(f"error: {e}")
         if not isinstance(text, str) or not text.strip():
@@ -1293,7 +1356,8 @@ class ContextManager:
         """압축이 내보낼 매체에 설명을 만든다 (영상 입력 4단계 (b), §18) — 내보내기 **직전**, 요약 전에. 설명이 없고
         막히지 않은 매체(볼 수 있는지·같은 sha 한 번·실패 기억은 설명 콜백이 판정). 적힌 설명은 레코드에 제자리로
         들어가(`record_on_media`) 곧이어 짓는 목록 줄(`_evicted_media`)에 실린다."""
-        if self._describer is None:
+        describer = self._turn_slot().describer
+        if describer is None:
             return
         with self._lock:  # 레코드의 매체 칸은 다른 스레드가 제자리에서 고친다 — 읽기만 락 안, 설명 호출은 밖
             refs = [
@@ -1305,7 +1369,7 @@ class ContextManager:
                 and not r.get("description")
             ]
         if refs:
-            self._describer(refs)
+            describer(refs)
 
     def _transcript_input(self, evict_set: list[dict]) -> list[dict]:
         """전사 모양의 요약 입력 — 축출 구간을 발췌 전사 한 user 메시지로 (종전 그대로)."""
@@ -1498,10 +1562,11 @@ class ContextManager:
         empty/non-string return."""
         if not messages:
             return ""
-        if self._compactor_callback is None:
+        compactor = self._turn_slot().compactor
+        if compactor is None:
             raise CompactionError("no compactor callback registered")
         try:
-            summary = self._compactor_callback(messages)
+            summary = compactor(messages)
         except Exception as e:
             raise CompactionError(f"summariser raised: {e}") from e
         if not isinstance(summary, str) or not summary.strip():
@@ -1595,7 +1660,7 @@ class ContextManager:
             before_ordinal = self._history_ordinal
 
         # 1) Compact first — summarise the oldest slice if possible.
-        if self._compaction_enabled and self._compactor_callback is not None:
+        if self._compaction_enabled and self._turn_slot().compactor is not None:
             try:
                 self._compact()
             except CompactionError as e:
@@ -1662,6 +1727,14 @@ class ContextManager:
         - 연속 실패: 새 형식 개입을 붙이기 직전에도 dispatcher 가 같은 live
           호출을 한다(v10.2.3) — 컨텍스트에는 항상 최신 개입 1개만. resume 은
           "뒤에 더 새로운 개입이 있음" 을 해소로 보아 같은 뷰로 수렴한다.
+        - 턴: 개입은 그것을 남긴 턴(레코드의 ``origin_turn``)의 것이다. live 는 아직 열린 다른 턴의 개입은 접지 않는다 —
+          그 턴의 모델이 다음 호출에서 읽을 교정이다. 부른 턴의 것과 끝난 턴(열린 칸이 없는 턴, 턴 없음 포함)의 남은
+          것은 접는다(직렬에서 다음 런의 성공이 앞 런의 남은 개입을 접는 것과 같다). 직전 실패 emission 은 그 개입과
+          같은 턴의 것일 때만 함께 접는다. resume 은 열린 턴이 없으니 모두 끝난 턴의 것으로 보고 뒤에 해소하는 레코드가
+          있는 개입을 접는다. live 는 접기가 불릴 때(성공 직후·새 개입 직전)만 접으므로, resume 과 같은 뷰는 열린 턴이
+          모두 닫히고 **그 뒤 다음 접기가 돈 뒤**다 — 그 전까지 live 는 성공 없이 끝난 턴의 남은 쌍을 들고 있다(그 턴이
+          열려 있는 동안 다른 턴이 성공했으면 resume 은 그 쌍을 이미 접는다). 직렬은 모든 레코드가 턴 없는 것이라 종전과
+          같다.
         반환: 접은 레코드 수.
         """
         if assume_tail_resolved:
@@ -1670,16 +1743,22 @@ class ContextManager:
             # 접는다("성공 궤적만" 의미론; 개별 해소-증거 판정 불필요 —
             # 호출 시점 자체가 해소 신호). B1 루프 넛지(v10.32.0)도 같이
             # 접되 그 앞 레코드는 실행된 호출의 관찰이라 넛지만 뺀다.
+            mine = self._origin()
             idxs = []
             for i, rec in enumerate(self._cache):
-                if is_folding_intervention(rec):
-                    idxs.append(i)
-                    if (
-                        is_format_intervention(rec)
-                        and i > 0
-                        and self._cache[i - 1].get("role") == "assistant"
-                    ):
-                        idxs.append(i - 1)
+                if not is_folding_intervention(rec):
+                    continue
+                turn = rec.get("origin_turn", "")
+                if turn != mine and turn in self._turn_slots:
+                    continue  # 아직 열린 다른 턴의 교정
+                idxs.append(i)
+                if (
+                    is_format_intervention(rec)
+                    and i > 0
+                    and self._cache[i - 1].get("role") == "assistant"
+                    and self._cache[i - 1].get("origin_turn", "") == turn
+                ):
+                    idxs.append(i - 1)
             idxs = sorted(set(idxs), reverse=True)
         else:
             # resume 경로: 레코드-기반 재판정(개입 뒤 ops-보유 assistant 존재)
@@ -1808,15 +1887,17 @@ class ContextManager:
         Additive — round-trip fields (role/thought/ops/content/tool/success)
         are preserved verbatim (resume/compaction read them unchanged); we ADD
         ``kind``/``turn``/``ts``/``tools``/``text`` (and pass ``author``
-        through; ``origin_turn`` only inside a :meth:`turn_scope`) so queries no longer guess via the "Observation:" / "[nick]:"
-        prefix conventions. The cache / LLM path is untouched (this is the file
-        write only)."""
+        through; ``origin_turn``, which :meth:`add` stamps inside a
+        :meth:`turn_scope`, moves right after ``turn``) so queries no longer
+        guess via the "Observation:" / "[nick]:" prefix conventions. The
+        cache / LLM path is untouched (this is the file write only)."""
         kind, tools, text = _classify_record(message)
         record = dict(message)
+        # 그 레코드를 남긴 턴 (F6) — ``add`` 가 레코드에 단 것을 ``turn`` 바로 뒤로 옮긴다. 턴 없이 도는 기록(직렬)에는
+        # 키가 없다
+        origin_turn = record.pop("origin_turn", "")
         record["kind"] = kind
-        record["turn"] = self._current_turn
-        # 그 레코드를 남긴 턴 (F6) — 턴 없이 도는 기록(직렬)에는 키가 없다
-        origin_turn = getattr(self._turn_local, "origin_turn", "")
+        record["turn"] = self._turn_slot().turn
         if origin_turn:
             record["origin_turn"] = origin_turn
         record["ts"] = _now_iso()
@@ -1898,6 +1979,8 @@ class ContextManager:
         # P0-8a: 캐시는 history 와 연속이므로 서수 = 구간 range.
         self._cache_hidx = list(range(start, len(messages)))
         self._history_ordinal = len(messages)
+        # 재개한 레코드는 턴 밖에서 붙인 것으로 친다 — 직렬에서 ``own_last_ordinal`` 이 ``last_ordinal`` 과 같게
+        self._slot.last_ordinal = self.last_ordinal
         self._dynamic_start_index = start
         self._cache_tokens = self._sum_tokens(self._cache)
         # fold 재적용 (v4.51.0): live 가 접은 뷰를 레코드-기반 재판정으로

@@ -646,7 +646,7 @@ def wire_session(
             0,
             tool_name="interrupt",
             success=False,
-            hidx=spec.ctx.last_ordinal,
+            hidx=spec.ctx.own_last_ordinal,
         )
     revived, auto = wire_agent_mail(
         registry, on_mail_notice=on_mail_notice, parent_ctx=spec.ctx

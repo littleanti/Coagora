@@ -154,7 +154,9 @@ class Ledger:
         return tuple(dict(r) for r in self.requests)
 
     def request_ids(self) -> list[str]:
-        return [str(r.get("id")) for r in self.requests]
+        """열린 요청의 id. 다른 턴의 스레드도 읽는다(그 턴의 압축이 거는 핀 — `ContextManager._pinned_indices`) —
+        목록을 한 번에 복사해 읽어, 그 사이 이 루프가 정산(``requests[:] = ...``)해도 반쯤 바뀐 목록을 훑지 않는다."""
+        return [str(r.get("id")) for r in list(self.requests)]
 
     def pin_ids(self) -> list[str]:
         """압축 핀을 걸 id — 열린 항목 전부. 그 원문 레코드가 같은 id 를

@@ -191,13 +191,35 @@ class Seen:
     """루프 하나가 본(또는 만든) 파일 판본 — 락 키 → 지문(내용 바이트의 sha256). 락이 켜졌을 때만 만든다.
 
     ``loop`` 은 관문의 기록에서 이 루프를 가르는 번호, ``since`` 는 만들 때의 관문 번호다 — 그 뒤에 끝난 W·X 만
-    "이 루프가 시작한 뒤" 다. 그 루프의 스레드만 고친다."""
+    "이 루프가 시작한 뒤" 다. 그 루프의 스레드만 고친다 — 다른 스레드는 ``_lock`` 안에서 갈라 내고(:meth:`fork`)
+    합칠(:meth:`join`) 뿐이다."""
 
     def __init__(self) -> None:
         with _lock:
             self.loop = next(_loop_ids)
             self.since = _seq
         self.files: dict[str, str] = {}
+
+    def fork(self) -> Seen:
+        """한 대화의 병렬 턴 하나가 쓸 기록 — 이 기록(대화의 것)이 아는 판본과 ``since`` 를 이어받은 **다른 루프**다.
+
+        다른 루프라서 같은 대화의 동시 턴끼리도 서로의 쓰기·배타 효과가 "남의 것" 이 된다(한 기록을 같이 쓰면 한 턴이
+        옮긴 판본으로 다른 턴의 낡은 덮어쓰기가 통과한다). 판본을 이어받아 앞서 끝난 턴들이 본 파일은 그대로 알고,
+        ``since`` 를 이어받아 대화가 시작한 뒤 남이 쓴 것은 지금처럼 거절한다. 앞서 끝난 턴이 ``write_file`` 등으로 쓴
+        경로는 그 판본이 합쳐져(:meth:`join`) 그대로 통과한다. 한 번 거절되는 것은 앞서 끝난 턴이 배타 효과(X — 셸)를
+        낸 뒤, 이 기록에 판본이 없는(이어받지도 이 턴이 읽지도 않은) 기존 파일의 첫 덮어쓰기다 — 그 X 는 이 턴에게 남의
+        것이다(직렬에서는 같은 루프의 X 라 통과한다. 안전한 쪽)."""
+        child = Seen()
+        with _lock:
+            child.since = self.since
+            child.files = dict(self.files)
+        return child
+
+    def join(self, child: Seen) -> None:
+        """턴이 끝났다 — 그 턴(:meth:`fork` 로 갈라 낸 기록)이 기록한 판본을 대화의 기록에 합친다. 같은 경로는 나중에
+        합친 것이 이긴다: 그 판본이 지금 디스크와 다르면 다음 턴의 덮어쓰기가 한 번 거절될 뿐이다(안전한 쪽)."""
+        with _lock:
+            self.files.update(child.files)
 
 
 def fingerprint(path: str, data: bytes | None = None) -> str | None:

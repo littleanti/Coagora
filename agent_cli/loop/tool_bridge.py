@@ -99,13 +99,23 @@ class ToolBridge:
         self._run_ctx_cache: RunContext | None = None
         #: 이 루프가 본 파일 판본의 기록 — 락이 켜졌을 때만, 종류의 것(런을 넘어 남는다). 런이 설 때 처음 만들어지게
         #: 여기서 묻는다: "이 루프가 시작한 뒤" 가 첫 도구 호출이 아니라 런의 시작부터다(``RunContext.seen``).
+        #: 턴에 속한 런은 종류의 기록에서 갈라 낸 자기 기록을 쓰고 끝날 때 합친다(`turn_ended`) — 한 대화의 동시 턴이
+        #: 기록 하나를 같이 쓰면 한 턴이 옮긴 판본으로 다른 턴의 낡은 덮어쓰기가 통과한다(`effect_lock.Seen.fork`).
         self._seen = config.kind.seen if effect_lock.get_scope() != "off" else None
+        if self._seen is not None and config.origin_turn:
+            self._seen = self._seen.fork()
         self.recent_tool_history: list[dict] = []
         #: 모델이 마지막 도구 결과를 받은 시각 — RunContext.observed_at 이 읽는다.
         self.last_observation_at: float | None = None
         #: 이 턴의 실행 기록 ``[이름, 성공, ms]`` (v10.129.0) — turns.jsonl 의 ``tools``.
         #: 디스패처가 턴마다 ``take_turn_calls`` 로 비운다. 이름만 — 인자·결과는 없다.
         self.turn_calls: list[list] = []
+
+    def turn_ended(self) -> None:
+        """런이 끝났다(`AgentLoop.run`) — 턴에 속한 런이면 그 런이 본 판본을 종류의 기록에 합친다. 턴 없는 런은
+        종류의 기록을 그대로 썼으니 할 일이 없다."""
+        if self._seen is not None and self._seen is not self.cfg.kind.seen:
+            self.cfg.kind.seen.join(self._seen)
 
     def take_turn_calls(self) -> list[list]:
         """이 턴의 실행 기록을 넘기고 비운다."""

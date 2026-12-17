@@ -2269,6 +2269,6 @@ def _append_observation(
             tool_name=tool_name,
             success=success,
             stopped=stopped,
-            hidx=getattr(ctx, "last_ordinal", None),  # 더미 ctx(테스트)는 None
+            hidx=getattr(ctx, "own_last_ordinal", None),  # 더미 ctx(테스트)는 None
             media=list(media) if media else None,
         )

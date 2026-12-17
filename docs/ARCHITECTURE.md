@@ -692,9 +692,23 @@ ContextManager 하나를 여러 스레드가 만진다 — 쓰는 쪽은 그 ctx
   요약하는 동안 캐시가 바뀌어 자리로는 가릴 수 없으므로 내보낼 레코드를 동일성으로 가린다 — 같은 객체가 두 자리에 있으면 남길 자리까지 빠진다.
 - **fork**: `fork_context_to` 의 복사가 락 안이라 history.jsonl 과 compaction.json 이 한 시점의 것이고, 부모가 덧붙이던 줄의 반쪽을 가져가지 않는다.
 - **레코드의 턴**: 턴에 속한 런(`LoopConfig.origin_turn`)은 `turn_scope(origin_turn)` 안에서 돈다(`AgentLoop.run`, 루프 밖 명령은
-  `try_dispatch_agent_or_skill` — 둘 다 `origin_turn_scope` 로, 턴이 없으면 ctx 를 건드리지 않는다). 그 구간에서 그 스레드가 남기는 history
-  레코드에 `origin_turn` 이 붙는다 — 값은 스레드별(`threading.local`)이라 여러 턴이 한 ctx 에 써도 섞이지 않는다. 캐시와 모델 메시지에는 붙지
-  않는다. `turn`(LLM 턴 번호, `set_turn`)과 노브 꼬리(`set_session_state`)는 아직 ctx 에 한 자리다.
+  `try_dispatch_agent_or_skill` — 둘 다 `origin_turn_scope` 로, 턴이 없으면 ctx 를 건드리지 않는다). 그 구간에서 그 스레드가 붙이는 레코드에
+  `origin_turn` 이 붙는다(`add` 가 레코드에 달고 history 에는 `turn` 바로 뒤에 쓴다 — 재개한 캐시도 같은 키를 든다) — 값은 스레드별
+  (`threading.local`)이라 여러 턴이 한 ctx 에 써도 섞이지 않는다. 모델 메시지에는 실리지 않는다. 턴 없는 레코드(직렬)에는 키가 없다.
+- **턴의 칸** (`_TurnSlot`): 한 ctx 를 여러 턴이 함께 쓸 때 서로 덮으면 안 되는 것 — `turn`(LLM 턴 번호, `set_turn`), 노브 꼬리(`set_session_state`),
+  그 턴이 마지막으로 붙인 서수(`own_last_ordinal`), 루프가 붙이는 콜백(`set_compactor`·`set_describer`·`set_recorder`·`set_open_requests`) — 는
+  부른 스레드의 칸에 있다. 턴 구간이 열려 있는 동안 그 턴의 칸이 서고(같은 턴의 구간이 여럿이면 하나를 같이 쓰고 마지막이 닫힐 때 거둔다),
+  턴 밖의 일은 ctx 의 칸 하나(`_slot`)를 쓴다 — 직렬은 그것뿐이다. 턴에 속한 루프는 런이 그 턴 구간을 연 뒤에 붙는다(`AgentLoop._attach_ctx`,
+  턴 없는 루프는 세울 때). 그래서 한 턴의 압축은 그 턴 루프의 요약기·설명(그 루프의 호출별 상태와 정지)·기록기를 쓴다. 압축 핀만은 열린 칸
+  모두의 열린 요청이다(`_pinned_indices` — 캐시는 함께 쓰므로 다른 턴의 미답 요청 원문도 자르지 않는다. 다른 턴의 장부는 목록을 한 번에 복사해
+  읽는다, `Ledger.request_ids`). 매체를 다시 보는 도구 이름(`set_media_viewers`)은 ctx 에 하나다.
+- **턴의 레코드만**: 레코드 뒤에 그리는 카드(관찰·중단 기록·받은 우편·장부 행)의 서수는 `own_last_ordinal` 이다(`last_ordinal` 은 누가 붙였든
+  마지막 것). `records_since` 는 부른 턴의 레코드만 돌려준다(턴 밖이면 턴 없는 것 — StaleGuard 가 턴 끝에 읽는 것). 개입 접기는 개입을 남긴 턴의
+  것이다 — live(`fold_resolved_interventions`)는 아직 열린 다른 턴의 개입(그 모델이 다음 호출에서 읽을 교정)을 남기고, 부른 턴과 끝난 턴의
+  것은 접는다. 함께 접는 직전 실패 emission 은 그 개입과 같은 턴의 것일 때만이다. 재개(`fold_resolved_intervention_indices`)는 열린 턴이
+  없으니 모두 끝난 턴의 것으로 보아 뒤에 해소하는 레코드가 있는 개입을 접는다. live 는 접기가 불릴 때(성공 직후·새 개입 직전)만 접으므로 재개와
+  같은 뷰는 열린 턴이 모두 닫히고 그 뒤 다음 접기가 돈 뒤다 — 그 전까지 live 는 성공 없이 끝난 턴의 남은 쌍을 들고 있다(그 턴이 열려 있는 동안
+  다른 턴이 성공했으면 재개는 그 쌍을 이미 접는다). 직렬은 모두 턴 없는 것이라 거르는 것이 없다.
 - **파일 덧붙이기**: `fsio.append_line` 은 같은 파일로의 덧붙이기를 **프로세스 안에서** 차례로 한다 — 경로(`abspath` 후 `casefold`)를 해시해 락
   64개 중 하나에 걸고, 여는 것부터 닫는 것까지를 그 안에서 한다. `O_APPEND` 한 번 쓰기가 원자적이지 않은 WSL 의 `/mnt/<드라이브>`·Windows 에서
   여러 스레드의 줄이 섞이거나 사라지지 않게(깨진 줄은 `load_records` 가 소리 없이 버린다). 프로세스 사이는 막지 않는다 — 세션 하나는
@@ -900,7 +914,12 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
     첫 런의 브리지가 설 때 `ToolBridge.__init__` 이 물어 만든다 — "시작한 뒤" 는 첫 도구 호출이 아니라 런의 시작부터다): 런마다 브리지는 새로 서지만
     대화는 런을 넘어 이어지므로 기록도 이어진다. 브리지가 `RunContext.seen` 으로 도구에 넘기고(`off` 면 `None` — 아무것도 적거나 묻지 않는다),
     관문의 세 자리에 `hold(seen=…)` 로 넘긴다. 스킬·하니스 작업·상주 에이전트는 각자 종류가 있어 기록도 각자다 — 스킬은 부른 루프의 주인(`owner`)을
-    쓰지만 다른 루프다. 쓴 쪽(`write_file`·`edit_file`·`download_to`)과 `write_file` 의 거절은 `effect_lock.saw` 로 바로 적는다 — 거절은 관찰이 잘려도
+    쓰지만 다른 루프다. 턴에 속한 런(`LoopConfig.origin_turn`)은 종류의 기록에서 갈라 낸 자기 기록을 쓴다(`Seen.fork` — 판본과 `since` 를 이어받은
+    다른 루프, `ToolBridge.__init__`)·런이 끝나면 그 판본을 종류의 기록에 합친다(`Seen.join` — 같은 경로는 나중 것, `ToolBridge.turn_ended`). 같은
+    대화의 동시 턴도 서로 "다른 루프" 라 한 턴의 쓰기가 다른 턴의 기록을 옮겨 낡은 덮어쓰기를 통과시키지 않는다. 앞서 끝난 턴이 `write_file` 로
+    쓴 경로는 그 판본이 합쳐져 다음 턴에서 그대로 통과한다. 한 번 거절되는 것은 앞서 끝난 턴이 X(셸)를 낸 뒤, 이 턴의 기록에 판본이 없는(이어받지도
+    읽지도 않은) 기존 파일의 첫 덮어쓰기다 — 그 X 는 다음 턴에게 남의 것이다(직렬에서는 같은 루프의 X 라 통과한다).
+    쓴 쪽(`write_file`·`edit_file`·`download_to`)과 `write_file` 의 거절은 `effect_lock.saw` 로 바로 적는다 — 거절은 관찰이 잘려도
     적는다(안 그러면 캡보다 큰 파일은 다시 쓸 길이 없다). 읽기는 결과에 판본을 싣고(`ToolResult.versions`) `ToolBridge.observe` 가 본문을 자르지 않고
     내보낼 때만 `effect_lock.keep` 한다 — 결과 하나가 캡을 넘거나 턴 예산을 넘겨 발췌로 바뀌면 버린다(§6.5). 한 호출의 판본은 함께 남거나 함께
     버려진다. 한 루프의 도구 호출은 차례로 돈다(`TurnDispatcher` — "Ops run sequentially") — 결과에 실린 판본이 다른 호출의 것과 섞이지 않는다.
@@ -1356,6 +1375,7 @@ You are a code reviewer. Read $ARGUMENTS and analyze for bugs.
 - 웹 Changes 패널의 기준점은 같은 저장소의 ref `refs/agent-cli/baseline`(없으면 이 세션 id 의 가장 이른 시작 커밋) — HEAD 는 옮기지 않고, 지금 디스크는 임시 색인으로 읽는다(`GitSnapshot.baseline`·`recount`·`clear`, `web/server.py` `/api/changes*`, docs/snapshot/DESIGN.md §7). 한 번의 셈은 그 트리 하나로(`recount(disk)` — Clear 는 찍은 트리로 새 목록까지).
 - 체크포인트·Changes 셈·하위 저장소의 dirty 셈은 제외 하나(`snapshot_nested.exclude_pathspec`)를 쓴다 — 제외 디렉터리와, 모든 깊이의 교체 tmp(`fsio.SWAP_TEMP_GLOB`; 체크포인트는 부수효과 락 밖이라 락을 켠 파일 도구의 교체 중간을 찍을 수 있다).
 - 하위 git 저장소 안의 변경은 `snapshot_nested.NestedRepos` 가 그 저장소의 git 으로(읽기만, `GIT_OPTIONAL_LOCKS=0`) 센다 — 기준점마다 기록(HEAD·첫 커밋·dirty 내용)을 ref `refs/agent-cli/nested/{start/<sid>,baseline,baseline-prev}` 에 두고 기준점 ref 와 짝으로 옮긴다. 판정은 순수 함수 `judge`, 스냅샷 저장소 git 은 주입받는다. 기록을 고치는 것은 `GitSnapshot.sync_nested_records` 뿐이고 목록·diff 는 읽기만 한다(docs/snapshot/DESIGN.md §8).
+- 실제 색인과 ref 를 고치는 것 — 체크포인트(`add`·`commit`), `snapshot` 도구의 복원(`GitSnapshot.restore` 의 `checkout <커밋> -- <경로>`, 어느 스냅샷을 고르는 것까지), Clear·Undo 의 기준점 ref 옮기기 — 은 모두 `GitSnapshot._lock` 안이다. 두 루프(턴·에이전트)가 함께 돌아도 한 쪽의 체크포인트와 다른 쪽의 복원이 한 색인을 동시에 고치지 않는다.
 - 스냅샷 색인과 디스크의 저장소 경계: 체크포인트(`_lock` 안, 실제 색인)와 Changes 셈(임시 색인)이 같은 두 단계를 거친다 — `GitSnapshot._align_index_with_repos`(`.git` 이 사라진 gitlink·커밋 있는 저장소가 된 일반 폴더를 색인에서 뺀다; 무엇을 뺄지는 `snapshot_nested.index_paths_to_untrack`) 뒤 `_stage_workspace`(`add` 가 커밋 없는 하위 저장소를 거부하면 그 호출에서만 빼고 다시). 체크포인트 실패는 `stats.failing_since`·`failure` 에 남고 Changes 안내 줄이 된다(docs/snapshot/DESIGN.md §9).
 
 ### 14.2 라이프사이클 이벤트 (`hooks/events.py`)

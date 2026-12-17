@@ -169,7 +169,7 @@ class TestBoundaryRequestIsTheMainPrefix:
         assert "guided_grammar" not in boundary
         assert "response_format" not in boundary
         # 꼬리(세션 상태·complete 넛지)는 싣지 않는다
-        state = ctx._session_state
+        state = ctx._slot.session_state
         assert state and state not in json.dumps(boundary, ensure_ascii=False)
         assert ctx.summary == SUMMARY
         assert ctx._last_summary_shape == "boundary"

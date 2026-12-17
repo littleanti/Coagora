@@ -203,6 +203,11 @@ def fold_resolved_intervention_indices(records: list) -> list[int]:
     순수 함수: live(새 개입 직전·성공 직후 호출 — 이때는 아직 그 레코드가
     캐시에 없어 꼬리 개입도 접도록 caller 가 ``assume_tail_resolved`` 의미로
     사용)와 resume(레코드만 보고 재판정) 이 같은 규칙을 공유하기 위한 기반.
+
+    여러 턴이 섞인 기록(``origin_turn``)에서: 재판정은 열린 턴이 없을 때(resume)의 것이라 개입은 모두 끝난 턴의 것이고,
+    어느 턴의 뒤 레코드든 해소한다(live 는 열린 다른 턴의 개입만 남긴다 — `ContextManager.fold_resolved_interventions`).
+    함께 접는 직전 실패 emission 은 그 개입과 같은 턴의 것이어야 한다 — 바로 앞 assistant 가 다른 턴의 것이면 그 턴의
+    행동이다. 턴 없는 기록(직렬)은 모두 같은 턴이다.
     """
     out: list[int] = []
     for i, rec in enumerate(records):
@@ -222,6 +227,7 @@ def fold_resolved_intervention_indices(records: list) -> list[int]:
             is_format_intervention(rec)
             and i > 0
             and records[i - 1].get("role") == "assistant"
+            and records[i - 1].get("origin_turn", "") == rec.get("origin_turn", "")
         ):
             out.append(i - 1)
     return sorted(set(out), reverse=True)

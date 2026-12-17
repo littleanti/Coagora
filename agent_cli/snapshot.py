@@ -561,54 +561,59 @@ class GitSnapshot:
         라벨("before shell (turn 7): sqlite3 main.db")과 달라진 채 찍힌 첫 스냅샷의
         라벨. 라벨이 호출 요약을 담으므로(``checkpoint_label``) 모델은 history 를 열지
         않고도 어느 명령이 망쳤는지 안다 — 복구 뒤 같은 명령을 또 돌려 또 망치는 반복을
-        끊는 재료."""
+        끊는 재료.
+
+        실제 색인을 쓰므로(``checkout <커밋> -- <경로>``) 체크포인트와 같은 ``_lock`` 안에서 돈다 — 두 턴이 함께 돌면 한
+        턴의 체크포인트(``add``·``commit``)와 다른 턴의 복원이 한 색인을 동시에 고쳐 서로의 ``index.lock`` 에 막히거나
+        반쯤 고친 색인을 커밋한다. 고르는 것(어느 스냅샷)도 그 안이라 고른 뒤 복원 전에 새 체크포인트가 끼지 않는다."""
         if not self.enabled:
             return False, self.reason
         rel, err = self.relative(path)
         if rel is None:
             return False, err
-        if at is not None:
+        with self._lock:
+            if at is not None:
+                r = self._git("checkout", at, "--", rel)
+                if r.returncode != 0:
+                    return False, r.stderr.strip() or "checkout failed"
+                return True, f'restored {rel} from {at[:8]} ("{self.label(at)}")'
+            candidates = self.commits_touching(rel)
+            if not candidates:
+                return False, (
+                    f"no snapshot contains {rel!r} (paths are relative to the working "
+                    "directory)"
+                )
+            current = self._disk_blob(rel)
+            pick = -1
+            for i, c in enumerate(candidates):
+                if not self._has(c, rel):
+                    continue
+                if current is not None and self._blob(c, rel) == current:
+                    continue  # 지금과 같은 내용 — 더 전으로
+                pick = i
+                break
+            if pick < 0:
+                return False, (
+                    f"every snapshot of {rel!r} matches what is on disk now — nothing to "
+                    "restore"
+                )
+            at = candidates[pick]
             r = self._git("checkout", at, "--", rel)
             if r.returncode != 0:
                 return False, r.stderr.strip() or "checkout failed"
-            return True, f'restored {rel} from {at[:8]} ("{self.label(at)}")'
-        candidates = self.commits_touching(rel)
-        if not candidates:
-            return False, (
-                f"no snapshot contains {rel!r} (paths are relative to the working "
-                "directory)"
-            )
-        current = self._disk_blob(rel)
-        pick = -1
-        for i, c in enumerate(candidates):
-            if not self._has(c, rel):
-                continue
-            if current is not None and self._blob(c, rel) == current:
-                continue  # 지금과 같은 내용 — 더 전으로
-            pick = i
-            break
-        if pick < 0:
-            return False, (
-                f"every snapshot of {rel!r} matches what is on disk now — nothing to "
-                "restore"
-            )
-        at = candidates[pick]
-        r = self._git("checkout", at, "--", rel)
-        if r.returncode != 0:
-            return False, r.stderr.strip() or "checkout failed"
-        if pick == 0:
-            # 달라진 상태가 아직 어느 스냅샷에도 없다 — 가장 최근 스냅샷까지는 멀쩡했다.
-            head = self.head() or at
+            if pick == 0:
+                # 달라진 상태가 아직 어느 스냅샷에도 없다 — 가장 최근 스냅샷까지는 멀쩡했다.
+                head = self.head() or at
+                return True, (
+                    f'restored {rel} from {at[:8]} — intact at "{self.label(head)}", '
+                    "changed after that snapshot."
+                )
+            first_bad = candidates[pick - 1]
+            last_good = self._git("rev-parse", f"{first_bad}^").stdout.strip() or at
             return True, (
-                f'restored {rel} from {at[:8]} — intact at "{self.label(head)}", '
-                "changed after that snapshot."
+                f'restored {rel} from {at[:8]} — intact at "{self.label(last_good)}", '
+                f'changed by "{self.label(first_bad)}".'
             )
-        first_bad = candidates[pick - 1]
-        last_good = self._git("rev-parse", f"{first_bad}^").stdout.strip() or at
-        return True, (
-            f'restored {rel} from {at[:8]} — intact at "{self.label(last_good)}", '
-            f'changed by "{self.label(first_bad)}".'
-        )
 
     # ── 기준점 ↔ 디스크 (웹 Changes 패널, docs/snapshot/DESIGN.md §7) ──────
     # 사람이 보는 목록이다 — 모델에게 가는 것은 하나도 바뀌지 않는다. 지금 디스크는

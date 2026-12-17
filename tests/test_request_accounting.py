@@ -1100,9 +1100,9 @@ class TestOpenRequestsArePinnedInContext:
         loop = _with_ctx(
             [{"id": "r1", "text": "first"}, {"id": "r2", "text": "second"}]
         )
-        assert loop.ctx._open_requests() == ["r1", "r2"]
+        assert loop.ctx._slot.open_requests() == ["r1", "r2"]
         loop._state.ledger.settle({"r1"})  # 정산으로 빠지면 바로 반영
-        assert loop.ctx._open_requests() == ["r2"]
+        assert loop.ctx._slot.open_requests() == ["r2"]
         # 그 id 를 단 user 레코드가 핀 대상이다
         pinned = [loop.ctx._cache[i]["request_id"] for i in loop.ctx._pinned_indices()]
         assert pinned == ["r2"]

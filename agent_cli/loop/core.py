@@ -291,35 +291,41 @@ class AgentLoop:
             self._config, self._state, ctx, self._tools, self.recorder
         )
 
-        # Context compaction wiring (RFC docs/context-compaction/).
-        # The compactor callback and the TurnRecorder are injected
-        # into the ContextManager so the manager can summarise
-        # evicted messages via the same provider and emit compaction
-        # events for measurement. ``compaction_enabled=False`` skips the
-        # callback registration so the manager reverts to plain FIFO drop.
-        if self.ctx is not None:
-            self.ctx.set_recorder(self.recorder)
-            if self.compaction_enabled:
-                # 경계 모양(v10.123.0)은 요청 머리를 아는 쪽이 방을 알려 준다 —
-                # 없으면 manager 는 전사 모양만 쓴다.
-                self.ctx.set_compactor(
-                    self._llm_compact_summarize,
-                    boundary_room=self._llm._boundary_room,
-                )
-            # 미답 요청의 원문은 압축·FIFO 에서 핀 (v10.41.0) — 라이브로 읽는다:
-            # 런 도중 흡수된 요청도, 답해서 빠진 요청도 다음 압축에 바로 반영.
-            self.ctx.set_open_requests(self._state.ledger.pin_ids)
-            # 압축이 내보낼 매체의 설명 (영상 입력 4단계 (b)) — 본 호출 앞의 설명과 같은 장치
-            self.ctx.set_describer(self._llm.describe_media)
-            # 압축 뒤 매체 목록이 다시 보는 도구를 이름으로 대게 (v10.77.0 그림, v10.182.0 매체) —
-            # 그 도구가 이 루프에 있을 때만.
-            self.ctx.set_media_viewers(
-                [
-                    t
-                    for t in ("view_image", "view_video")
-                    if t in self._config.tools_list
-                ]
+        # 턴 없는 루프는 지금 ctx 에 붙는다(컨텍스트의 칸). 턴에 속한 루프는 런이 그 턴 구간을 연 뒤에 붙는다(`run`) —
+        # 칸이 그 구간 동안만 산다.
+        if not self._config.origin_turn:
+            self._attach_ctx()
+
+    def _attach_ctx(self) -> None:
+        """Context compaction wiring (RFC docs/context-compaction/).
+        The compactor callback and the TurnRecorder are injected
+        into the ContextManager so the manager can summarise
+        evicted messages via the same provider and emit compaction
+        events for measurement. ``compaction_enabled=False`` skips the
+        callback registration so the manager reverts to plain FIFO drop.
+
+        콜백은 부른 스레드의 칸에 붙는다(`ContextManager.set_compactor` 위 주석) — 턴에 속한 루프는 자기 턴 구간 안에서
+        부르므로 한 ctx 를 함께 쓰는 다른 턴의 루프가 이 루프의 요약기·설명·기록기를 덮거나 빌리지 않는다."""
+        if self.ctx is None:
+            return
+        self.ctx.set_recorder(self.recorder)
+        if self.compaction_enabled:
+            # 경계 모양(v10.123.0)은 요청 머리를 아는 쪽이 방을 알려 준다 —
+            # 없으면 manager 는 전사 모양만 쓴다.
+            self.ctx.set_compactor(
+                self._llm_compact_summarize,
+                boundary_room=self._llm._boundary_room,
             )
+        # 미답 요청의 원문은 압축·FIFO 에서 핀 (v10.41.0) — 라이브로 읽는다:
+        # 런 도중 흡수된 요청도, 답해서 빠진 요청도 다음 압축에 바로 반영.
+        self.ctx.set_open_requests(self._state.ledger.pin_ids)
+        # 압축이 내보낼 매체의 설명 (영상 입력 4단계 (b)) — 본 호출 앞의 설명과 같은 장치
+        self.ctx.set_describer(self._llm.describe_media)
+        # 압축 뒤 매체 목록이 다시 보는 도구를 이름으로 대게 (v10.77.0 그림, v10.182.0 매체) —
+        # 그 도구가 이 루프에 있을 때만.
+        self.ctx.set_media_viewers(
+            [t for t in ("view_image", "view_video") if t in self._config.tools_list]
+        )
 
     # ── property 브리지 ──────────────────────────────────────────
     # 기존 ``self.X`` 접근을 LoopConfig/LoopState 로 넘긴다.
@@ -461,9 +467,16 @@ class AgentLoop:
 
     def run(self):
         """Main entry point. Returns ToolResult — 어떻게 끝났든 그 작업 구간이 든 사람의 요청 번호를 싣는다.
-        턴에 속한 런(``origin_turn``, F6)은 이 스레드가 남기는 기록에 그 턴을 단다 — 턴 없는 런은 ctx 를 건드리지 않는다."""
+        턴에 속한 런(``origin_turn``, F6)은 이 스레드가 남기는 기록에 그 턴을 단다 — 턴 없는 런은 ctx 를 건드리지 않는다.
+        그 구간에서 ctx 의 턴 칸에 이 루프의 콜백을 붙이고(`_attach_ctx`), 끝나면 이 턴이 본 파일 판본을 대화의 기록에
+        합친다(`ToolBridge.turn_ended`)."""
         with origin_turn_scope(self.ctx, self._config.origin_turn):
-            result = self._run()
+            if self._config.origin_turn:
+                self._attach_ctx()
+            try:
+                result = self._run()
+            finally:
+                self._tools.turn_ended()
         result.human_requests = self._state.ledger.human_request_ids()
         return result
 
@@ -586,7 +599,7 @@ class AgentLoop:
                 self.turn,
                 tool_name="interrupt",
                 success=False,
-                hidx=getattr(self.ctx, "last_ordinal", None),
+                hidx=getattr(self.ctx, "own_last_ordinal", None),
             )
         _debug_log(f"Graceful interrupt at turn {self.turn}")
         note = self._state.stop_note
@@ -721,7 +734,7 @@ class AgentLoop:
         (`show_open_items` 와 같은 거름). 서수를 모르는 ctx(테스트 더미)는 건너뛴다."""
         if not self._config.kind.owns_main_view:
             return
-        hidx = getattr(self.ctx, "last_ordinal", None)
+        hidx = getattr(self.ctx, "own_last_ordinal", None)
         if hidx is None:
             return
         from agent_cli.render import get_renderer
@@ -839,7 +852,7 @@ class AgentLoop:
             "observation",
             record["content"],
             self.turn,
-            hidx=getattr(self.ctx, "last_ordinal", None),
+            hidx=getattr(self.ctx, "own_last_ordinal", None),
             # 레코드가 실은 도구명으로 그린다 — 하드코딩하면 모니터 보고가 빈 칩을 단
             # 에이전트 회신 카드로 그려진다(프런트가 `tool === "agent"` 를 특수 처리한다).
             tool_name=record["tool"],
@@ -873,7 +886,7 @@ class AgentLoop:
             "observation",
             rec["content"],
             self.turn,
-            hidx=getattr(self.ctx, "last_ordinal", None),
+            hidx=getattr(self.ctx, "own_last_ordinal", None),
             tool_name=rec["tool"],
             success=bool(rec.get("success", True)),
             stopped=bool(rec.get("stopped")),
