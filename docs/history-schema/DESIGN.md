@@ -20,6 +20,7 @@ round-trip 필드(`role`/`thought`/`ops`/`content`/`tool`/`success`)는 **그대
 | `turn` | LLM 턴 인덱스 | loop `ctx.set_turn` (턴 경계) |
 | `ts` | ISO 타임스탬프 | 쓰기 시각 |
 | `author` | 닉네임(웹 멀티유저) | `_add_user_message` 가 레코드에 동봉 |
+| `origin_turn` | 그 레코드를 남긴 턴의 id(`t-N`) — **턴에 속한 런의 레코드에만** 있다. 턴 없이 도는 기록(직렬 실행 전부, 턴 밖 스레드의 기록)에는 키 자체가 없다 | `ContextManager.turn_scope` (스레드별 — 루프가 `LoopConfig.origin_turn` 으로 연다) |
 
 ## 핵심 설계 포인트
 - **enrich 는 파일 쓰기에만** (`manager._append_to_history` → `_enrich_record`).
@@ -32,6 +33,10 @@ round-trip 필드(`role`/`thought`/`ops`/`content`/`tool`/`success`)는 **그대
 - **`turn` 스탬프**: `run()` while 상단에서 `ctx.set_turn(self.turn + 1)` — 곧
   실행될 턴 번호를 미리 박아 injected 메시지 + 그 턴 action/observation 이 같은
   turn 을 공유. 시작 쿼리는 turn 0.
+- **`origin_turn` 스탬프** (docs/parallel-turns/PORT_DESIGN.md F6): `turn`(LLM 턴 번호)과 다른 것 — 사람의
+  요청을 받아 도는 턴 하나의 id 다. 값은 기록하는 스레드의 `turn_scope` 에서 오므로 여러 턴이 한 ctx 에 동시에
+  써도 레코드마다 자기 턴을 든다. 재개하면 레코드와 함께 그대로 읽히고(모델 메시지에는 실리지 않는다), 그 번호는
+  `item_ids.observe_records` 가 이 키에서만 보아(글 속 `t-<숫자>` 는 보지 않는다) 새 턴 id 가 지난 생의 것과 겹치지 않는다.
 
 ## read_context = JSON 쿼리
 `mode=search` 필터(자유 조합, ≥1 필수): `keyword`(text 부분일치)·`kind`·`tool`

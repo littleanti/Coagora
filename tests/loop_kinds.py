@@ -37,6 +37,7 @@ def make_caller(**overrides: Any) -> Caller:
         "ctx": None,
         "stop_event": None,
         "turn": 0,
+        "origin_turn": "",
     }
     base.update(overrides)
     return Caller(**base)

@@ -7,12 +7,16 @@
 
 요청자 부재·사람 주소 같은 판정은 호출자의 몫이다 — 여기서는 회신 없이 닫으라는 지시(빈 ``replies``)로
 받는다.
+
+턴(F6): 요청 봉투의 ``turn`` 이 그 줄에 적히고, 그 요청에 대한 회신은 배달될 때 같은 턴을 머리에 단다(`_to_turn`) —
+갚는 쪽이 턴을 몰라도 회신은 요청한 턴 앞으로 간다. 흡수는 턴을 고를 수 있다(`absorb` 의 ``turn``).
 """
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 from typing import Any, Literal
 
 from agent_cli.post.envelope import Envelope
@@ -67,17 +71,21 @@ class PostOffice:
     def deliver(self, env: Envelope) -> None:
         """``env.dst`` 의 상자에 넣는다 — 닫는 법이 있는 봉투면 그 줄을 queued 로 연다."""
         with self.cv:
+            env = self._to_turn(env)
             self._ensure_new([env])
             self._deliver(env)
             self.cv.notify_all()
 
     # ── 런 ───────────────────────────────────────────
 
-    def absorb(self, addr: str) -> tuple[Envelope, ...]:
-        """턴 경계 — 줄 선 것 전부를 도착 순서로 지금 런으로. 그 줄은 picked."""
+    def absorb(self, addr: str, *, turn: str = "") -> tuple[Envelope, ...]:
+        """턴 경계 — 줄 선 것 전부를 도착 순서로 지금 런으로. 그 줄은 picked.
+
+        ``turn`` 을 주면 그 턴 앞으로 온 봉투만 가져간다(F6) — 다른 턴의 것과 어느 턴의 것도 아닌 것은 줄에 남는다
+        (D2-b: 무소유 우편은 남의 요청을 처리하는 턴에 끼우지 않는다). 비면 전부 — 직렬 실행의 턴 경계다."""
         with self.cv:
             box = self._box(addr)
-            envs = box.take_all()
+            envs = box.take_all(turn=turn)
             self._picked(envs)
             return envs
 
@@ -130,6 +138,7 @@ class PostOffice:
                 raise RowError(f"{rid}: {debtor} owes no such reply")
             if reply_env.re != rid or reply_env.dst != row.src:
                 raise RowError(f"{reply_env.id}: does not answer {rid} to {row.src}")
+            reply_env = self._to_turn(reply_env)
             self._ensure_new([reply_env])
             self._book.close(rid, "reply", in_run=run_id)
             self._deliver(reply_env)
@@ -172,6 +181,7 @@ class PostOffice:
                 if env is None:
                     self._book.close(row.rid, "dropped")
                     continue
+                env = self._to_turn(env)
                 self._book.close(row.rid, how, in_run=run_id)
                 self._deliver(env)
             for row in self._book.open_requests(addr):
@@ -538,6 +548,16 @@ class PostOffice:
                     raise RowError(f"no row for a {env.kind}/{env.closes_by} envelope")
                 if self._book.get(env.id) is not None:
                     raise RowError(f"{env.id}: a row with this id already exists")
+
+    def _to_turn(self, env: Envelope) -> Envelope:
+        """회신은 그 요청을 보낸 턴 앞으로 간다(F6) — 요청의 줄에 적힌 턴을 회신 머리에 단다. 줄을 닫기 **전에**
+        부른다(닫힌 줄은 지워질 수 있다). 회신이 아니거나, 줄이 없거나, 턴이 없으면 그대로 돌려준다."""
+        if env.kind != "reply" or not env.re or env.turn:
+            return env
+        row = self._book.get(env.re)
+        if row is None or not row.turn:
+            return env
+        return replace(env, turn=row.turn)
 
     def _deliver(self, env: Envelope) -> None:
         """검사를 마친 봉투를 넣는다(`_ensure_new` 뒤) — 닫는 법이 있으면 줄을 연다."""

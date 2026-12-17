@@ -100,6 +100,7 @@ def _split(
     user_requests: list | None = None,
     query_media: list[dict] | None = None,
     opening: dict | None = None,
+    origin_turn: str = "",
     **attrs,
 ) -> tuple[LoopKind, Start]:
     unknown = set(attrs) - _KIND_ATTRS
@@ -134,6 +135,7 @@ def _split(
         request_id=query_request_id,
         user_requests=list(user_requests or []),
         opening=opening,
+        origin_turn=origin_turn,
     )
     return kind, start
 

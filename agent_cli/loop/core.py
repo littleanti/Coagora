@@ -19,7 +19,7 @@ from agent_cli.constants import (
     STOP_INCOMPLETE_TOOL_CALL,
     STOP_SERVER_ERROR,
 )
-from agent_cli.context.manager import ContextManager
+from agent_cli.context.manager import ContextManager, origin_turn_scope
 from agent_cli.loop.dispatch import (
     NO_PROGRESS_OUTPUT_CUT,
     NO_PROGRESS_RUNAWAY,
@@ -251,6 +251,7 @@ class AgentLoop:
             tools_list=tools_list,
             skill_stack=skill_stack,
             agent_stack=agent_stack,
+            origin_turn=start.origin_turn,
         )
         # 중단 핸들: 런의 것(main — 펌프가 런마다 새로) > 종류의 것 > 새 Event.
         stop_event = (
@@ -459,8 +460,10 @@ class AgentLoop:
         self._prompt.sections = v
 
     def run(self):
-        """Main entry point. Returns ToolResult — 어떻게 끝났든 그 작업 구간이 든 사람의 요청 번호를 싣는다."""
-        result = self._run()
+        """Main entry point. Returns ToolResult — 어떻게 끝났든 그 작업 구간이 든 사람의 요청 번호를 싣는다.
+        턴에 속한 런(``origin_turn``, F6)은 이 스레드가 남기는 기록에 그 턴을 단다 — 턴 없는 런은 ctx 를 건드리지 않는다."""
+        with origin_turn_scope(self.ctx, self._config.origin_turn):
+            result = self._run()
         result.human_requests = self._state.ledger.human_request_ids()
         return result
 

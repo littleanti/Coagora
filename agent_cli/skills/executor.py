@@ -317,6 +317,8 @@ class SkillLoop(LoopKind):
                 session_id="",
             ),
             media=list(self.media),
+            # 스킬은 호출자의 일이다 — 호출자의 턴에서 돈다(F6: 그 기록과 그 안에서 보낸 요청의 회신이 이 턴의 것)
+            origin_turn=self.caller.origin_turn,
         )
 
     # ── ⑤·⑬ 도구 범위와 ctx ──

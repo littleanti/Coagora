@@ -75,6 +75,8 @@ class Row:
     state: State = "queued"
     how: How | None = None
     closed_in_run: str = ""
+    #: 요청을 보낸 턴 — 봉투의 ``turn`` (F6). 그 요청에 대한 회신이 이 턴 앞으로 간다(`PostOffice`)
+    turn: str = ""
     #: 부르는 쪽의 것 — 장부는 읽지도 비교하지도 않고 그대로 돌려준다(질문의 물은 때·런 등, D3)
     meta: Any = field(default=None, compare=False)
 
@@ -92,7 +94,7 @@ class RequestBook:
         kind = ROW_KIND.get((env.kind, env.closes_by or ""))
         if kind is None:
             raise RowError(f"no row for a {env.kind}/{env.closes_by} envelope")
-        return self._add(Row(env.id, env.src, env.dst, kind, env.text))
+        return self._add(Row(env.id, env.src, env.dst, kind, env.text, turn=env.turn))
 
     def open_human(self, rid: str, src: str, dst: str, text: str) -> Row:
         """봉투 없이 곧바로 집힌 사람의 말(u-) — main 의 입력은 입력 큐를 지나 상자에 들지 않는다."""

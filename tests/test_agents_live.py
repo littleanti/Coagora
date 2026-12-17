@@ -18,6 +18,7 @@ from typing import ClassVar
 import pytest
 
 import agent_cli.render as render_mod
+from agent_cli import item_ids
 from agent_cli.resource_loader import ResourceLoader
 from agent_cli.runtime import session_has_live_work
 from agent_cli.session.records import is_format_intervention
@@ -2562,7 +2563,7 @@ class TestPeerMessaging:
         )
         sent = []
 
-        def handler(to, text, expects_reply=True):
+        def handler(to, text, expects_reply=True, origin_turn=""):
             sent.append((to, text, expects_reply))
             return "ok", ""
 
@@ -2830,7 +2831,7 @@ class TestPeerMessaging:
 
         sent = []
 
-        def handler(to, text, expects_reply=True):
+        def handler(to, text, expects_reply=True, origin_turn=""):
             sent.append((to, text))
             return f"delivered to {to}", ""
 
@@ -4363,3 +4364,307 @@ class TestRequestImages:
         ]
         assert ins and "media" not in ins[-1]
         reg.shutdown_all()
+
+
+# ── 회신의 턴 (F6, docs/parallel-turns/PORT_DESIGN.md D2-b) ──────────────────
+
+
+def _until(reg, pred) -> bool:
+    """우편의 조건변수로 기다린다 — 배달마다 깨어 다시 본다(잠자며 재지 않는다). 시한이 있다."""
+    with reg._cv:
+        return reg._cv.wait_for(pred, timeout=10)
+
+
+def _main_mail_turns(reg) -> dict[str, str]:
+    """main 상자에 줄 선 회신 → ``{요청 id: 회신의 턴}``."""
+    return {e.re: e.turn for e in reg._post.mail("main")}
+
+
+class TestReplyTurnAttribution:
+    """회신이 **요청한 턴**으로 돌아가는가 (연구 분기 `TestReplyTurnAttribution` 의 main 이식).
+
+    연구 분기의 ``drain_replies(turn_id)`` 는 main 의 ``absorb_main(turn)``(우편 `PostOffice.absorb`)이다. 하나는 뜻을
+    바꿨다: 연구 분기는 턴을 고른 흡수가 무소유 회신도 가져갔지만(먼저 묻는 턴이 임자), main 은 D2-b 를 따라 남의 일을
+    하는 턴에 끼우지 않는다 — 무소유 우편은 턴을 고르지 않는 흡수(오늘의 직렬 경계)가 받는다.
+    """
+
+    def test_serial_mode_absorbs_everything(self, tmp_path):
+        reg = make_registry(tmp_path)
+        key, _ = reg.spawn()
+        rid = item_ids.next_id(item_ids.REPLY)
+        assert reg.request(key, "job", item_id=rid) == ""
+        assert _until(reg, lambda: rid in _main_mail_turns(reg))
+        assert _main_mail_turns(reg) == {rid: ""}
+        assert [m["re"] for m in absorbed_mail(reg)] == [rid]
+        reg.shutdown_all()
+
+    def test_turn_scoped_absorb_takes_only_its_own(self, tmp_path):
+        reg = make_registry(tmp_path)
+        k1, _ = reg.spawn()
+        k2, _ = reg.spawn()
+        a, b = item_ids.next_id(item_ids.REPLY), item_ids.next_id(item_ids.REPLY)
+        assert reg.request(k1, "job-a", item_id=a, origin_turn="t-1") == ""
+        assert reg.request(k2, "job-b", item_id=b, origin_turn="t-2") == ""
+        assert _until(reg, lambda: len(_main_mail_turns(reg)) == 2)
+        got = [it["mail"]["re"] for it in reg.absorb_main("t-1")]
+        assert got == [a]
+        # 남의 것은 줄에 남는다 — 가로채지 않는다
+        assert _main_mail_turns(reg) == {b: "t-2"}
+        assert [it["mail"]["re"] for it in reg.absorb_main("t-2")] == [b]
+        assert reg.absorb_main() == []
+        reg.shutdown_all()
+
+    def test_unowned_mail_stays_for_the_unscoped_absorb(self, tmp_path):
+        """D2-b: 무소유 회신은 턴을 고른 흡수가 가져가지 않는다(연구 분기의 "먼저 묻는 턴이 임자" 와 다르다)."""
+        reg = make_registry(tmp_path)
+        key, _ = reg.spawn()
+        rid = item_ids.next_id(item_ids.REPLY)
+        assert reg.request(key, "job", item_id=rid) == ""  # 턴 없음
+        assert _until(reg, lambda: rid in _main_mail_turns(reg))
+        assert reg.absorb_main("t-7") == []
+        assert [it["mail"]["re"] for it in reg.absorb_main()] == [rid]
+        reg.shutdown_all()
+
+    def test_origin_turn_round_trips_to_the_reply(self, tmp_path):
+        reg = make_registry(tmp_path)
+        key, _ = reg.spawn()
+        rid = item_ids.next_id(item_ids.REPLY)
+        assert reg.request(key, "job", item_id=rid, origin_turn="t-42") == ""
+        assert _until(reg, lambda: rid in _main_mail_turns(reg))
+        assert _main_mail_turns(reg) == {rid: "t-42"}
+        reg.shutdown_all()
+
+    def test_explicit_reply_goes_to_the_requesting_turn(self, tmp_path):
+        """모델의 `reply` (빚 갚기 — `PostOffice.pay`) 도 같은 턴으로 — 런 끝의 답 없음 회신만이 아니다."""
+        holder = {}
+
+        def replying_runner(kind, start, ctx):
+            reg = holder["reg"]
+            for d in reg.reply_debts(kind.owner):
+                assert reg.pay_debt(kind.owner, d, "the answer") == ""
+            return _FakeLoopResult(output="x"), 0.01
+
+        reg = holder["reg"] = make_registry(tmp_path, runner=replying_runner)
+        key, _ = reg.spawn()
+        rid = item_ids.next_id(item_ids.REPLY)
+        assert reg.request(key, "job", item_id=rid, origin_turn="t-3") == ""
+        assert _until(reg, lambda: rid in _main_mail_turns(reg))
+        (mail,) = reg._post.mail("main")
+        assert (mail.text, mail.turn) == ("the answer", "t-3")
+        reg.shutdown_all()
+
+    def test_message_tool_passes_origin_turn(self, tmp_path):
+        """main 의 `message` 핸들러 → `request` 로 턴이 실린다(연구 분기의 ``tool_agent`` 검사 — main 은 `message` 로 요청한다)."""
+        reg = make_registry(tmp_path)
+        key, _ = reg.spawn()
+        receipt, err = reg.message_handler("main")(key, "job", origin_turn="t-9")
+        assert err == "" and receipt
+        assert _until(reg, lambda: len(_main_mail_turns(reg)) == 1)
+        assert list(_main_mail_turns(reg).values()) == ["t-9"]
+        reg.shutdown_all()
+
+    def test_agent_tool_task_carries_the_caller_turn(self, tmp_path):
+        """`agent` 도구(spawn 의 첫 과제)는 호출자(`Caller.origin_turn`)의 턴을 싣는다."""
+        reg = make_registry(tmp_path)
+        r = tool_agent(
+            {"mode": "spawn", "task": "job"},
+            caller=make_caller(origin_turn="t-8"),
+            registry=reg,
+        )
+        assert r.success, r.error
+        assert _until(reg, lambda: len(_main_mail_turns(reg)) == 1)
+        assert list(_main_mail_turns(reg).values()) == ["t-8"]
+        reg.shutdown_all()
+
+    def test_resume_task_carries_the_caller_turn(self, tmp_path):
+        reg = make_registry(tmp_path)
+        key, _ = reg.spawn()
+        assert wait_until(lambda: reg.get(key).state == "idle")
+        reg.kill(key)
+        r = tool_agent(
+            {"mode": "resume", "key": key, "task": "continue"},
+            caller=make_caller(origin_turn="t-6"),
+            registry=reg,
+        )
+        assert r.success, r.error
+        assert _until(reg, lambda: "t-6" in _main_mail_turns(reg).values())
+        reg.shutdown_all()
+
+    def test_run_task_carries_the_caller_turn(self, tmp_path):
+        """`agent` run(과제 하나의 에이전트)의 과제도 호출자의 턴 — 회신(답 없음)이 그 턴으로 온다."""
+        from agent_cli.context.manager import ContextManager
+        from agent_cli.providers.capabilities import ModelCapabilities
+        from agent_cli.subagent import run_agent
+        from tests.loop_kinds import runtime_of
+
+        reg = make_registry(tmp_path)
+        caps = ModelCapabilities(
+            context_window=32768, max_output_tokens=4096, supports_thinking=False
+        )
+        caller = make_caller(
+            ctx=ContextManager(tmp_path / "sess"),
+            binding=make_binding(provider=object(), capabilities=caps),
+            stop_event=threading.Event(),
+            origin_turn="t-7",
+        )
+        r = run_agent.start_run(
+            reg, {"task": "go"}, caller=caller, runtime=runtime_of(caller)
+        )
+        assert r.success, r.error
+        assert _until(reg, lambda: "t-7" in _main_mail_turns(reg).values())
+        reg.shutdown_all()
+
+    def test_loop_message_carries_the_run_turn(self, tmp_path):
+        """루프의 `message` op 이 런의 턴(`LoopConfig.origin_turn`)을 핸들러에 넘긴다."""
+        import json
+        from unittest.mock import MagicMock
+
+        from agent_cli.context.manager import ContextManager
+        from agent_cli.providers.base import LLMResponse
+        from agent_cli.providers.capabilities import ModelCapabilities
+        from tests.loopkit import run_loop
+
+        caps = ModelCapabilities(
+            context_window=32768, max_output_tokens=4096, supports_thinking=False
+        )
+        script = [
+            json.dumps({"action": "message", "to": "agt-x", "text": "job"}),
+            json.dumps({"action": "complete", "result": "done"}),
+        ]
+        provider = MagicMock()
+        provider.call = MagicMock(
+            side_effect=lambda *a, **k: LLMResponse(
+                content=script[provider.call.call_count - 1]
+            )
+        )
+        turns = []
+
+        def handler(to, text, expects_reply=True, origin_turn=""):
+            turns.append(origin_turn)
+            return "delivered", ""
+
+        result = run_loop(
+            query="q",
+            provider=provider,
+            capabilities=caps,
+            model="m",
+            ctx=ContextManager(tmp_path / "sess"),
+            ports=make_ports(message_handler=handler),
+            max_turns=4,
+            origin_turn="t-5",
+        )
+        assert result.success, result.error
+        assert turns == ["t-5"]
+
+
+class TestReplyAttributionThroughSkillSubloop:
+    """스킬 하위 루프로 가는 **두 길** 모두 턴을 물려준다 (연구 분기 `b9a11cfe` 회귀 방지의 main 이식).
+
+    main 의 스킬 런은 main 의 메일을 흡수하지 않는다(`SkillLoop.intake` — 자기 주소의 상자만). 대신 호출자의 주소로
+    에이전트에게 요청하므로(빚이 main 이름으로 적힌다), 턴을 물려받지 못하면 그 회신이 무소유가 되어 요청한 턴에 오지
+    않는다 — 그리고 스킬 런의 기록도 턴을 잃는다. 한 고리라도 빠지면 그 길만 되돌아가므로 길마다 행동으로 고정한다.
+    """
+
+    @staticmethod
+    def _capturing_engine(seen):
+        def engine(self):
+            def run(kind, start, ctx):
+                seen.append((kind.caller.origin_turn, start.origin_turn))
+                return ToolResult(True, output="skill done"), 0.0
+
+            return run
+
+        return engine
+
+    def test_loop_path_run_skill_carries_origin_turn(self, tmp_path):
+        """① 루프 안: dispatch → `run_skill` → `_handle_run_skill` → `SkillLoop`(`Caller.from_loop`)."""
+        import json
+        from unittest.mock import MagicMock, patch
+
+        from agent_cli.context.manager import ContextManager
+        from agent_cli.providers.base import LLMResponse
+        from agent_cli.providers.capabilities import ModelCapabilities
+        from tests.loopkit import run_loop
+
+        caps = ModelCapabilities(
+            context_window=32768, max_output_tokens=4096, supports_thinking=False
+        )
+        script = [
+            json.dumps({"action": "run_skill", "name": "plan", "arguments": "x"}),
+            json.dumps({"action": "complete", "result": "done"}),
+        ]
+        provider = MagicMock()
+        provider.call = MagicMock(
+            side_effect=lambda *a, **k: LLMResponse(
+                content=script[provider.call.call_count - 1]
+            )
+        )
+        seen = []
+        with patch(
+            "agent_cli.skills.executor.SkillLoop._engine", self._capturing_engine(seen)
+        ):
+            result = run_loop(
+                query="plan it",
+                provider=provider,
+                capabilities=caps,
+                model="m",
+                ctx=ContextManager(tmp_path / "sess"),
+                ports=make_ports(),
+                max_turns=4,
+                origin_turn="t-1",
+            )
+        assert result.success, result.error
+        assert seen == [("t-1", "t-1")]
+
+    def test_command_path_skill_carries_origin_turn(self, tmp_path):
+        """② 루프 밖: `try_dispatch_agent_or_skill` → `_dispatch_skill` → `SkillLoop`(`Caller.main_session`) — 명령이
+        ctx 에 남기는 기록도 그 턴을 든다."""
+        import json
+        from unittest.mock import MagicMock, patch
+
+        from agent_cli.command_dispatch import try_dispatch_agent_or_skill
+        from agent_cli.context.manager import ContextManager
+
+        ctx = ContextManager(tmp_path / "sess")
+        seen = []
+        with patch(
+            "agent_cli.skills.executor.SkillLoop._engine", self._capturing_engine(seen)
+        ):
+            handled = try_dispatch_agent_or_skill(
+                "/plan x",
+                MagicMock(),
+                binding=None,
+                max_turns=2,
+                verbose=False,
+                max_depth=2,
+                ctx=ctx,
+                session=None,
+                mcp_manager=None,
+                origin_turn="t-2",
+            )
+        assert handled
+        assert seen == [("t-2", "t-2")]
+        recs = [
+            json.loads(line)
+            for line in (tmp_path / "sess" / "history.jsonl")
+            .read_text("utf-8")
+            .splitlines()
+        ]
+        assert [r.get("origin_turn") for r in recs] == ["t-2", "t-2"]
+
+    def test_serial_callers_default_to_no_turn(self):
+        """직렬 경로는 턴이 없다 — 시작·루프 밖 호출자·명령 디스패치의 기본값이 빈 값이다."""
+        import inspect
+
+        from agent_cli.command_dispatch import try_dispatch_agent_or_skill
+        from agent_cli.loop.kind import Caller, Start
+
+        assert Start(query="q").origin_turn == ""
+        assert (
+            Caller.main_session(
+                binding=None, ctx=None, session=None, mcp_manager=None
+            ).origin_turn
+            == ""
+        )
+        params = inspect.signature(try_dispatch_agent_or_skill).parameters
+        assert params["origin_turn"].default == ""

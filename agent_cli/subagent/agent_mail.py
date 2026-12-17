@@ -175,7 +175,10 @@ def envelope_of_item(item: dict, dst: str) -> Envelope:
         env = post_envelope.notice(**common)
     else:
         env = post_envelope.system(**common)
-    return replace(env, wakes=wakes and env.wakes)
+    # 요청을 보낸 턴 (F6) — 줄에 적혀 그 회신이 이 턴 앞으로 돌아간다(`PostOffice._to_turn`)
+    return replace(
+        env, wakes=wakes and env.wakes, turn=str(item.get("origin_turn") or "")
+    )
 
 
 def is_human_request(item: dict) -> bool:

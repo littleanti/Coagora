@@ -38,7 +38,8 @@ from __future__ import annotations
 import functools
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -372,6 +373,9 @@ class ContextManager:
         # `turn` field so history can range/group by turn. The loop sets
         # it at each turn boundary; 0 covers the run-starting query.
         self._current_turn: int = 0
+        # 기록하는 스레드의 턴(``t-N``, F6 — `turn_scope`). 스레드마다 따로다: 턴 하나는 스레드 하나에서 돌고 여러
+        # 턴이 이 컨텍스트를 함께 쓸 수 있다(``_current_turn`` 처럼 한 자리면 레코드끼리 섞인다).
+        self._turn_local = threading.local()
 
         # Volatile session-state block, re-set by the loop before each call and
         # appended to the last message at feed time. Storage only — this object
@@ -598,6 +602,19 @@ class ContextManager:
         """Set the current LLM turn index. The loop calls this at each turn
         boundary so subsequent history records carry the right ``turn``."""
         self._current_turn = turn
+
+    @contextmanager
+    def turn_scope(self, origin_turn: str) -> Iterator[None]:
+        """이 스레드가 이 구간에서 남기는 history 레코드에 ``origin_turn`` 을 단다 (F6) — 런 하나를 감싼다
+        (`AgentLoop.run`, 루프 밖 명령은 `try_dispatch_agent_or_skill`). 스레드마다 따로이고, 겹쳐 열면(같은 ctx 를 쓰는
+        스킬 런) 안쪽이 끝날 때 바깥 값으로 돌아간다. 빈 값은 키를 쓰지 않는다. history 파일에만 붙는다 — 캐시와
+        모델에게 가는 메시지는 그대로다."""
+        previous = getattr(self._turn_local, "origin_turn", "")
+        self._turn_local.origin_turn = origin_turn
+        try:
+            yield
+        finally:
+            self._turn_local.origin_turn = previous
 
     @property
     def token_ratio(self) -> float | None:
@@ -1791,13 +1808,17 @@ class ContextManager:
         Additive — round-trip fields (role/thought/ops/content/tool/success)
         are preserved verbatim (resume/compaction read them unchanged); we ADD
         ``kind``/``turn``/``ts``/``tools``/``text`` (and pass ``author``
-        through) so queries no longer guess via the "Observation:" / "[nick]:"
+        through; ``origin_turn`` only inside a :meth:`turn_scope`) so queries no longer guess via the "Observation:" / "[nick]:"
         prefix conventions. The cache / LLM path is untouched (this is the file
         write only)."""
         kind, tools, text = _classify_record(message)
         record = dict(message)
         record["kind"] = kind
         record["turn"] = self._current_turn
+        # 그 레코드를 남긴 턴 (F6) — 턴 없이 도는 기록(직렬)에는 키가 없다
+        origin_turn = getattr(self._turn_local, "origin_turn", "")
+        if origin_turn:
+            record["origin_turn"] = origin_turn
         record["ts"] = _now_iso()
         # Which scope (skill subloop / worker) produced this record, "" = main.
         # Resume needs it: without the association, replayed turns all land on
@@ -1893,6 +1914,14 @@ class ContextManager:
         부르는 쪽은 자식 에이전트의 워커 스레드이고 이 ctx 의 루프는 그동안 계속 쓴다 — 락 안에서 복사하므로 두
         파일이 한 시점의 것이고 덧붙이던 줄의 반쪽을 가져가지 않는다."""
         return store.fork_context(self.session_dir, target_dir)
+
+
+def origin_turn_scope(ctx, origin_turn: str) -> AbstractContextManager:
+    """턴에 속한 일의 구간 (F6) — ctx 가 있고 턴이 있으면 `ContextManager.turn_scope`, 아니면 아무것도 하지 않는다.
+    턴 없는 일(직렬)은 ctx 를 건드리지 않는다. 런(`AgentLoop.run`)과 루프 밖 명령(`try_dispatch_agent_or_skill`)이 쓴다."""
+    if ctx is None or not origin_turn:
+        return nullcontext()
+    return ctx.turn_scope(origin_turn)
 
 
 def media_block_head(viewers: list[str] | None = None) -> str:

@@ -1594,7 +1594,9 @@ class TurnDispatcher:
         # 핸들러는 ``(receipt, err)`` 를 돌려준다(v10.145.2) — 보냈을 때만 성공으로 적는다. 관찰 글은 영수증 또는
         # 사유 그대로다.
         try:
-            receipt, err = handler(to, text, expects_reply=expects_reply)
+            receipt, err = handler(
+                to, text, expects_reply=expects_reply, origin_turn=self.cfg.origin_turn
+            )
         except Exception as e:
             receipt, err = "", f"message failed: {type(e).__name__}: {e}"
         obs = f"[message → {to or '?'}] {err or receipt}"

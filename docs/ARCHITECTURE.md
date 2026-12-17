@@ -691,6 +691,10 @@ ContextManager 하나를 여러 스레드가 만진다 — 쓰는 쪽은 그 ctx
 - **레코드는 저마다 다른 객체**: `add`·`commit_atomic` 에 넘기는 레코드는 하나하나 다른 dict 다 — 이미 붙인 것을 다시 붙이지 않는다. 압축 커밋은
   요약하는 동안 캐시가 바뀌어 자리로는 가릴 수 없으므로 내보낼 레코드를 동일성으로 가린다 — 같은 객체가 두 자리에 있으면 남길 자리까지 빠진다.
 - **fork**: `fork_context_to` 의 복사가 락 안이라 history.jsonl 과 compaction.json 이 한 시점의 것이고, 부모가 덧붙이던 줄의 반쪽을 가져가지 않는다.
+- **레코드의 턴**: 턴에 속한 런(`LoopConfig.origin_turn`)은 `turn_scope(origin_turn)` 안에서 돈다(`AgentLoop.run`, 루프 밖 명령은
+  `try_dispatch_agent_or_skill` — 둘 다 `origin_turn_scope` 로, 턴이 없으면 ctx 를 건드리지 않는다). 그 구간에서 그 스레드가 남기는 history
+  레코드에 `origin_turn` 이 붙는다 — 값은 스레드별(`threading.local`)이라 여러 턴이 한 ctx 에 써도 섞이지 않는다. 캐시와 모델 메시지에는 붙지
+  않는다. `turn`(LLM 턴 번호, `set_turn`)과 노브 꼬리(`set_session_state`)는 아직 ctx 에 한 자리다.
 - **파일 덧붙이기**: `fsio.append_line` 은 같은 파일로의 덧붙이기를 **프로세스 안에서** 차례로 한다 — 경로(`abspath` 후 `casefold`)를 해시해 락
   64개 중 하나에 걸고, 여는 것부터 닫는 것까지를 그 안에서 한다. `O_APPEND` 한 번 쓰기가 원자적이지 않은 WSL 의 `/mnt/<드라이브>`·Windows 에서
   여러 스레드의 줄이 섞이거나 사라지지 않게(깨진 줄은 `load_records` 가 소리 없이 버린다). 프로세스 사이는 막지 않는다 — 세션 하나는
@@ -788,6 +792,16 @@ run 은 레지스트리의 에이전트다(값 `ends_after_task`, docs/agent-eng
 run 은 터미널 줄 — 대기 중 친 `/`·`@` 명령은 그 자리에서 라우팅하고 깨우지 않는다)도 기다린다. 깨면 새 구간(`_begin_segment`)이다.
 회신·통지 메일은 장부 항목을 만들지 않는다(`loop/core.py::is_reply_or_notice` — 회신은 기다리던 항목을 닫을 뿐, 통지는 읽으면 끝);
 요청만 받는 쪽에 빚을 만든다.
+
+**턴** (docs/parallel-turns/PORT_DESIGN.md F6·D2-b): 런은 자기가 속한 턴(`LoopConfig.origin_turn` ← `Start.origin_turn`, id 는 `t-N`)을
+든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌다: 런 → 호출자 `Caller.origin_turn`(루프 안 `from_loop`, 루프 밖 `@agent`·`/skill` 은
+`main_session`) → 요청(`message` 핸들러·`agent` 도구의 과제·run, `AgentRegistry.request(origin_turn=)`) → 받은편지함 항목의 `origin_turn` →
+봉투 머리 `Envelope.turn` → 장부 줄 `Row.turn`. 회신은 갚는 길(`reply`·답 없음·정지·지워지는 요청에 먼저 보내는 회신)과 무관하게
+배달될 때 창구가 요청 줄의 턴을 회신 머리에 단다(`PostOffice._to_turn` — `deliver`·`pay`·`end_run`). 흡수는 턴을 고를 수 있다:
+`PostOffice.absorb(addr, turn=)`·`AgentRegistry.absorb_main(turn)` 은 그 턴 앞으로 온 것만 가져가고 다른 턴의 것과 무소유 우편(모니터·예약·
+사망 통지, 턴 없는 요청의 회신)은 줄에 남긴다; 턴을 고르지 않는 흡수는 전부 가져간다. 스킬 런은 호출자의 턴을 물려받는다(`SkillLoop.start`) —
+스킬 런은 main 의 메일을 흡수하지 않지만 호출자의 주소로 요청하므로, 그 회신이 부른 턴으로 돌아간다. 턴을 여는 쪽은 아직 없다 — 펌프의
+런과 main 의 턴 경계 흡수는 턴 없이 돈다(직렬).
 
 ### 6.3 run_skill 결과
 

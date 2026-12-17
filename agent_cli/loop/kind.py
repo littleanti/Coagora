@@ -89,6 +89,9 @@ class Caller:
     stop_event: Any
     #: 부른 자리의 턴 — run 의 훅(``OnAgentStart``/``OnAgentEnd``) 인자. 루프 밖이면 0.
     turn: int
+    #: 부른 루프가 속한 턴(``t-N``, F6 — `LoopConfig.origin_turn`). 스킬 런이 물려받고(`SkillLoop.start`), 에이전트에게
+    #: 보내는 요청에 실린다(회신이 이 턴 앞으로). 비면 턴 없이(직렬).
+    origin_turn: str
 
     @classmethod
     def from_loop(cls, cfg, state, ctx) -> Caller:
@@ -115,6 +118,7 @@ class Caller:
             ctx=ctx,
             stop_event=state.stop_event,
             turn=state.turn,
+            origin_turn=cfg.origin_turn,
         )
 
     @classmethod
@@ -132,10 +136,11 @@ class Caller:
         graceful_interrupt: bool = False,
         verbose: bool = False,
         agent_registry=None,
+        origin_turn: str = "",
     ) -> Caller:
         """루프 **밖**의 디스패치(`@agent`·`/skill`) — 감싸는 루프가 없으니 main 세션이 호출자다.
         훅 러너는 세션의 것(종류들의 포트와 같은 슬롯), ``mcp_manager`` 는 main 의 것 — 루프 안에서 부른
-        호출자(`from_loop`)가 main 에서 갖는 값과 같다."""
+        호출자(`from_loop`)가 main 에서 갖는 값과 같다. ``origin_turn`` 은 그 명령을 받은 턴(F6, 직렬은 빈 값)."""
         return cls(
             owner="main",
             depth=0,
@@ -157,6 +162,7 @@ class Caller:
             ctx=ctx,
             stop_event=stop_event,
             turn=0,
+            origin_turn=origin_turn,
         )
 
 
@@ -176,6 +182,9 @@ class Start:
     opening: dict | None = None
     #: main 만 — 런마다 새 Event(펌프). 다른 종류는 자기 ``stop_event`` 를 쓴다.
     stop_event: Any = None
+    #: 이 런이 속한 턴(``t-N``, F6) — 엔진이 `LoopConfig.origin_turn` 으로 옮긴다. 스킬은 호출자의 턴(`SkillLoop.start`),
+    #: 그 밖은 비어 있다(직렬 — 턴을 여는 쪽은 아직 없다).
+    origin_turn: str = ""
 
 
 class LoopKind:

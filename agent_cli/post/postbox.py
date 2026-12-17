@@ -38,9 +38,11 @@ class Postbox:
             return self._queued.pop(first)
         return self._move([first])[0]
 
-    def take_all(self) -> tuple[Envelope, ...]:
-        """줄 선 것 전부 — 깨우지 않는 것도, 도착 순서로(턴 경계의 흡수)."""
-        return self._move(range(len(self._queued)))
+    def take_all(self, *, turn: str = "") -> tuple[Envelope, ...]:
+        """줄 선 것 전부 — 깨우지 않는 것도, 도착 순서로(턴 경계의 흡수). ``turn`` 을 주면 그 턴 앞으로 온 것만(F6)."""
+        return self._move(
+            i for i, e in enumerate(self._queued) if not turn or e.turn == turn
+        )
 
     def remove(self, env_id: str) -> Envelope | None:
         """줄 선 봉투 하나를 id 로 뺀다. 없으면 None."""

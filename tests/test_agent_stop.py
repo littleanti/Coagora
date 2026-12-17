@@ -786,6 +786,16 @@ class TestStopEverythingAgentRequesters:
         assert "your request [r-120]" in rec["record"]["content"]
         assert held_items(res) == [] and _inbox_rows(res) == []
 
+    def test_a_stop_reply_to_an_agent_carries_no_turn(self, reg, stage):
+        """에이전트 앞 정지 회신은 턴을 들지 않는다 — 턴은 요청 줄에서만 온다(F6, `PostOffice._to_turn`)."""
+        res, sub = self._resident_with_sub_run(reg, stage)
+        assert reg.stop_all_runs(wakes_requesters=False) == [sub.key]
+        assert until(lambda: len(held_items(res)) == 1)
+        (held,) = held_items(res)
+        assert "origin_turn" not in held
+        replies = [e for e in reg._post.mail(f"agent:{res.key}") if e.kind == "reply"]
+        assert [e.turn for e in replies] == [""]
+
     def test_stop_all_agents_wakes_the_resident(self, reg, stage):
         res, sub = self._resident_with_sub_run(reg, stage)
         assert reg.stop_all_runs() == [sub.key]

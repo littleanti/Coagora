@@ -21,6 +21,7 @@ from agent_cli.command_table import (
     looks_like_slash_command,
 )
 from agent_cli.confirm import answer_command as answer_confirm_command
+from agent_cli.context.manager import origin_turn_scope
 from agent_cli.main_input import human_addr
 from agent_cli.render import C, console
 from agent_cli.tools.result import ToolResult
@@ -458,11 +459,15 @@ def try_dispatch_agent_or_skill(
     agent_registry=None,
     media=(),
     author: str = "user",
+    origin_turn: str = "",
 ) -> bool:
     """Detect and run ``@<name> <task>`` / ``/<skill> <args>`` invocations.
 
     ``media`` (v10.149.3): 그 말에 딸린 매체 참조 — 말이 가는 곳(에이전트 요청·run 과제·스킬 런의 시작 메시지)으로
     함께 간다. 받지 않는 명령의 알림은 표면이 낸다(`command_table.command_takes_images`).
+
+    ``origin_turn`` (F6): 이 명령을 받은 턴 — ``@agent`` 의 run 과 ``/skill`` 의 스킬 런이 그 턴에서 돌고(`Caller`),
+    명령이 ctx 에 남기는 기록도 그 턴을 든다. 턴 없이 받은 명령(직렬)은 빈 값이다.
 
     ``stop_event`` is threaded into BOTH paths so the web Stop button can
     halt either at a turn boundary, same as a plain conversation turn:
@@ -498,20 +503,22 @@ def try_dispatch_agent_or_skill(
             live = agent_registry.format_status() if agent_registry is not None else ""
             output.list_agents(_collect_agents(), live)
             return True
-        result = _dispatch_agent(
-            message,
-            binding,
-            max_turns=max_turns,
-            verbose=verbose,
-            max_depth=max_depth,
-            ctx=ctx,
-            session=session,
-            mcp_manager=mcp_manager,
-            graceful_interrupt=graceful_interrupt,
-            stop_event=stop_event,
-            agent_registry=agent_registry,
-            media=media,
-        )
+        with origin_turn_scope(ctx, origin_turn):
+            result = _dispatch_agent(
+                message,
+                binding,
+                max_turns=max_turns,
+                verbose=verbose,
+                max_depth=max_depth,
+                ctx=ctx,
+                session=session,
+                mcp_manager=mcp_manager,
+                graceful_interrupt=graceful_interrupt,
+                stop_event=stop_event,
+                agent_registry=agent_registry,
+                media=media,
+                origin_turn=origin_turn,
+            )
         if result is None:
             output.agent_not_found(name)
             return True
@@ -551,19 +558,21 @@ def try_dispatch_agent_or_skill(
 
             output.list_skills(_load_skills())
             return True
-        result = _dispatch_skill(
-            message,
-            binding,
-            max_turns=max_turns,
-            verbose=verbose,
-            max_depth=max_depth,
-            ctx=ctx,
-            session=session,
-            mcp_manager=mcp_manager,
-            graceful_interrupt=graceful_interrupt,
-            stop_event=stop_event,
-            media=media,
-        )
+        with origin_turn_scope(ctx, origin_turn):
+            result = _dispatch_skill(
+                message,
+                binding,
+                max_turns=max_turns,
+                verbose=verbose,
+                max_depth=max_depth,
+                ctx=ctx,
+                session=session,
+                mcp_manager=mcp_manager,
+                graceful_interrupt=graceful_interrupt,
+                stop_event=stop_event,
+                media=media,
+                origin_turn=origin_turn,
+            )
         if result is None:
             output.skill_not_found(cmd_name)
             return True
@@ -700,6 +709,7 @@ def _dispatch_agent(
     media=(),
     *,
     mcp_manager,
+    origin_turn: str = "",
 ) -> ToolResult | None:
     """Dispatch @agent-name query → 명령의 결과(답은 성공이면 ``output``, 아니면 ``error``), 미발견 프로파일은 None.
 
@@ -742,6 +752,7 @@ def _dispatch_agent(
         max_depth=max_depth,
         hooks_config=_parent_hooks,
         stop_event=stop_event,
+        origin_turn=origin_turn,
     )
     runtime = AgentRuntime(
         binding=binding,
@@ -823,6 +834,7 @@ def _dispatch_skill(
     media=(),
     *,
     mcp_manager,
+    origin_turn: str = "",
 ) -> ToolResult | None:
     """Dispatch a /skill-name command → 스킬 런의 결과, 미발견 스킬은 None.
 
@@ -877,6 +889,7 @@ def _dispatch_skill(
             graceful_interrupt=graceful_interrupt,
             verbose=verbose,
             agent_registry=get_agent_registry(),
+            origin_turn=origin_turn,
         ),
         media=media,
     ).run()

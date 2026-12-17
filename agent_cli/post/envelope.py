@@ -1,7 +1,7 @@
 """봉투 — 나르는 것의 모양 하나 (시안 §3).
 
 머리는 우편·장부가 읽는다: 누가 누구에게(``src``·``dst``), 무엇이(``kind``), 무엇에 대한 회신인가(``re``), 닫는
-법(``closes_by`` — 만드는 쪽이 정한다), 깨우는가·저장하는가. ``text`` 는 본문 — 장부
+법(``closes_by`` — 만드는 쪽이 정한다), 깨우는가·저장하는가, 어느 턴의 것인가(``turn``). ``text`` 는 본문 — 장부
 줄과 읽기 전용 조회가 그대로 옮기며 해석하지 않는다. ``payload`` 는 글을 짓는 쪽만 읽는다(이미지·런 메타·
 작업 정보 등). 우편·장부는 payload 를 열지 않는다.
 
@@ -35,6 +35,9 @@ class Envelope:
     closes_by: ClosesBy | None = None
     wakes: bool = True
     ts: float = 0.0
+    #: 이 봉투가 속한 턴(``t-N``, docs/parallel-turns/PORT_DESIGN.md F6) — 요청은 보낸 턴, 회신은 그 요청을 보낸 턴
+    #: (`PostOffice` 가 요청의 줄에서 옮겨 적는다). 비면 어느 턴의 것도 아니다(직렬 실행은 늘 비어 있다).
+    turn: str = ""
     payload: Mapping[str, Any] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:

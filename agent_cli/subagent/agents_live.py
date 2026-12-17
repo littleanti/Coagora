@@ -1295,8 +1295,12 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         lines=(),
         success: bool = True,
         stopped: bool = False,
+        origin_turn: str = "",
     ) -> str:
         """request 큐잉 — 에러 메시지 또는 빈 문자열.
+
+        ``origin_turn`` (F6): 이 요청을 보낸 턴 — 항목에 실려(빈 값이면 싣지 않는다) 봉투의 ``turn`` 이 되고, 회신이
+        그 턴 앞으로 돌아간다(`PostOffice`). 턴 없이 도는 실행(직렬)은 늘 비어 있다.
 
         ``success``·``stopped`` (v10.177.19): 하니스 통지(잡·모니터·체크인)의 결과 표시 — 보낸 메일의 칸 그대로. 하니스가
         답 대신 요청을 닫은 회신(사망·ended)의 실패 표시도 이 칸이다(v10.177.21, `_send_stop_reply`). 항목에 실려(기본값이
@@ -1341,6 +1345,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             lines=lines,
             success=success,
             stopped=stopped,
+            origin_turn=origin_turn,
         )
         if isinstance(built, str):
             return built
@@ -1373,6 +1378,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         lines,
         success: bool,
         stopped: bool,
+        origin_turn: str,
     ) -> tuple[AgentInstance, dict, list] | str:
         """`request` 의 항목과 창 줄을 짓는다 — ``(받는 에이전트, 항목, 이 배달의 창 줄)`` 또는 거절 문장. 넣는 것은
         부르는 쪽이 ``_cv`` 안에서(`_enqueue_in_section`) — 내려가는 에이전트의 회신은 그 구간 하나에 여러 통이 든다."""
@@ -1439,6 +1445,8 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             item["opens_run"] = False
         if media:
             item["media"] = [dict(r) for r in media]
+        if origin_turn:
+            item["origin_turn"] = origin_turn
         # 답이든 일감이든 **항상** 창·로그·로스터에 남긴다 — 답만 건너뛰면
         # 🤝 창과 conversation.jsonl(=resume 재생 소스)에서 사라진다. 기록은 넣기와 한 구간(`_enqueue`).
         payload = {
@@ -1863,15 +1871,17 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
 
     def message_handler(self, sender: str):
         """``message`` 도구의 라우팅 훅 — 보내는 주소(``"main"`` | ``"agent:<key>"``) 하나에
-        하나 (v5.11; v10.141.0 main 에도). ``(to, text, expects_reply) -> (receipt, err)`` — 보냈으면 ``(배달
-        영수증 한 줄, "")``, 못 보냈으면 ``("", 사유)`` (v10.145.2 — 종전엔 한 줄 글이라 루프가 성공·실패를
-        가르지 못해 실패도 성공으로 기록했다).
+        하나 (v5.11; v10.141.0 main 에도). ``(to, text, expects_reply, origin_turn) -> (receipt, err)`` — 보냈으면
+        ``(배달 영수증 한 줄, "")``, 못 보냈으면 ``("", 사유)`` (v10.145.2 — 종전엔 한 줄 글이라 루프가 성공·실패를
+        가르지 못해 실패도 성공으로 기록했다). ``origin_turn`` 은 보내는 루프의 턴(F6, `request`).
 
         상대의 받은편지함(또는 main 메일함)으로 비동기 전송하고 즉시 반환한다. 상대의
         회신은 보낸 쪽에게 새 메시지로 온다(보낸 쪽은 막히지 않는다)."""
         me_key = sender.split(":", 1)[1] if sender.startswith("agent:") else ""
 
-        def handler(to: str, text: str, expects_reply: bool = True) -> tuple[str, str]:
+        def handler(
+            to: str, text: str, expects_reply: bool = True, origin_turn: str = ""
+        ) -> tuple[str, str]:
             to = (to or "").strip()
             text = (text or "").strip()
             if not to:
@@ -1934,6 +1944,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                 item_id=rec_id,
                 kind="" if expects_reply else "notice",
                 lines=out,
+                origin_turn=origin_turn,
             )
             if err:
                 return "", err
@@ -1945,10 +1956,10 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
 
         return handler
 
-    def absorb_main(self) -> list[dict]:
+    def absorb_main(self, turn: str = "") -> list[dict]:
         """main 의 턴 경계 — 상자의 줄 선 것 전부를 지금 런의 흡수 항목으로(도착 순서, `intake_item`).
-        무엇이든 꺼냈으면 대기열을 다시 그린다."""
-        out = [intake_item(e) for e in self._post.absorb("main")]
+        무엇이든 꺼냈으면 대기열을 다시 그린다. ``turn`` 을 주면 그 턴 앞으로 온 것만(F6, `PostOffice.absorb`)."""
+        out = [intake_item(e) for e in self._post.absorb("main", turn=turn)]
         if out:
             self._pending_changed()
         return out
@@ -2349,6 +2360,8 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                 lines=(),
                 success=False,
                 stopped=stopped,
+                # 여기서 턴을 정하지 않는다 — 요청 줄에 턴이 있으면 창구가 배달 때 그 턴을 단다(`PostOffice._to_turn`)
+                origin_turn="",
             )
             if not isinstance(built, str):
                 peer, item, lines = built

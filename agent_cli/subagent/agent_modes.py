@@ -119,7 +119,9 @@ def _agent_spawn(registry, args: dict, *, caller, runtime) -> ToolResult:
     task = args.get("task", "")
     if task:
         rid = item_ids.next_id(item_ids.REPLY)
-        err = registry.request(key, task, author=caller.owner, item_id=rid)
+        err = registry.request(
+            key, task, author=caller.owner, item_id=rid, origin_turn=caller.origin_turn
+        )
         if err:
             lines.append(f"initial task not queued: {err}")
         else:
@@ -144,7 +146,9 @@ def _agent_resume(registry, args: dict, *, caller, runtime) -> ToolResult:
     if task:
         # spawn 처럼 요청 id 를 먼저 받아 결과에 싣는다 — 회신이 같은 id 로 온다.
         rid = item_ids.next_id(item_ids.REPLY)
-        qerr = registry.request(key, task, author=caller.owner, item_id=rid)
+        qerr = registry.request(
+            key, task, author=caller.owner, item_id=rid, origin_turn=caller.origin_turn
+        )
         if qerr:
             lines.append(f"task not queued: {qerr}")
         else:

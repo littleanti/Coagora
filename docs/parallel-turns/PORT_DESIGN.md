@@ -343,6 +343,8 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 - **새 테스트**: `t-N` 을 재시드한다(D1). 소유 턴이 있는 우편과 없는 우편이 각각 맞게 라우팅된다. 직렬 세션의 `history.jsonl` 이 바이트 단위로 같다.
 - **문서**: ARCHITECTURE 의 post-office·ledger 절. history 스키마 문서(`docs/history-schema/`)에 additive 키를 적는다. REFERENCE 는 해당 없음.
 - **완료**: 가짜 턴 id 두 개의 회신이 섞이지 않는다는 단위 테스트가 통과한다.
+- **구현 (2026-12-17)**: 요청의 턴은 항목의 `origin_turn` → 봉투 `turn` → 요청 장부 `Row.turn` 으로 가고, 창구가 회신을 갚는 모든 길(`deliver`·`pay`·`end_run`)에서 한 곳(`_to_turn`)이 요청 줄의 턴을 회신에 단다. 기록의 `origin_turn` 은 쓰는 스레드의 범위(`origin_turn_scope`, 스레드 로컬)에서 찍고, 값이 있을 때만 `turn` 바로 뒤에 쓴다(`history.jsonl` 에만). 턴 id 의 재시드는 기록의 `origin_turn` 키에서만 한다 — 글 속의 `t-<숫자>` 는 보지 않아 직렬 재개의 id 가 앞 커밋과 같다. 사람의 `@agt` 메시지·체크인·통지·에이전트에게 가는 정지 회신은 턴이 없다.
+- **F6 이 놓기만 하고 쓰지 않는 것 — F7 이 첫 사용자다**: `Postbox.take_all(turn=)`·`PostOffice.absorb(addr, turn=)`·`absorb_main(turn)` 은 테스트만 부른다(완료 기준을 행동으로 보이는 유일한 수단이라 남겼다). 이 필터는 무소유 우편과 다른 턴의 우편을 줄에 남기는데, D2-b 는 끝난 턴의 회신을 그 소유자의 다음 턴에, 무소유를 시스템 턴에 보내기로 했다 — F7 은 이 필터를 `owner` 와 합쳐 그 규칙으로 바꾼다. 엔진의 흡수(`kind.intake`)는 아직 턴을 넘기지 않는다. 그 밖에 F7 이 할 일: 턴을 여는 쪽(펌프가 `Start.origin_turn` 지정), `wait`/`arrivals_for` 의 깨움을 턴별로, 사람의 질문 답 회신(`PostOffice.answer`)과 confirm 에 턴, 요청 줄이 사라진 회신의 소유, 이름 정리(`Envelope.turn`·`Row.turn` 은 `t-N`, 레코드의 `turn` 은 LLM 턴 번호).
 
 ### F7 — 병렬 턴 디스패처 `--concurrency-contract parallel` (web 전용, 기본 serial)
 

@@ -106,7 +106,12 @@ def launch_run(registry, args: dict, *, caller, runtime, media=()) -> RunLaunch:
         tm.on_task_end = on_task_end
     # ``media`` (v10.149.3): 사람이 main 입력창에서 `@<profile> 과제` 에 붙인 이미지 — 과제와 함께 간다
     qerr = registry.request(
-        key, task, author=caller.owner, item_id=rid, media=list(media) or None
+        key,
+        task,
+        author=caller.owner,
+        item_id=rid,
+        media=list(media) or None,
+        origin_turn=caller.origin_turn,
     )
     if qerr:
         registry.kill(key, by="")  # 과제 없는 run 은 남길 이유가 없다 — 알릴 빚도 없다

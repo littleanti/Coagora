@@ -42,6 +42,10 @@ class LoopConfig:
     #: 들어온 스택 + 자기 이름 (재귀 방지).
     skill_stack: list
     agent_stack: list
+    #: 이 런이 속한 턴(``t-N``, docs/parallel-turns/PORT_DESIGN.md F6 — `Start.origin_turn` 에서). 비면 턴 없이 돈다(직렬):
+    #: 레코드에 ``origin_turn`` 키를 쓰지 않고, 보내는 요청에도 싣지 않는다. 있으면 이 런의 기록(`ContextManager.turn_scope`)과
+    #: 이 런이 보내는 요청(`Caller.origin_turn` → 회신이 이 턴 앞으로)과 이 런이 여는 스킬 런이 이 턴을 든다.
+    origin_turn: str = ""
 
     # ── 바인딩을 읽는 속성 — 저장하지 않는다 ──
     # 세션의 모델 바인딩(v10.43.0, providers/binding)은 종류의 것이다. 값을 복사해 두지 않으므로
