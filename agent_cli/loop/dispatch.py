@@ -2190,8 +2190,10 @@ def _append_observation(
     unifies the live prior with the resume prior (both go through render) and
     with the action-inferred correction, which already rendered its record.
 
-    For history.jsonl (via ctx.add), the same record is stored, so the
-    on-disk history retains structured form.
+    For history.jsonl (via ctx.commit_atomic), the same record is stored, so
+    the on-disk history retains structured form. The record and its
+    observation go in as ONE commit — two ``add`` calls would let another
+    thread's record land between an action and its result.
 
     The observation entry stores ``tool`` (the tool that ran, or an
     empty string for format-retry interventions) and ``success`` (so
@@ -2223,8 +2225,6 @@ def _append_observation(
         # 넛지를 접어 컨텍스트엔 항상 최신 개입 하나만 남는다.
         if recovery_kind:
             ctx.fold_resolved_interventions(assume_tail_resolved=True)
-        if store_emission:
-            ctx.add(history_record)
         obs_entry = {"role": "user", "tool": tool_name, "success": success}
         if stopped:
             # 런의 정지로 끊긴 결과 (v10.177.19) — 참일 때만 싣는다(없으면 멈춤이 아님, 옛 기록과 같은 뜻)
@@ -2244,9 +2244,11 @@ def _append_observation(
             obs_entry["parts"] = parts
         if media:
             obs_entry["media"] = list(media)
-        stored = ctx.add(obs_entry)
-        # ctx.add returns the stored (possibly spilled) message; tolerate a
-        # ctx stub that returns None (some tests) by keeping obs_msg.
+        # 행동과 관찰은 한 덩어리 — 사이에 다른 스레드의 레코드가 끼지 않게 (ContextManager.commit_atomic)
+        records = [history_record, obs_entry] if store_emission else [obs_entry]
+        stored = ctx.commit_atomic(records)[-1]
+        # commit_atomic returns the stored messages; tolerate a ctx stub whose
+        # entries are not dicts by keeping obs_msg.
         if isinstance(stored, dict):
             stored_content = stored.get("content", obs_msg)
 

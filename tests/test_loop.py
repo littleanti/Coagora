@@ -3301,8 +3301,9 @@ class TestAppendObservationHelpers:
         captured: list[dict] = []
 
         class _FakeCtx:
-            def add(self, entry):
-                captured.append(entry)
+            def commit_atomic(self, entries):
+                captured.extend(entries)
+                return entries
 
         class _FakePlugin:
             def serialize_assistant_for_history(self, raw_text):
@@ -3383,8 +3384,9 @@ class TestAppendObservationHelpers:
         captured: list[dict] = []
 
         class _FakeCtx:
-            def add(self, entry):
-                captured.append(entry)
+            def commit_atomic(self, entries):
+                captured.extend(entries)
+                return entries
 
         class _FakePlugin:
             def serialize_assistant_for_history(self, raw):
@@ -3420,8 +3422,9 @@ class TestAppendObservationHelpers:
         captured: list[dict] = []
 
         class _FakeCtx:
-            def add(self, entry):
-                captured.append(entry)
+            def commit_atomic(self, entries):
+                captured.extend(entries)
+                return entries
 
         class _FakePlugin:
             def serialize_assistant_for_history(self, raw):
@@ -3452,8 +3455,9 @@ class TestAppendObservationHelpers:
         captured: list[dict] = []
 
         class _FakeCtx:
-            def add(self, entry):
-                captured.append(entry)
+            def commit_atomic(self, entries):
+                captured.extend(entries)
+                return entries
 
         class _FakePlugin:
             def serialize_assistant_for_history(self, raw):

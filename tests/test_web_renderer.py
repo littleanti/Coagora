@@ -22,7 +22,7 @@ from typing import ClassVar
 
 import pytest
 
-from agent_cli import session_slots
+from agent_cli import fsio, session_slots
 from agent_cli.instance_file import read_status_file
 from agent_cli.main_input import CLOSED
 from agent_cli.providers.credentials import Credentials
@@ -33,6 +33,8 @@ from tests.binding_support import make_binding
 from tests.loop_kinds import make_caller
 from tests.mail_support import is_no_reply
 from tests.test_agents_live import make_registry
+from tests.test_effect_lock import _until
+from tests.test_fsio import GatedAppend, spy_append_locks
 from tests.web_static import js_text
 
 
@@ -2247,6 +2249,30 @@ class TestScopePersistenceAndReplay:
         ]
         assert [x["event"] for x in recs] == ["scope_start", "scope_end"]
         assert recs[0]["task_id"] == "w1#u-0"
+
+    def test_concurrent_scope_lines_stay_whole(self, tmp_path, monkeypatch):
+        """스코프를 여닫는 스레드(main·에이전트)가 함께 적어도 줄이 섞이지 않는다 — 차례는 ``fsio.append_line`` 이
+        지킨다(이 파일의 유일한 보호). 한 줄이 반만 쓰인 채 멈춘 동안 다른 스레드의 줄은 같은 락 앞에서 기다린다."""
+        r = WebRenderer(session_dir=str(tmp_path))
+        spy_append_locks(monkeypatch)
+        gate = GatedAppend(monkeypatch)
+        stripe = fsio._append_lock(r._scope_log_path)
+        a = threading.Thread(
+            target=r._log_scope, args=("scope_start", {"task_id": "a"}), name="a"
+        )
+        a.start()
+        assert gate.first_in.wait(5)
+        b = threading.Thread(
+            target=r._log_scope, args=("scope_start", {"task_id": "b"}), name="b"
+        )
+        b.start()
+        assert _until(lambda: stripe.attempts == ["a", "b"])  # b 가 락 앞에 섰다
+        assert gate.entered == ["a"]  # a 가 쓰는 동안 b 는 쓰기에 들지 않았다
+        gate.release.set()
+        a.join(5)
+        b.join(5)
+        recs = [json.loads(x) for x in r._scope_log_path.read_text().splitlines()]
+        assert [x["task_id"] for x in recs] == ["a", "b"]
 
     def test_no_sidecar_without_session_dir(self):
         r = WebRenderer()  # no session_dir → logging off, no crash

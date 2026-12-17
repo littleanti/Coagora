@@ -151,7 +151,7 @@ agent_cli/
 │   └── anthropic.py         `AnthropicProvider` — Anthropic Messages API
 ├── context/                 컨텍스트·세션 영속화 (docs/context-compaction/DESIGN.md)
 │   ├── __init__.py          `ContextManager`·`is_context_overflow` 재수출
-│   ├── manager.py           `ContextManager` — history.jsonl·인메모리 캐시·예산 압축·서버 실측 reconcile
+│   ├── manager.py           `ContextManager` — history.jsonl·인메모리 캐시·예산 압축·서버 실측 reconcile·여러 스레드의 쓰기와 읽기(재진입 락 하나, `commit_atomic`)
 │   ├── render.py            record → LLM 메시지 렌더, 예산 추정, 압축 요약 입력 (무상태)
 │   ├── store.py             세션 영속화 디스크 I/O primitive(history 추가·compaction.json·fork)
 │   ├── exchanges.py         history 의 사용자 요청↔답 쌍 — 세션 목록·resume 의 요약(방언 알림 접두를 거른다)
@@ -639,6 +639,31 @@ assistant 턴 하나는 세 형태를 지난다 — (A) 모델이 낸 원문 · 
 같은 세션의 다음 턴도 resume 도 (B) 에서 (C) 를 다시 만든다 — 모델이 흘린 와이어 조각은 저장 때(`sanitize_thought`) 한 번 정제되어 다시 새지 않는다.
 `context/render.py` 는 user·도구 분기만 직접 처리하고 assistant 분기는 방언에 맡긴다.
 
+#### 동시성
+
+ContextManager 하나를 여러 스레드가 만진다 — 쓰는 쪽은 그 ctx 의 루프 스레드(턴이 병렬이면 여럿), 함께 읽는 쪽은 그 ctx 를 fork 하는
+자식 에이전트의 워커 스레드, 값 하나만 읽는 쪽은 웹의 이벤트 루프(`compaction_count`·노브)와 에이전트 목록·`wait` 타이머
+(`get_estimated_tokens`·`last_ordinal`·`last_added_at`)다.
+
+- **락 하나**: 캐시·렌더 미러·history 서수·토큰 추정·압축 상태를 바꾸거나 여럿을 함께 읽는 메서드는 재진입 락 `_lock` 안에서 돈다(`_locked` —
+  `add`·`commit_atomic`·`get_messages`·`get_raw_messages`·`records_since`·`cache_ordinals`·`record_on_media`·`reconcile_actual_tokens`·`ensure_within`·
+  `compact_now`·`force_fit`·`fold_resolved_interventions`·`context_view`·`evicted_records`·`fork_context_to`). history.jsonl 쓰기도 그 안이라 캐시 순서가
+  곧 파일 순서다. 재진입이라 잠긴 메서드끼리 부를 수 있다(압축 → 매체 설명 → `record_on_media`).
+- **값 하나는 락 없이**: 위의 속성과 노브 setter 는 값 하나를 읽거나 바꿀 뿐이라 락을 잡지 않는다 — 압축은 요약 호출 내내 락을 쥐므로(그동안 같은
+  ctx 의 다른 쓰기와 잠긴 읽기는 기다린다) 이벤트 루프가 거기서 기다리면 웹이 멈춘다. 한 걸음 늦은 값은 볼 수 있어도 찢어진 값은 없다.
+- **행동과 관찰은 한 덩어리**: `dispatch._append_observation` 은 assistant 레코드와 그 관찰을 `commit_atomic` 한 번으로 붙인다 — 사이에 다른 스레드의
+  레코드가 끼지 않고, 읽는 쪽은 짝 없는 행동을 보지 않는다. 혼자 서는 레코드(질의·종결·중단 기록)는 `add` 다.
+- **fork**: `fork_context_to` 의 복사가 락 안이라 history.jsonl 과 compaction.json 이 한 시점의 것이고, 부모가 덧붙이던 줄의 반쪽을 가져가지 않는다.
+- **파일 덧붙이기**: `fsio.append_line` 은 같은 파일로의 덧붙이기를 **프로세스 안에서** 차례로 한다 — 경로(`abspath` 후 `casefold`)를 해시해 락
+  64개 중 하나에 걸고, 여는 것부터 닫는 것까지를 그 안에서 한다. `O_APPEND` 한 번 쓰기가 원자적이지 않은 WSL 의 `/mnt/<드라이브>`·Windows 에서
+  여러 스레드의 줄이 섞이거나 사라지지 않게(깨진 줄은 `load_records` 가 소리 없이 버린다). 프로세스 사이는 막지 않는다 — 세션 하나는
+  프로세스 하나다. history.jsonl·turns.jsonl·failures.jsonl·verbose.jsonl·concurrency.jsonl·scopes.jsonl 이 이 길로 쓴다.
+- **락 순서**: 부수효과 관문(§6.7) → ctx `_lock` → 렌더러 `_lock` → `fsio` 덧붙이기 락. 앞의 것을 쥔 채 뒤의 것을 잡을 수는 있어도 거꾸로는 없다.
+  관문 구간은 ContextManager 를 만지지 않는다(도구는 `RunContext` 만 받고 관찰은 놓은 뒤 기록한다). ctx 락 안에서 부르는 것 — 렌더러(압축 진행·
+  모델 시점·매체 표시·현재 스코프), turns.jsonl 기록, 요약·설명 호출, 압축 핀의 열린 요청 조회(`Ledger.pin_ids` → 레지스트리 `_cv`) — 은 어느 것도
+  자기 락을 쥔 채 ctx 의 잠긴 메서드를 부르지 않는다. 렌더러는 자기 락을 놓은 뒤에 ctx 를 읽고(`prompt_scope_info`·`_finalize_prompt_scope` 는 값
+  하나, `replay_from_history` 는 락 밖), 레지스트리는 `_cv` 안에서 값 하나만 읽는다. `fsio` 락 안에는 열기·쓰기·닫기(실패 때 `mkdir`)뿐이다.
+
 #### 세션 파일 구조 (`session/store.py`)
 
 ```
@@ -815,8 +840,8 @@ seed: 글자·숫자가 있는 줄 → 0, 없는 줄 → 줄 번호
   참조만 모은다. 줄은 `hold` 를 나가며 **놓은 뒤에** `concurrency_metrics.emit("lock", …)` 한 번으로 쓴다(§7.8) — 기록하는 동안 다른 요청이
   들어갈 수 있다. 대기열에 서기 전에 정지로 떠난 요청은 기록하지 않는다. 꺼져 있으면 요청의 `times` 가 `None` 이고 시각을 재지 않는다.
 - **락 순서**: 이 관문이 가장 바깥이다 — 관문 안에서 도구가 잡는 락(렌더러의 `_lock`, 작업 표의 `JobRegistry._lock`, 쓰기 뒤 색인의 `code_index._BUILD_LOCK` 등)은
-  모두 그 안쪽이다. 관문 구간에는 도구 실행이나 훅 명령 실행만 있고 ContextManager 를 만지지 않는다(관찰 기록은 놓은 뒤). 관문을 쥔 스레드가 다시
-  관문을 요구하면 `RuntimeError` 다.
+  모두 그 안쪽이다. 관문 구간에는 도구 실행이나 훅 명령 실행만 있고 ContextManager 를 만지지 않는다(관찰 기록은 놓은 뒤 — 전체 순서는 §5.4
+  "동시성"). 관문을 쥔 스레드가 다시 관문을 요구하면 `RuntimeError` 다.
 - **밖에 있는 것**: Python 훅(내장 스냅샷 훅의 체크포인트 포함), 훅 명령이나 `shell` 이 떼어 낸 프로세스(`shell` 의 백그라운드 작업 등) — 관문은 시작 호출만 덮는다.
 - **남이 바꾼 파일 위의 덮어쓰기**: 관문은 호출 한 번의 진입만 정하므로 "읽고-생각하고-쓰기" 는 한 덩어리가 아니다. 범위가 `off` 가 아니면 두 기록으로
   `write_file` 의 덮어쓰기를 가른다.
@@ -956,8 +981,8 @@ OpenAIProvider 하나로 OpenAI·vLLM·LM Studio·omlx 를 `--base-url` 만 바�
 
 `--concurrency-metrics`(`run`·`web`, 기본 끔)가 세션 폴더를 안 뒤에 `concurrency_metrics.enable(<session>)` 을 한 번 부른다. 상태는 프로세스에 하나다 —
 기록하는 자리(도구 스레드의 효과 락)가 세션 객체를 모른다. 꺼져 있으면 `emit` 은 한 번 보고 돌아가고 파일을 만들지 않는다. 줄마다 `event`·`timestamp`(ISO UTC)·`mono_ms`
-(`now_ms` — 단조 밀리초, 같은 프로세스의 스레드끼리 비교할 수 있다)가 붙고 `fsio.append_line` 으로 덧붙인다 — 그 호출 하나를 모듈 락 `_append_lock` 이
-차례로 감싼다(`O_APPEND` 한 번 쓰기가 원자적이지 않은 WSL 의 `/mnt/<드라이브>`·Windows 에서 줄이 섞이거나 사라지지 않게; 줄 만들기는 락 밖, 꺼져 있으면 잡지 않는다).
+(`now_ms` — 단조 밀리초, 같은 프로세스의 스레드끼리 비교할 수 있다)가 붙고 `fsio.append_line` 으로 덧붙인다 — 여러 스레드의 줄이 섞이지 않는 것은
+그 함수가 지킨다(같은 파일로의 덧붙이기를 프로세스 안에서 차례로, §5.4 "동시성").
 기록 실패 — 쓰기 오류(`OSError`), 직렬화·인코딩할 수 없는 필드(`TypeError`·`ValueError`) — 는 삼킨다.
 `turns.jsonl`·`agent-cli stats` 와는 다른 파일이다. 모델 호출마다의 토큰(캐시 적중·쓰기 포함)은 이미 §7.7 의 줄마다 있어 여기에 다시 쓰지 않는다
 (에이전트의 호출은 `agents/<key>/turns.jsonl`).

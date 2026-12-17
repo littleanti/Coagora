@@ -405,9 +405,9 @@ class TestLoopRecords:
         class _Ctx:
             last_ordinal = None
 
-            def add(self, entry):
-                captured.append(entry)
-                return entry
+            def commit_atomic(self, entries):
+                captured.extend(entries)
+                return entries
 
         wf = get_dialect("json_fc")
         messages: list = []

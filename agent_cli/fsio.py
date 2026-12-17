@@ -16,6 +16,8 @@ repo 전역에 제각각이던 저장 코드를 세 패턴과 이름 잡기 하�
    FileNotFoundError 실패 경로에서만 mkdir+재시도 — 정상 경로는 open
    1회 (v4.39.0 B6 결정 보존). 핸들 유지는 의도적 비채택: unlink 된
    inode 에 계속 쓰는 소리 없는 유실이 가드 목적을 훼손한다.
+   같은 파일로의 덧붙이기는 **프로세스 안에서** 차례로 한다
+   (:func:`_append_lock` — 프로세스 사이는 아니다).
 
 3. **도구 대상 쓰기** (:func:`write_target`) — 도구가 사용자 파일에 쓰는
    마지막 한 번 (write_file/edit_file 의 대상, fetch 의 ``download_to``·자동
@@ -71,6 +73,7 @@ import json
 import os
 import secrets
 import stat
+import threading
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -261,18 +264,52 @@ def reserve_first_free(candidates: Iterable[Path]) -> Path:
     raise FileExistsError(errno.EEXIST, "every candidate name is taken")
 
 
+#: 덧붙이기 락의 수 — 경로는 해시로 이 중 하나에 걸린다(:func:`_append_lock`).
+_APPEND_LOCK_STRIPES = 64
+_APPEND_LOCKS: tuple[threading.Lock, ...] = tuple(
+    threading.Lock() for _ in range(_APPEND_LOCK_STRIPES)
+)
+
+
+def _append_lock(path: Path) -> threading.Lock:
+    """``path`` 로의 덧붙이기를 맡는 락 — 같은 파일이면 같은 락이다.
+
+    왜: ``O_APPEND`` 의 한 번 쓰기가 원자적이지 않은 파일 시스템이 있다. 락 없이 16 스레드가 2000 줄씩(120B–9KB)
+    한 파일에 덧붙인 실측에서 ext4 는 32000 줄이 다 온전했지만 WSL 의 ``/mnt/<드라이브>``(drvfs) 는 7667 줄만 온전히
+    남고 5925 줄이 깨졌고, 네이티브 Windows 는 24955 줄이 남고 4269 줄이 깨졌다(락을 두면 셋 다 32000 줄). 깨진 줄은
+    ``store.load_records`` 가 소리 없이 건너뛰므로 기록이 원인 표시 없이 사라진다. 여는 것부터 닫는 것까지를 락 안에
+    둔다 — 락 밖에서 연 핸들은 drvfs 에서 남이 막 쓴 파일 끝을 모르고 그 자리를 덮었다(같은 실측에서 열기를
+    락 밖에 두고 쓰기만 잠갔을 때 31939 줄이 남고 16 줄이 깨졌다).
+
+    키는 ``os.path.abspath(path).casefold()`` — 파일 시스템을 건드리지 않는 문자열 정규화라 상대·절대 표기,
+    ``.``·``..``, 대소문자만 다른 철자(대소문자를 가리지 않는 drvfs·NTFS 에서는 같은 파일)가 한 락으로 모인다.
+    대소문자를 가리는 곳에서 이름만 대소문자로 다른 두 파일은 한 락을 같이 쓸 뿐이다(차례가 늘 뿐 틀리지 않는다).
+    symlink·하드링크로 같은 파일을 가리키는 다른 경로는 다른 키가 된다 — 접으려면 덧붙일 때마다 경로 마디마다
+    ``lstat`` 이 든다(drvfs 에서는 마디마다 왕복). 세션 파일은 그런 별칭이 생기지 않는다: 파일마다 쓰는 주인이 하나이고
+    경로를 한 세션 폴더에서 짓는다(history.jsonl·turns.jsonl·failures.jsonl 은 그 ctx 의 ``session_dir``,
+    concurrency.jsonl·verbose.jsonl 은 모듈의 경로 하나, scopes.jsonl 은 렌더러의 경로 하나).
+
+    락이 64 개로 고정인 까닭: 경로마다 락을 두면 세션이 길수록 쌓인다(스킬·에이전트 폴더마다 history.jsonl). 다른
+    파일 둘이 한 락에 걸리면 잠깐 줄을 설 뿐이다. 프로세스 안만 덮는다 — 세션 하나는 프로세스 하나다. 락 안에서는
+    열기·쓰기·닫기(와 실패 때 ``mkdir``)뿐이라 이 락은 늘 가장 안쪽이다 — 다른 락을 잡지 않는다.
+    """
+    key = os.path.abspath(path).casefold()
+    return _APPEND_LOCKS[hash(key) % _APPEND_LOCK_STRIPES]
+
+
 def append_line(path: Path, line: str) -> None:
-    """``line``(개행 미포함) 을 JSONL 로그에 append.
+    """``line``(개행 미포함) 을 JSONL 로그에 append — 같은 파일로의 덧붙이기는 차례로(:func:`_append_lock`).
 
     mkdir 는 실패 시에만 — history.jsonl 의 외부-정리 복구 가드를
-    일반화한 것 (원 위치: context.manager v4.39.0).
+    일반화한 것 (원 위치: context.manager v4.39.0). 다시 여는 길도 락 안이다.
     """
     path = Path(path)
     data = line + "\n"
-    try:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(data)
-    except FileNotFoundError:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(data)
+    with _append_lock(path):
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(data)
+        except FileNotFoundError:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(data)

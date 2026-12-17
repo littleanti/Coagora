@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 
 import agent_cli.main as M
 import agent_cli.session.store as session_mod
-from agent_cli import concurrency_metrics, item_ids
+from agent_cli import concurrency_metrics, fsio, item_ids
 from agent_cli.loop import dispatch as dispatch_mod
 from agent_cli.loop import llm as llm_mod
 from agent_cli.loop import tool_bridge as bridge_mod
@@ -48,6 +48,7 @@ from tests.test_effect_lock import (
     _ref,
     _until,
 )
+from tests.test_fsio import GatedAppend, spy_append_locks
 from tests.test_web_command import _option_help
 
 
@@ -68,25 +69,6 @@ class _Clock:
     def __init__(self, monkeypatch):
         self.now = 0.0
         monkeypatch.setattr(concurrency_metrics, "now_ms", lambda: self.now)
-
-
-class _SpyLock:
-    """덧붙이기 락 대역 — 잡으려 한 차례를 적고(잡기 전에) 진짜 락을 잡는다."""
-
-    def __init__(self):
-        self.real = threading.Lock()
-        self.attempts: list[str] = []
-
-    def __enter__(self):
-        self.attempts.append(threading.current_thread().name)
-        self.real.acquire()
-        return self
-
-    def __exit__(self, *exc):
-        self.real.release()
-
-    def locked(self) -> bool:
-        return self.real.locked()
 
 
 @pytest.fixture
@@ -148,43 +130,43 @@ class TestModuleContract:
         )
         assert concurrency_metrics.now_ms() == 2500.0
 
-    def test_appends_take_turns(self, tmp_path, monkeypatch):
-        """한 스레드가 덧붙이는 동안 다른 스레드의 덧붙이기는 들어가지 않는다 — ``O_APPEND`` 한 번 쓰기가 원자적이지
-        않은 곳(WSL 의 ``/mnt/<드라이브>``, Windows)에서 줄이 섞이거나 사라지지 않게."""
-        lock = _SpyLock()
-        monkeypatch.setattr(concurrency_metrics, "_append_lock", lock)
-        first_in, release = threading.Event(), threading.Event()
-        entered: list[tuple[str, bool]] = []
-
-        def stub(path, line):
-            entered.append((json.loads(line)["owner"], lock.locked()))
-            if not first_in.is_set():
-                first_in.set()
-                release.wait(10)
-
-        monkeypatch.setattr(concurrency_metrics, "append_line", stub)
+    def test_concurrent_emits_keep_every_row_whole(self, tmp_path, monkeypatch):
+        """한 스레드의 줄이 반만 쓰인 채 멈춘 동안 다른 스레드의 기록은 그 줄에 끼어들지 않는다 — 차례는
+        ``fsio.append_line`` 이 지킨다(``O_APPEND`` 한 번 쓰기가 원자적이지 않은 WSL 의 ``/mnt/<드라이브>``·Windows)."""
+        spies = spy_append_locks(monkeypatch)
+        gate = GatedAppend(monkeypatch)
         concurrency_metrics.enable(tmp_path)
+        path = tmp_path / concurrency_metrics.FILE_NAME
+        stripe = spies[fsio._APPEND_LOCKS.index(fsio._append_lock(path))]
         a = threading.Thread(
-            target=concurrency_metrics.emit, args=("lock",), kwargs={"owner": "a"}
+            target=concurrency_metrics.emit,
+            args=("lock",),
+            kwargs={"owner": "a"},
+            name="a",
         )
         a.start()
-        assert first_in.wait(5)
+        assert gate.first_in.wait(5)
         b = threading.Thread(
-            target=concurrency_metrics.emit, args=("lock",), kwargs={"owner": "b"}
+            target=concurrency_metrics.emit,
+            args=("lock",),
+            kwargs={"owner": "b"},
+            name="b",
         )
         b.start()
-        assert _until(lambda: len(lock.attempts) == 2)  # b 가 락 앞에 섰다
-        assert entered == [("a", True)]  # a 가 덧붙이는 동안 b 는 들어가지 않았다
-        release.set()
+        assert _until(lambda: stripe.attempts == ["a", "b"])  # b 가 락 앞에 섰다
+        assert gate.entered == ["a"]  # a 가 쓰는 동안 b 는 쓰기에 들지 않았다
+        gate.release.set()
         a.join(5)
         b.join(5)
-        assert entered == [("a", True), ("b", True)]
+        assert [row["owner"] for row in _rows(tmp_path)] == ["a", "b"]
 
-    def test_metrics_off_never_takes_the_append_lock(self, tmp_path, monkeypatch):
-        lock = _SpyLock()
-        monkeypatch.setattr(concurrency_metrics, "_append_lock", lock)
+    def test_metrics_off_never_appends(self, tmp_path, monkeypatch):
+        calls: list[str] = []
+        monkeypatch.setattr(
+            concurrency_metrics, "append_line", lambda path, line: calls.append(line)
+        )
         concurrency_metrics.emit("lock", owner="main")
-        assert lock.attempts == []
+        assert calls == []
 
     @pytest.mark.parametrize(
         "bad",

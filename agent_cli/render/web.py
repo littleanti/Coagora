@@ -45,7 +45,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 
-from agent_cli.fsio import atomic_write_json
+from agent_cli.fsio import append_line, atomic_write_json
 from agent_cli.instance_file import write_status_file
 from agent_cli.render.base import Renderer
 from agent_cli.render.web_hub import EventHub, _JsonReady
@@ -168,7 +168,6 @@ class WebRenderer(Renderer):
         self._scope_log_path = (
             (self._status_dir / "scopes.jsonl") if self._status_dir else None
         )
-        self._scope_log_lock = threading.Lock()
         # 연결 허브 (v10.115.0) — SSE 구독자·재생 버퍼·스티키·별명. 뷰어 수가 바뀌면
         # status.json 을 다시 쓴다 (허브는 status.json 을 모른다).
         self.hub = EventHub(on_viewers_changed=self._publish_status)
@@ -1129,17 +1128,14 @@ class WebRenderer(Renderer):
 
     def _log_scope(self, event: str, data: dict[str, Any]) -> None:
         """Append one scope event as a JSON line to the resume sidecar. Best
-        effort — a write failure never breaks the live emit."""
+        effort — a write failure never breaks the live emit. 스코프를 여닫는
+        스레드(main·에이전트)가 함께 덧붙인다 — 줄이 통째로 남는 것은 ``append_line`` 이 지킨다."""
         try:
             line = json.dumps({"event": event, **data}, ensure_ascii=False)
         except (TypeError, ValueError):
             return
         try:
-            with (
-                self._scope_log_lock,
-                open(self._scope_log_path, "a", encoding="utf-8") as f,
-            ):
-                f.write(line + "\n")
+            append_line(self._scope_log_path, line)
         except OSError:
             pass
 

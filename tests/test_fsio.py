@@ -11,6 +11,8 @@ import os
 import shutil
 import stat
 import threading
+import time
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +24,7 @@ from agent_cli.fsio import (
     reserve_first_free,
     write_target,
 )
+from tests.test_effect_lock import _until
 
 
 class TestAtomicWrite:
@@ -555,8 +558,229 @@ class TestAppendLine:
         p = d / "h.jsonl"
         append_line(p, "one")
         shutil.rmtree(d)
-        append_line(p, "two")  # 가드 append — mkdir 는 실패 시에만
+        # 가드 append — mkdir 는 실패 시에만(다시 여는 길도 덧붙이기 락 안)
+        append_line(p, "two")
         assert p.read_text().strip() == "two"
+
+
+class SpyLock:
+    """덧붙이기 락 대역 — 잡으려 한 스레드 이름을 (잡기 전에) 적고 진짜 락을 잡는다. 지금 쥔 스레드를 안다."""
+
+    def __init__(self):
+        self.real = threading.Lock()
+        self.attempts: list[str] = []
+        self.owner: int | None = None
+
+    def __enter__(self):
+        self.attempts.append(threading.current_thread().name)
+        self.real.acquire()
+        self.owner = threading.get_ident()
+        return self
+
+    def __exit__(self, *exc):
+        self.owner = None
+        self.real.release()
+
+    def held_here(self) -> bool:
+        return self.owner == threading.get_ident()
+
+
+def spy_append_locks(monkeypatch) -> tuple[SpyLock, ...]:
+    """`fsio._APPEND_LOCKS` 를 같은 수의 `SpyLock` 으로 바꾼다 — 경로 → 줄은 그대로(`fsio._append_lock`)."""
+    spies = tuple(SpyLock() for _ in fsio._APPEND_LOCKS)
+    monkeypatch.setattr(fsio, "_APPEND_LOCKS", spies)
+    return spies
+
+
+class GatedAppend:
+    """fsio 의 ``open`` 대역 — 덧붙이기 모드로 연 파일의 첫 ``write`` 하나를 반만 쓰고 ``release`` 까지 멈춘다.
+
+    멈춘 동안 다른 스레드가 같은 파일에 쓰면 줄이 섞인다 — ``O_APPEND`` 한 번 쓰기가 원자적이지 않은 파일
+    시스템(drvfs·Windows)의 모양을 결정적으로 만든다. 쓰기에 들어간 스레드를 차례로 적는다(``entered``)."""
+
+    def __init__(self, monkeypatch):
+        self.first_in = threading.Event()
+        self.release = threading.Event()
+        self.entered: list[str] = []
+        self._gated = False
+        real_open = open
+        gate = self
+
+        class _File:
+            def __init__(self, f):
+                self._f = f
+
+            def write(self, data):
+                gate.entered.append(threading.current_thread().name)
+                if gate._gated:
+                    return self._f.write(data)
+                gate._gated = True
+                self._f.write(data[: len(data) // 2])
+                self._f.flush()
+                gate.first_in.set()
+                assert gate.release.wait(10)
+                return self._f.write(data[len(data) // 2 :])
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return self._f.__exit__(*exc)
+
+        def gated_open(file, mode="r", *a, **kw):
+            f = real_open(file, mode, *a, **kw)
+            return _File(f) if "a" in mode else f
+
+        monkeypatch.setattr(fsio, "open", gated_open, raising=False)
+
+
+def _other_stripe(path, folder):
+    """``path`` 와 다른 덧붙이기 락에 걸리는 ``folder`` 아래 파일 — 이름을 바꿔 가며 찾는다(경로 해시는 실행마다 다르다)."""
+    for i in range(1000):
+        q = folder / f"other-{i}.jsonl"
+        if fsio._append_lock(q) is not fsio._append_lock(path):
+            return q
+    raise AssertionError("every name fell on one stripe")
+
+
+class TestAppendLineConcurrency:
+    """같은 파일로의 덧붙이기는 프로세스 안에서 차례로 — 병렬 턴과 여러 루프 스레드가 같은 세션 파일에 쓰는 전제.
+
+    깨진 줄은 ``store.load_records`` 가 소리 없이 건너뛰어 기록이 원인 표시 없이 사라진다. 실측 근거는
+    `fsio._append_lock` 의 문서."""
+
+    PAYLOAD = 4096
+
+    def _run(self, path, writers, per_writer):
+        errors: list[BaseException] = []
+        barrier = threading.Barrier(writers)  # 함께 출발 — 정말 겹치게
+
+        def w(i):
+            try:
+                barrier.wait()
+                for j in range(per_writer):
+                    rec = {"writer": i, "seq": j, "body": "가" * self.PAYLOAD}
+                    append_line(path, json.dumps(rec, ensure_ascii=False))
+            except BaseException as e:  # 스레드의 실패를 본문으로
+                errors.append(e)
+
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(writers)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(30)
+        assert not errors
+        return path.read_text(encoding="utf-8").splitlines()
+
+    def test_non_atomic_writes_never_interleave(self, tmp_path, monkeypatch):
+        """쓰기 하나가 두 조각으로 나뉘는 파일 시스템에서도 줄이 섞이지 않는다 — 조각 사이에 다른 스레드에게 차례를
+        넘긴다(양보일 뿐 순서를 정하지 않는다). 쓰기 안에 동시에 든 스레드는 늘 하나다. 락을 빼면 실패한다."""
+        real_open = open
+        inside = [0, 0]  # 지금 쓰기 안에 든 수, 그 최댓값
+        count = threading.Lock()
+
+        class _Split:
+            def __init__(self, f):
+                self._f = f
+
+            def write(self, data):
+                with count:
+                    inside[0] += 1
+                    inside[1] = max(inside)
+                mid = max(1, len(data) // 2)
+                self._f.write(data[:mid])
+                self._f.flush()
+                time.sleep(0)  # 차례를 넘긴다 — 락이 없으면 여기서 남의 줄이 끼어든다
+                self._f.write(data[mid:])
+                with count:
+                    inside[0] -= 1
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return self._f.__exit__(*exc)
+
+        def split_open(file, mode="r", *a, **kw):
+            f = real_open(file, mode, *a, **kw)
+            return _Split(f) if "a" in mode else f
+
+        monkeypatch.setattr(fsio, "open", split_open, raising=False)
+        p = tmp_path / "history.jsonl"
+        writers, per_writer = 6, 4
+        lines = self._run(p, writers, per_writer)
+
+        assert inside[1] == 1
+        assert len(lines) == writers * per_writer  # 사라지지도 쪼개지지도 않았다
+        recs = [json.loads(line) for line in lines]  # 줄마다 온전한 JSON
+        assert all(len(r["body"]) == self.PAYLOAD for r in recs)
+        assert {(r["writer"], r["seq"]) for r in recs} == {
+            (i, j) for i in range(writers) for j in range(per_writer)
+        }
+
+    def test_same_writer_keeps_its_order(self, tmp_path):
+        lines = self._run(tmp_path / "history.jsonl", writers=4, per_writer=8)
+        recs = [json.loads(line) for line in lines]
+        for i in range(4):
+            seqs = [r["seq"] for r in recs if r["writer"] == i]
+            assert seqs == sorted(seqs)
+
+    def test_one_file_spelled_differently_shares_one_lock(self, tmp_path, monkeypatch):
+        """상대·절대 표기, ``..`` 를 낀 표기, 대소문자만 다른 표기가 한 락으로 모인다 — 다르면 차례가 소리 없이 깨진다."""
+        monkeypatch.chdir(tmp_path)
+        lock = fsio._append_lock(tmp_path / "s" / "h.jsonl")
+        assert fsio._append_lock(Path("s/h.jsonl")) is lock
+        assert fsio._append_lock(Path("s/../s/./h.jsonl")) is lock
+        assert fsio._append_lock(tmp_path / "S" / "H.jsonl") is lock
+
+    def test_every_open_happens_inside_the_files_lock(self, tmp_path, monkeypatch):
+        """여는 것은 늘 그 파일의 덧붙이기 락 안이다 — mkdir 뒤 다시 여는 길까지. 락 밖에서 연 핸들은 drvfs 에서 남이 막
+        쓴 파일 끝을 모르고 그 자리를 덮는다(쓰기만 잠가도 락이 없을 때만큼 깨진다). 첫 열기를 ``FileNotFoundError`` 로
+        실패시켜 다시 여는 길을 지나게 한다."""
+        spy_append_locks(monkeypatch)
+        real_open = open
+        opens: list[bool] = []
+
+        def checking_open(file, mode="r", *a, **kw):
+            if "a" in mode:
+                opens.append(fsio._append_lock(file).held_here())
+                if len(opens) == 1:
+                    raise FileNotFoundError(errno.ENOENT, "gone", str(file))
+            return real_open(file, mode, *a, **kw)
+
+        monkeypatch.setattr(fsio, "open", checking_open, raising=False)
+        p = tmp_path / "h.jsonl"
+        append_line(p, "one")  # 실패 → mkdir → 다시 연다
+        append_line(p, "two")
+        assert opens == [True, True, True]
+        assert p.read_text().splitlines() == ["one", "two"]
+
+    def test_a_second_appender_waits_outside_the_write(self, tmp_path, monkeypatch):
+        """첫 덧붙이기가 쓰기 한가운데서 멈춘 동안: 같은 파일의 둘째는 락 앞에 서고 쓰기에 들지 않는다, 다른 락에
+        걸리는 파일은 막히지 않는다. 풀리면 둘째가 첫 줄 뒤에 온전히 붙는다."""
+        spies = spy_append_locks(monkeypatch)
+        gate = GatedAppend(monkeypatch)
+        p = tmp_path / "history.jsonl"
+        q = _other_stripe(p, tmp_path)
+        stripe = spies[fsio._APPEND_LOCKS.index(fsio._append_lock(p))]
+
+        a = threading.Thread(target=append_line, args=(p, "A" * 64), name="a")
+        a.start()
+        assert gate.first_in.wait(10)
+        b = threading.Thread(target=append_line, args=(p, "B" * 64), name="b")
+        b.start()
+        assert _until(lambda: stripe.attempts == ["a", "b"])  # b 가 같은 락 앞에 섰다
+        c = threading.Thread(target=append_line, args=(q, "C" * 64), name="c")
+        c.start()
+        c.join(10)
+        assert not c.is_alive()  # 다른 락의 파일은 a 를 기다리지 않았다
+        assert q.read_text() == "C" * 64 + "\n"
+        assert gate.entered == ["a", "c"]  # b 는 쓰기에 들지 않았다
+        assert p.read_text() == "A" * 32  # a 의 반 줄 뒤에 아무것도 붙지 않았다
+        gate.release.set()
+        a.join(10)
+        b.join(10)
+        assert p.read_text().splitlines() == ["A" * 64, "B" * 64]
 
 
 class TestSwapTempName:

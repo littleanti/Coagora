@@ -1,11 +1,12 @@
 # 병렬 턴 이식 설계 (W0) — "병렬 추론, 직렬 부수효과"
 
-> 상태: **설계(W0)** · 작성 2026-12-16 · 코드 변경 없음.
+> 상태: **이식 진행 중** · 작성 2026-12-16(그때는 설계만, 코드 변경 없음) · F1~F4 는 구현되어 fork main 에 있다 — 각 절의 "완료" 와 "검증에서 고친 것" 이 구현 기준이다.
 > 기준: main `28667802` (v10.189.0) · 연구 분기 `upstream/research/multiplayer-coding-agents` tip `3c48fd4b` (2026-08-14) ·
 > merge-base `a6ad48d9` (2026-07-27, 7.28.1). main 은 merge-base 뒤로 커밋 812개가 더 있다.
 > 연구 분기는 체크아웃하지 않고 `git show`·`git diff a6ad48d9 <분기>` 로 읽었다. 아래에서 연구 분기 경로·커밋은 그 분기 기준이고,
 > main 줄 번호는 `28667802` 기준이다. 코드로 확인하지 못한 것은 **(확인 필요)** 로 적었다.
 > 개정 2026-12-16: 이식하면서 고칠 것을 검토해 §3 "개선 반영" 과 F2·F2.1·F3·F3.1·F3.2, 결정 D14–D17 을 넣었다.
+> 개정 2026-12-17: F2~F4 를 구현하며 각 절을 구현에 맞췄다. F2.2(훅 명령)를 새로 넣었고 결정 D18·D19, 위험 R15 를 더했다. F3.1(락 기본값)은 실제 작업의 계측이 올 때까지 보류다.
 
 ## 0. 결론 먼저
 
@@ -84,7 +85,7 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 
 | 연구 조각 | main 에서 놓일 곳 | 비고 |
 |---|---|---|
-| I1 | 신규 `agent_cli/tools/effect.py`. `tools/base.py` 의 `Tool`(366-425)에 `effect_intent()`·`non_workspace_or_composite` 를 추가한다. 도구 21종(부록 A) | `base.py:385` 주석에 따르면 배선 없이 `parallel_safe` 속성만 선언한 것이 v8.37.0 전에 크래시 원인이었다. F1 docstring 에 "선언만 하고, F2 에서 읽는다" 를 명시한다. |
+| I1 | 신규 `agent_cli/tools/effect.py`. `tools/base.py` 의 `Tool`(366-425)에 `effect_intent()`·`non_workspace_or_composite` 를 추가한다. 도구 22종(부록 A) | `base.py:385` 주석에 따르면 배선 없이 `parallel_safe` 속성만 선언한 것이 v8.37.0 전에 크래시 원인이었다. F1 docstring 에 "선언만 하고, F2 에서 읽는다" 를 명시한다. |
 | I2 | 신규 `agent_cli/tools/effect_lock.py`. 배선은 `ToolBridge._invoke_regular`(`tool_bridge.py:453`)와 `ToolBridge.dispatch_edit_batch`(`tool_bridge.py:213` → `apply_edits_batch_parts`) | `_invoke_agent`(372)에는 락을 걸지 않는다(합성 도구). |
 | I3 | `fsio.py::append_line`(68) | 지금은 그냥 `open(path,"a").write(...)` 다. |
 | I4 | `context/manager.py::ContextManager`(229): `add`(471), `ensure_within`(896), `compact_now`(934), `force_fit`(1372). 관찰을 붙이는 지점은 `loop/dispatch.py` **(확인 필요: 연구 분기 `_append_observation` 에 해당하는 위치)** | main 의 압축은 연구 분기 뒤로 크게 바뀌었다(`docs/context-compaction`, `docs/context-redesign`). 설계는 그대로 가져가고 코드는 새로 쓴다. |
@@ -124,7 +125,7 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 - 플래그를 주지 않으면 동작이 바뀌지 않는다. F 마다 "기본 경로 불변" 회귀 테스트를 1건 이상 둔다.
 - 새 플래그는 일반 typer 옵션으로 둔다(knob 아님, D9). 잘못된 값이면 exit 2 다(v10.187.0 규칙).
 - 버전 표기는 D10 결정을 따른다.
-- **공통 완료 확인**: `ruff check agent_cli/ tests/`, `ruff format --check agent_cli/ tests/` (ruff 0.16.0), Linux/WSL 에서 `pytest tests/ -m "not ollama_integration"` 전부 통과.
+- **공통 완료 확인**: `ruff check agent_cli/ tests/`, `ruff format --check agent_cli/ tests/` (ruff 0.16.0), Linux/WSL 에서 `pytest tests/ -m "not ollama_integration and not omlx_integration and not browser"` 를 돌려 기준선의 환경 탓 실패 3개 외에 새 실패가 없다.
   아래 각 F 의 "완료" 는 이 공통 확인에 더해 그 F 에만 해당하는 확인이다.
 
 **의존 관계**: F1 → F2 → F2.1 → F2.2 → F3 → F3.1 → F3.2 · F4 → F5 · F4 → F6 · {F2, F4, F5, F6} → F7 → F8 → F9 · F10·F11 은 독립(어느 시점에도 넣을 수 있음) · F12 는 F7(+F3) 뒤.
@@ -152,7 +153,7 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
   - 수정 `tools/base.py`.
   - 도구 override: `read_file.py`, `write_file.py`, `edit_file.py`, `shell.py`, `code_index.py`, `view_media.py`, `snapshot_tool.py`, `virtual.py`(Complete/Wait/Ask/Message/Reply/RunSkill), `agent_tool.py`, `fetch.py`, `browser_tool.py`, `monitor_tool.py`, `schedule.py`, `history.py`, `memory_tool.py`, `tool_help.py`.
   - MCP 도구는 기본값(배타)을 상속하므로 수정하지 않는다. 분류는 부록 A 를 따른다.
-- **이식할 연구 테스트**: `test_effect_intent.py` 전부. `TestDefaultIsExclusive` 의 "나머지 내장 도구는 NON_WS" 목록은 main 의 21종으로 다시 쓴다.
+- **이식할 연구 테스트**: `test_effect_intent.py` 전부. `TestDefaultIsExclusive` 의 "나머지 내장 도구는 NON_WS" 목록은 main 의 22종으로 다시 쓴다.
 - **새 테스트**:
   - (1) `_ALL_TOOLS` 의 모든 도구가 `effect_intent` 를 재정의하거나 `non_workspace_or_composite` 를 명시했는지 본다. 월간 upstream 병합으로 새 도구가 들어오면 이 테스트가 분류를 강제한다.
   - (2) `view_image`·`view_video` 는 FILE_READ, `snapshot` 은 배타, `wait` 은 NON_WS 인지 본다.
@@ -234,7 +235,7 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
   - 경로는 글자로도 해시로도 남기지 않는다 — 판단 자료(보유 시간 p95, 셸 때문인 대기 비율, 조회·MCP 호출 빈도)에 파일별 통계가 필요 없고, 같은 파일끼리의 경합은 `mode` 와 `blocked_by` 로 보인다.
   - 대기열에 서기 전에 정지로 떠난 요청은 줄을 쓰지 않는다. 범위가 off 면 관문이 없으므로 줄도 없다.
 - **모델 호출의 캐시 적중 토큰**: 새로 쓰지 않는다 — `turns.jsonl` 의 줄마다 이미 `cache_read_input_tokens` 가 있다(`--record-turns`, 기본 켬; 에이전트는 `<session>/agents/<key>/turns.jsonl`). F9 의 꼬리 배치가 접두 캐시를 살리는지는 그 값으로 본다. REFERENCE 에 적고 테스트로 고정했다(구현 때 정정).
-- **비용** (마이크로 벤치 `scripts/bench_effect_lock.py`, CI 밖; i7-7820X·WSL2·ext4, 20000회 × 7번의 중앙값 — 같은 기계 안의 비교로만 읽는다): 경합 없는 경로 락 한 번이 약 30µs 이고 그 대부분은 락 키의 경로 해석(`Path.resolve`, 약 18µs)이다. 계측을 켜면 줄마다 약 50µs 가 더 든다(파일 열기·덧붙이기·닫기 — 놓은 뒤라 남의 대기에는 들지 않는다). 계측을 꺼도 락 한 번에 약 0.4µs 가 더 든다(`is_enabled()` 한 번과 시각 칸) — 꺼진 경로와 켜진 경로를 둘로 나누지 않기로 했다(중복이 더 큰 비용이다; 2026-12-17 권고안으로 정함).
+- **비용** (마이크로 벤치 `scripts/bench_effect_lock.py`, CI 밖; i7-7820X·WSL2·ext4, 20000회 × 7번의 중앙값 — 같은 기계 안의 비교로만 읽는다): 경합 없는 경로 락 한 번이 약 30µs 이고 그 대부분은 락 키의 경로 해석(`Path.resolve`, 약 18µs)이다. 계측을 켜면 줄마다 약 50µs 가 더 든다(파일 열기·덧붙이기·닫기 — 놓은 뒤라 남의 대기에는 들지 않는다). 계측을 꺼도 락 한 번에 약 0.4µs 가 더 든다(`is_enabled()` 한 번과 시각 칸; 별도 검증자가 앞 커밋과 번갈아 다시 잰 값은 0.4~0.6µs) — 꺼진 경로와 켜진 경로를 둘로 나누지 않기로 했다(중복이 더 큰 비용이다; 2026-12-17 권고안으로 정함).
 - **동시 기록**: 여러 스레드의 줄 쓰기는 모듈의 락 하나로 직렬화한다. `fsio.append_line` 은 줄이 통째로 남는 것을 운영체제의 덧붙이기 동작에 맡기는데, 검증 실측(16스레드 × 2000줄)에서 ext4 는 32000줄이 다 온전했지만 WSL 의 `/mnt/<드라이브>` 는 14577줄만 남고 4514줄이 깨졌으며 네이티브 Windows 는 29883줄이 남고 662줄이 깨졌다. **같은 성질이 `turns.jsonl`·`history.jsonl` 에도 해당한다 — 턴이 병렬이 되기 전에 F4 에서 다룬다.**
 - **테스트**: 연구 분기 `TestModuleContract`·`TestEffectLockEvents` 의 뜻을 한 줄 형식으로 옮기고(`active_turns` 프로바이더는 해당 API 가 없어 옮기지 않음), 시계를 바꿔 끼워 값을 본다. 플래그를 켜도 `turns.jsonl` 이 바이트 단위로 같다. 꺼져 있으면 파일을 만들지 않는다. 쓰기 실패는 삼킨다. 기록 중에 다른 요청이 들어갈 수 있다.
 - **문서**: REFERENCE 의 옵션·"동시성 계측" 절·세션 파일 목록. ARCHITECTURE 의 트리·층 표·락 절·관측 절.
@@ -276,18 +277,24 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 - **테스트**: `tests/test_stale_write.py` — "A 읽기 → B 쓰기 → A 덮어쓰기" 를 브리지 수준과 실제 상주 에이전트 둘로(끄면 유실 1, 켜면 0), 같은 루프의 순서들, 읽은 적 없는 덮어쓰기의 네 경우, 확인 대기 중의 남의 쓰기, 부분 읽기, 잘린 전체 읽기 둘, 하위 루프, 훅 명령의 소속, 런 시작 기준, 기억의 상한과 바닥, `off`.
 - **완료**: 위 테스트가 통과하고, `off` 에서 `write_file`·`read_file`·`edit_file` 의 결과가 앞 커밋과 바이트까지 같다.
 
-### F4 — 세션 파일·컨텍스트 원자성 (동작 변화 없음)
+### F4 — 세션 파일·컨텍스트 원자성 (직렬 동작 변화 없음)
 
-- **목적**: 여러 스레드가 같은 세션 파일과 같은 ContextManager 에 쓴다는 전제를 안전하게 만든다. 오늘 있는 C5(웹 스레드의 무잠금 읽기)도 같이 닫는다.
-- **파일**:
-  - `fsio.py`: stripe 락 64개.
-  - `context/manager.py`: RLock, `_add_locked`, `commit_atomic`, 읽기 경로 잠금, `_commit_seq`.
-  - 관찰을 붙이는 지점: 행동과 관찰을 `commit_atomic` 한 번으로 붙인다(연구 분기 `9b00a6d6` 의 교훈 — API 를 만들고 배선하지 않았던 버그).
-- **락 순서 고정**: effect_lock(도구 실행 구간, ctx 를 만지지 않음) → ctx → renderer → fsio(말단). 렌더러는 ctx 를 만지기 전에 자기 락을 놓는다.
-- **이식할 연구 테스트**: `test_fsio::TestAppendLineConcurrency`(4). `test_context_concurrency` 의 `TestCommitAtomic`, `TestSnapshot`, `TestAppendObservationBlockAtomicity` 는 main manager API 에 맞게 고쳐 쓴다.
-- **새 테스트**: 웹 요청 스레드의 프롬프트 조회와 루프의 `add` 를 동시에 돌리는 스트레스 테스트(예외 0, 순서 보존). 직렬 경로에서 `history.jsonl` 이 바이트 단위로 같다.
-- **문서**: ARCHITECTURE 컨텍스트 절에 "동시성 불변식" 과 락 순서를 적는다. REFERENCE 는 해당 없음.
-- **완료**: WSL drvfs(`/mnt/d`) 위에서 fsio 동시 append 테스트가 통과한다. 비원자 O_APPEND 가 재현되는 환경이다.
+- **목적**: 여러 스레드가 같은 세션 파일과 같은 ContextManager 에 쓴다는 전제를 안전하게 만든다.
+- **세션 파일의 덧붙이기** (`fsio.append_line`): 경로로 고른 락 64개 가운데 하나를 쥐고 열기·쓰기·닫기(폴더가 사라졌을 때의 다시 만들기 포함)를 한다. 키는 `abspath` 뒤 `casefold` — 상대·절대, `..`, 대소문자만 다른 표기가 한 락으로 모인다. 심볼릭 링크·하드 링크로 생긴 다른 이름은 다른 락일 수 있으나, 세션 파일은 쓰는 쪽이 경로를 한 곳에서 지으므로 그런 이름이 생기지 않는다. 파일의 inode 를 키로 쓰는 안은 락 밖에서 파일을 열어야 해서 버렸다(drvfs 실측에서 줄이 깨졌다). **프로세스 사이의 덧붙이기는 막지 않는다.**
+  - 실측(16스레드 × 2000줄, 온전한 줄 / 깨진 줄): WSL `/mnt/c` 는 고치기 전 7667 / 5925 → 뒤 32000 / 0, 네이티브 Windows(Python 3.10)는 24955 / 4269 → 32000 / 0, ext4 는 앞뒤 모두 32000 / 0. 비용은 ext4 에서 경합 없는 한 번에 약 +2µs, drvfs 에서는 파일을 여닫는 13ms 에 묻힌다.
+  - 이 락으로 `history.jsonl`·`turns.jsonl`·`failures.jsonl`·`verbose.jsonl`·`concurrency.jsonl`·일정 로그가 함께 보호된다. `scopes.jsonl` 도 이 길로 옮기고 그 파일만의 락을 없앴다. F3 이 계측에 둔 모듈 락도 중복이라 없앴다.
+- **ContextManager**: 재진입 락 하나. 기록 목록·토큰 추정·세션 파일을 만지는 메서드는 그 락 안에서 돈다(데코레이터 `_locked`). `commit_atomic(records)` 가 여러 레코드를 한 번에 붙인다. 값 하나만 읽는 속성과 노브 setter 는 락 없이 둔다. 연구 분기의 `_commit_seq` 는 넣지 않았다 — main 에는 그것을 읽는 곳이 없다.
+- **배선**: 행동과 그 관찰을 붙이는 곳(`loop/dispatch.py::_append_observation`)이 `commit_atomic` 한 번을 쓴다. 연구 분기는 API 를 만들고 배선하지 않았다가 `9b00a6d6` 에서 고쳤다 — 배선을 되돌리면 실패하는 테스트를 둔다.
+- **무잠금 읽기**: 설계 때의 전제(웹 요청 스레드가 `get_messages` 를 부른다, C5)는 연구 분기 얘기였다. main 에서 락 없이 살아 있는 컨텍스트를 읽던 곳은 **fork 모드 에이전트의 작업 스레드가 부르는 `parent_ctx.fork_context_to`** 다. 앞 커밋에서 각본으로 재현하면 부모의 반쪽 줄을 복사하고, 자식의 첫 기록이 거기 이어 붙어 레코드 둘이 함께 사라졌다. 이제 그 줄이 다 쓰일 때까지 기다린다.
+- **락 순서**: 부수효과 관문(도구 실행 구간 — 도구는 컨텍스트를 만지지 않고, 관찰은 관문을 놓은 뒤 붙인다) → 컨텍스트 → 렌더러 → fsio(말단, 다른 락을 잡지 않는다). 렌더러는 자기 락을 놓은 뒤에 컨텍스트를 읽는다. 레지스트리는 자기 조건 변수 안에서 컨텍스트의 락 없는 값만 읽는다.
+- **직렬 경로**: 각본 실행에서 `history.jsonl` 과 프롬프트가 앞 커밋과 바이트까지 같다. `turns.jsonl` 은 시각·버전 칸을 빼면 같다.
+- **남긴 것 — F5·F7 에서 다룬다**:
+  - 압축이 요약 모델 호출 내내 컨텍스트 락을 쥔다. 그 동안 fork 는 기다린다. 범위를 좁히는 것은 F5.
+  - 병렬 턴 전에 풀 것: 해결된 개입을 접는 일과 commit 이 한 덩어리가 아니다 / 카드가 쓰는 `last_ordinal` 이 다른 스레드의 레코드를 가리킬 수 있다 / `set_turn`·`set_session_state` 가 컨텍스트 하나에 한 자리뿐이라 레코드의 `turn` 이 섞일 수 있다 / `record_restart` 의 확인과 기록 사이에 틈이 있다.
+  - 세션 폴더가 지워진 뒤 `scopes.jsonl` 도 폴더를 다시 만들어 적는다(`history.jsonl` 과 같은 규칙이 됐다. 전에는 조용히 버렸다).
+- **테스트**: `tests/test_fsio.py::TestAppendLineConcurrency`(연구 분기 3개 + 직렬화 자체를 이벤트로 증명하는 1개), `tests/test_context_concurrency.py`(commit_atomic, 스냅샷, 행동·관찰 짝, fork, 읽는 스레드, 락 순서).
+- **문서**: ARCHITECTURE 컨텍스트 절의 "동시성" — 불변식과 락 순서. REFERENCE 는 해당 없음.
+- **완료**: 위 테스트가 WSL drvfs(`/mnt/c`) 위에서도 통과한다 — 비원자 덧붙이기가 재현되는 환경이다.
 
 ### F5 — 낙관적 압축 배리어 (동작 변화 없음)
 
@@ -459,7 +466,7 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 - **F 마다 공통**:
   - `ruff check agent_cli/ tests/`
   - `ruff format --check agent_cli/ tests/`
-  - `pytest tests/ -m "not ollama_integration"` 전부 통과
+  - `pytest tests/ -m "not ollama_integration and not omlx_integration and not browser"` — 기준선의 환경 탓 실패 3개 외 새 실패 0
   - `web/static/` 을 바꾸는 F(F7·F8·F10·F11)는 `AGENT_CLI_BROWSER_TESTS=1` 브라우저 테스트도 돌린다.
 - **동시성 테스트 작성 규칙**:
   - sleep 대신 `threading.Event`·Barrier 로 결정적으로 겹치게 만든다.
@@ -478,10 +485,10 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 | `view_image`·`view_video` (`ViewMediaTool`) | `FILE_READ(path)` | main 전용. 경로가 어디든 읽기로 선언한다. |
 | `write_file` | `FILE_WRITE(path)` | 연구 분기와 같다. |
 | `edit_file` (단일·batch) | `FILE_WRITE(path)` | batch 는 `dispatch_edit_batch` 에서 같은 키를 쓴다. |
-| `code_index` | `UNKNOWN_WORKSPACE_EFFECT` | 지연 갱신 때 `.agent-cli/code_index.db` 에 쓴다(연구 분기 판단). main 의 `_BUILD_LOCK` 과 겹친다. F2.1 에서 "작업공간 전체 읽기" 로 바꾼다. |
+| `code_index` | `WORKSPACE_READ` | 작업공간 전체 읽기 — 키 없는 읽기라 누구와도 충돌하지 않는다(F2.1). 지연 갱신 때 `.agent-cli/code_index.db` 에 쓰지만 그 쓰기는 `_BUILD_LOCK` 아래의 원자 교체다. 연구 분기는 `UNKNOWN_WORKSPACE_EFFECT` 였다. |
 | `shell` (foreground·background 시작) | `SHELL` | 명령을 파싱하지 않는다. 경로를 추측하지 않는다. |
 | `fetch` | `download_to` 가 있으면 `FILE_WRITE(download_to)`, 없으면 `NON_WORKSPACE_OR_COMPOSITE` | 바이너리 자동 저장(`.agent-cli/tmp/downloads/`)은 하니스 임시 자리라 분류에 넣지 않는다. 이름 정하기의 경합은 F2.1 에서 고친다. |
-| `browser` | `UNKNOWN_WORKSPACE_EFFECT` (임시) | `open` 은 로컬 파일을 읽고 `screenshot` 은 `.agent-cli/tmp/` 에 쓴다. 페이지 동작이 무엇을 내려받을지는 미리 알 수 없다. F2.1 에서 다시 본다. |
+| `browser` | `UNKNOWN_WORKSPACE_EFFECT` | `open` 은 로컬 파일을 읽고 `screenshot` 은 `.agent-cli/tmp/` 에 쓴다. 페이지 동작이 무엇을 내려받을지는 미리 알 수 없다. F2.1 에서 다시 보고 배타로 남겼다. |
 | `monitor`·`schedule` | `NON_WORKSPACE_OR_COMPOSITE` | 등록만 한다. 발화는 나중에 우편으로 온다. |
 | `snapshot` | `UNKNOWN_WORKSPACE_EFFECT` | 복원이 작업 트리를 바꾼다. |
 | `history`·`memory`·`tool_help` | `NON_WORKSPACE_OR_COMPOSITE` | memory 는 자체 `_io_lock` 이 있다. |

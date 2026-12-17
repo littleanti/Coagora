@@ -11,16 +11,15 @@
 
 줄마다 ``event``·``timestamp``(ISO-8601 UTC — 다른 기록과 맞춰 볼 때)·``mono_ms``(:func:`now_ms` — 구간 계산용,
 같은 프로세스의 스레드끼리 비교할 수 있다)가 붙는다. 프롬프트·응답 본문·도구 인자·경로는 싣지 않는다 — 구조 필드만.
-덧붙이기는 모듈 락 하나로 차례로 한다 — ``O_APPEND`` 의 한 번 쓰기가 원자적이지 않은 파일시스템(WSL 의
-``/mnt/<드라이브>``, Windows)에서 여러 스레드의 줄이 섞이거나 사라지지 않게. 줄을 만드는 일은 락 밖이고, 꺼져 있으면
-락을 잡지 않는다. 기록 실패(쓰기 오류, 직렬화·인코딩할 수 없는 필드)는 삼킨다: 계측은 관측이지 참여가 아니다 —
-계측 때문에 런이 죽으면 안 된다.
+여러 스레드의 줄이 섞이거나 사라지지 않는 것은 :func:`agent_cli.fsio.append_line` 이 지킨다(같은 파일로의 덧붙이기를
+프로세스 안에서 차례로 — ``O_APPEND`` 의 한 번 쓰기가 원자적이지 않은 WSL 의 ``/mnt/<드라이브>``·Windows 때문에). 줄을
+만드는 일은 그 밖이고, 꺼져 있으면 덧붙이기를 부르지 않는다. 기록 실패(쓰기 오류, 직렬화·인코딩할 수 없는 필드)는
+삼킨다: 계측은 관측이지 참여가 아니다 — 계측 때문에 런이 죽으면 안 된다.
 """
 
 from __future__ import annotations
 
 import json
-import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,8 +30,6 @@ from agent_cli.fsio import append_line
 FILE_NAME = "concurrency.jsonl"
 
 _path: Path | None = None
-#: 덧붙이기를 차례로 — ``append_line`` 호출 하나만 감싼다
-_append_lock = threading.Lock()
 
 
 def enable(session_dir: Path | str) -> None:
@@ -69,8 +66,6 @@ def emit(event: str, **fields) -> None:
         **fields,
     }
     try:
-        line = json.dumps(row, ensure_ascii=False)
-        with _append_lock:
-            append_line(path, line)
+        append_line(path, json.dumps(row, ensure_ascii=False))
     except (OSError, TypeError, ValueError):
         pass

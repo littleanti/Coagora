@@ -35,6 +35,8 @@ off the manager reverts to the historical plain-FIFO behaviour.
 
 from __future__ import annotations
 
+import functools
+import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -82,6 +84,19 @@ def _current_scope_id() -> str:
         return get_renderer().current_scope() or ""
     except Exception:
         return ""
+
+
+def _locked(method):
+    """`ContextManager` 의 메서드를 그 객체의 락(``_lock``) 안에서 부른다 — 쓰기든 읽기든 한 시점의 캐시·렌더
+    미러·서수·압축 상태와 history.jsonl 만 본다. 재진입 락이라 잠긴 메서드끼리 불러도(압축 → 매체 설명 →
+    ``record_on_media``) 같은 스레드는 지나간다. 불변식과 락 순서: docs/ARCHITECTURE.md §5.4 "동시성"."""
+
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return call
 
 
 # ── Defaults / constants ─────────────────────────────────
@@ -240,6 +255,9 @@ class ContextManager:
       list, and the ``dynamic_start_index`` offset into history so that
       ``--resume`` restores cache without overlapping with already-
       summarised tail.
+    - 동시성: 쓰는 스레드(루프 — 턴이 병렬이 되면 여럿)와 읽는 스레드(fork 하는 에이전트 워커)가 겹쳐도 안전하다.
+      상태를 만지는 메서드는 재진입 락 하나(``_lock``, `_locked`) 안에서 돈다. 행동과 그 관찰은 ``commit_atomic``
+      한 번으로 붙어 사이에 남의 레코드가 끼지 않는다. 값 하나를 읽는 속성은 락 없이 읽는다(아래 ``_lock`` 주석).
     """
 
     def __init__(
@@ -297,6 +315,11 @@ class ContextManager:
         self.stream_idle_timeout_s: int = DEFAULT_STREAM_IDLE_TIMEOUT_S
         # v8.60.0: 한도와 한 쌍인 **총** 시도 횟수(첫 전송 포함).
         self.stream_max_attempts: int = STREAM_MAX_ATTEMPTS
+        # 캐시·렌더 미러·서수·토큰·압축 상태와 history.jsonl 쓰기를 지키는 재진입 락 (`_locked`). 값 하나만 읽는
+        # 속성(``compaction_count``·``get_estimated_tokens``·``next_ordinal``·``last_ordinal``·``last_added_at``·
+        # 노브 값)은 락 없이 읽는다 — 웹의 이벤트 루프·타이머 스레드가 읽고, 압축은 요약 호출 동안 락을 쥐므로 거기서
+        # 기다리면 이벤트 루프가 멈춘다. 값 하나의 읽기는 찢어지지 않는다(한 걸음 늦을 수는 있다).
+        self._lock = threading.RLock()
         self._cache: list[dict] = []
         # P0-8a: 캐시 레코드별 history.jsonl 서수(index) 병행 리스트 — 캐시와
         # 항상 같은 길이/순서. fold 가 캐시 **중간**을 제거해도(오프셋은 prefix-
@@ -468,6 +491,7 @@ class ContextManager:
             and _estimate_message_tokens(m) <= cap
         }
 
+    @_locked
     def add(self, message: dict) -> dict:
         """Add a message to cache and persist to history.jsonl.
 
@@ -481,6 +505,9 @@ class ContextManager:
         Pure storage: oversized tool outputs are already nudge-capped at the
         loop's result→observation seam, so no message reaching here can blow
         past the window and break compaction.
+
+        레코드 여럿을 사이에 남의 레코드 없이 붙여야 하면(행동과 그 관찰) :meth:`commit_atomic` — 이것을 두 번
+        부르면 그 사이에 다른 스레드의 레코드가 낄 수 있다.
         """
         msg_tokens = self._scaled_tokens(message)  # 실측 앵커와 같은 척도
         self._cache.append(message)
@@ -500,11 +527,24 @@ class ContextManager:
         # stored (live card == ctx == resume).
         return message
 
+    @_locked
+    def commit_atomic(self, messages: list[dict]) -> list[dict]:
+        """레코드 여럿을 **한 덩어리로** 붙인다 — 행동(assistant 레코드)과 그 관찰처럼 사이에 다른 레코드가 끼면
+        안 되는 묶음. 저장 결과는 ``add`` 를 차례로 부른 것과 같고(history.jsonl 바이트까지), 다른 스레드의 쓰기·
+        읽기는 묶음 전체의 앞이나 뒤에만 선다. 저장된 메시지들을 돌려준다(``add`` 와 같은 규율).
+
+        덩어리라는 것은 다른 스레드로부터의 격리일 뿐 전부-아니면-전무가 아니다: 중간 레코드의 파일 쓰기가 실패하면
+        그 예외가 그대로 나가고, 앞선 레코드는 메모리와 파일에 남는다(실패한 레코드는 메모리에만) — ``add`` 를 차례로
+        불렀을 때와 같다."""
+        return [self.add(m) for m in messages]
+
+    @_locked
     def cache_ordinals(self) -> list[int]:
         """캐시 레코드들의 history 서수 (``get_raw_messages()`` 와 같은 순서) —
         resume 재생이 카드에 ``hidx`` 를 싣는 데 쓴다 (v10.6.0)."""
         return list(self._cache_hidx)
 
+    @_locked
     def records_since(self, ordinal: int) -> list[dict]:
         """서수 ``ordinal`` 부터 ``add`` 된 캐시 레코드들(순서대로) — 한 턴이 기록한 것을
         턴 끝에 읽는다 (v10.120.0, StaleGuard). 뒤에서부터 훑어 그 턴 몫만 본다."""
@@ -563,6 +603,7 @@ class ContextManager:
     def _sum_tokens(self, messages) -> int:
         return sum(self._scaled_tokens(m) for m in messages)
 
+    @_locked
     def reconcile_actual_tokens(
         self,
         actual_total_tokens: int,
@@ -617,6 +658,7 @@ class ContextManager:
         )
         self._cache_tokens = max(actual_total_tokens - outside, 0)
 
+    @_locked
     def get_messages(self) -> list[dict]:
         """Return cached messages converted to natural language for LLM.
 
@@ -774,6 +816,7 @@ class ContextManager:
         counter / agent registry); ``""`` disables it. Never persisted."""
         self._session_state = text or ""
 
+    @_locked
     def record_on_media(self, field: str, values: dict[str, str]) -> None:
         """매체 참조에 칸 하나를 적는다 — ``values`` 는 sha256 → 값. 같은 내용의 참조는 어느 레코드에 있든 모두,
         이미 그 칸이 있는 참조는 그대로(`media.mark_refs`). 칸은 둘이다:
@@ -805,6 +848,7 @@ class ContextManager:
             store.rewrite_records(self._history_path, change)
         render_media_mark(field, values)
 
+    @_locked
     def get_raw_messages(self) -> list[dict]:
         """Return cached messages as raw JSON dicts (no conversion)."""
         return list(self._cache)
@@ -893,6 +937,7 @@ class ContextManager:
 
     # ── Compaction / eviction ────────────────────────
 
+    @_locked
     def ensure_within(self, target_tokens: int) -> None:
         """Preventive compaction (flow 1): bring the cache to/under
         ``target_tokens`` before the next LLM call.
@@ -931,6 +976,7 @@ class ContextManager:
         if self._cache_tokens > target_tokens:
             self._evict_fifo(target_tokens)
 
+    @_locked
     def compact_now(self) -> CompactResult:
         """Manual compaction — the ``/compact`` command (and the loop's
         context-clamp retry). Run one ``_compact`` pass (summarise the
@@ -1369,6 +1415,7 @@ class ContextManager:
         if dropped:
             self._notify_context_view()
 
+    @_locked
     def force_fit(self, target_tokens: int, actual_tokens: int | None = None) -> bool:
         """Aggressively shrink the cache after a context-overflow rejection.
 
@@ -1462,6 +1509,7 @@ class ContextManager:
 
     # ── Persistence ──────────────────────────────────
 
+    @_locked
     def fold_resolved_interventions(self, *, assume_tail_resolved: bool = False) -> int:
         """해소된 형식-복구 개입 쌍을 dynamic 캐시 **뷰**에서 접는다 (v4.51.0).
 
@@ -1518,6 +1566,7 @@ class ContextManager:
 
     # ── 모델 시점 뷰 (v10.6.0, docs/inspector-model-view §3.1) ─────────
 
+    @_locked
     def context_view(self) -> dict:
         """챗이 "모델 시점" 을 그리는 데 필요한 사실.
 
@@ -1595,6 +1644,7 @@ class ContextManager:
         ]
         return first_cached, kept, evicted
 
+    @_locked
     def evicted_records(self) -> list[tuple[int, dict]]:
         """캐시에서 빠진 접두사의 ``(history 서수, 레코드)`` — resume 재생이
         "컨텍스트 밖 대화" 의 카드를 다시 그리는 데 쓴다 (v10.24.1). 라이브에서는
@@ -1717,9 +1767,13 @@ class ContextManager:
 
     # ── Fork support ─────────────────────────────────
 
+    @_locked
     def fork_context_to(self, target_dir: Path) -> Path:
         """Copy this context (history.jsonl + compaction.json) to target_dir for
-        fork mode — the child resumes what this context last had."""
+        fork mode — the child resumes what this context last had.
+
+        부르는 쪽은 자식 에이전트의 워커 스레드이고 이 ctx 의 루프는 그동안 계속 쓴다 — 락 안에서 복사하므로 두
+        파일이 한 시점의 것이고 덧붙이던 줄의 반쪽을 가져가지 않는다."""
         return store.fork_context(self.session_dir, target_dir)
 
 
