@@ -19,6 +19,8 @@ from agent_cli.constants import (
     SCHEDULE_ADDR_PREFIX,
     format_duration,
     harness_mail_tool,
+    is_turn_owner,
+    run_owner,
 )
 from agent_cli.item_ids import number_of
 from agent_cli.jobs import _short
@@ -43,7 +45,9 @@ _QUESTION = "q"
 #
 # "누가 이 주소를 깨우는가" 의 에이전트 몫은 레지스트리의 사본(`AgentRegistry.wake_facts` — 락 한 번)만 읽는
 # 순수 함수다. main·상주·run·하니스 주소가 같은 함수를 지난다 — 주소 종류로 갈리는 것은 "잠든 채무자는 에이전트
-# 뿐" 하나다(`parked_debtors`).
+# 뿐" 하나다(`parked_debtors`). 주어는 런의 소유자(`constants.run_owner`)다: main 의 병렬 턴은 저마다 자기 턴 id 로
+# 묻고, 사본의 main 줄도 그 줄의 턴으로 적힌다 — 요청·질문은 그것을 건 턴, 빚은 그것을 든 턴. 모델에게 보이는 글에서
+# 턴은 "main" 이다(`shown_owner`).
 
 
 class AgentFact(NamedTuple):
@@ -61,7 +65,8 @@ class WakeFacts(NamedTuple):
     ``awaited`` 는 닫히지 않은 r 줄의 ``(요청자, id)``, ``waiting`` 은 창구의 기다림 표시가 선 주소들
     (`PostOffice.waiting_addresses` — 받아들여진 `wait` 로 기다리는 쪽). ``replies`` 는 닫히지 않은 r
     줄의 ``(요청자, {"id", "from", "text"})`` — 기다리는 회신(`awaited_of`)의 원본이다. ``asked`` 는 열린 질문(q 줄)의
-    ``(묻는 쪽, id)`` 연 순서 — 그 답이 묻는 쪽을 깨운다(6a)."""
+    ``(묻는 쪽, id)`` 연 순서 — 그 답이 묻는 쪽을 깨운다(6a). 요청자·묻는 쪽·빚진 쪽은 런의 소유자다(`run_owner` — main 의
+    턴에 속한 줄은 그 턴 id). ``system_turns`` 는 열린 시스템 턴(무소유 우편을 받는 턴, D2-b) — 예약 발화를 받는다."""
 
     agents: tuple[AgentFact, ...]
     owing: tuple[tuple[str, str], ...]
@@ -70,6 +75,12 @@ class WakeFacts(NamedTuple):
     waiting: frozenset[str] = frozenset()
     replies: tuple[tuple[str, dict], ...] = ()
     asked: tuple[tuple[str, str], ...] = ()
+    system_turns: frozenset[str] = frozenset()
+
+
+def shown_owner(owner: str) -> str:
+    """깨울 것의 주인을 모델에게 보일 이름 — main 의 턴(`is_turn_owner`)은 "main"(모델은 턴을 모른다), 그 밖은 그대로."""
+    return "main" if is_turn_owner(owner) else owner
 
 
 def awaited_of(facts: WakeFacts, addr: str) -> list[dict]:
@@ -99,7 +110,7 @@ def _is_parked(facts: WakeFacts, debtor: str) -> bool:
     깨우지 않는 봉투가 있어도 잠든 쪽이다 — 그 봉투는 그를 깨우지 않는다."""
     if debtor not in facts.waiting:
         return False
-    if debtor == "main":
+    if debtor == "main" or is_turn_owner(debtor):
         return True
     fact = next((a for a in facts.agents if a.addr == debtor), None)
     return fact is not None and not fact.dead
@@ -177,7 +188,7 @@ def relation_items(
 ) -> list[tuple[str, str]]:
     """`agent_relations` 를 ``(에이전트 주소, 사람이 읽을 줄)`` 로 (v10.79.0) — 주소는 중간 깨우기의 대상 id 가 된다."""
     return [
-        (me, _RELATION_TEXT[kind].format(me=me))
+        (me, _RELATION_TEXT[kind].format(me=shown_owner(me)))
         for kind, me in agent_relations(facts, addr, exclude)
     ]
 
@@ -225,7 +236,10 @@ def wake_items(
         ):
             if waits_on:
                 out.append(
-                    (debtor, f"{debtor} owes you a reply (it is waiting on others)")
+                    (
+                        debtor,
+                        f"{shown_owner(debtor)} owes you a reply (it is waiting on others)",
+                    )
                 )
         # 내가 건 열린 질문 — 사람의 답이 봉투로 와서 깨운다(6a)
         out.extend(
@@ -239,10 +253,13 @@ def wake_items(
     return out
 
 
-def schedule_wakes(owner: str) -> bool:
-    """켜진 예약이 이 주소의 `wait` 를 받아들일 근거인가 — main 만. 예약은 세션 것이라 main 에게 발화한다(사람의
+def schedule_wakes(owner: str, facts: WakeFacts | None) -> bool:
+    """켜진 예약이 이 소유자의 `wait` 를 받아들일 근거인가 — main 만. 예약은 세션 것이라 main 에게 발화한다(사람의
     말로 main 앞에 선다). 에이전트·private 주소(하니스 작업)의 근거로 세면 예약이 그를 깨우지 않는데도
-    `wait` 가 받아들여져 막힌다 (v10.84.0 private, 5b 변화 8 에이전트)."""
+    `wait` 가 받아들여져 막힌다 (v10.84.0 private, 5b 변화 8 에이전트). main 의 병렬 턴이면 시스템 턴만이다 — 발화는
+    무소유라 시스템 턴이 받는다(D2-b, ``facts.system_turns``)."""
+    if is_turn_owner(owner):
+        return facts is not None and owner in facts.system_turns
     return owner == "main"
 
 
@@ -261,7 +278,7 @@ def parked_view(
                 debtor,
                 seen,
                 agents=agents,
-                with_schedule=schedule_wakes(debtor),
+                with_schedule=schedule_wakes(debtor, facts),
                 facts=facts,
             ),
         )
@@ -296,9 +313,10 @@ def _short_wake_name(wake_id: str) -> str:
 
 def wake_name(wake_id: str) -> str:
     """`wake_items` 의 id 하나의 **이름** — 체크인이 "그 에이전트가 무엇을 기다리나" 를 말할 때 쓴다(v10.166.0):
-    에이전트는 키(``agent:agt-5`` → "agt-5"), main 은 "main", 그 밖은 `_short_wake_name`("job #1"·"monitor m-2"·
-    "a schedule"). 질문(``q:q-3``)은 이름이 없다("") — 체크인 줄의 "blocked on question" 이 따로 말한다(6a)."""
-    if wake_id == "main":
+    에이전트는 키(``agent:agt-5`` → "agt-5"), main(과 그 턴)은 "main", 그 밖은 `_short_wake_name`("job #1"·
+    "monitor m-2"·"a schedule"). 질문(``q:q-3``)은 이름이 없다("") — 체크인 줄의 "blocked on question" 이 따로
+    말한다(6a)."""
+    if wake_id == "main" or is_turn_owner(wake_id):
         return "main"
     return (
         wake_id.removeprefix("agent:")
@@ -514,10 +532,12 @@ class Mailbox:
     정해진다. ``take`` 는 턴 경계에 흡수할 받은편지함 ``(origin_turn) -> 항목들`` — 있는 루프(main·에이전트·private)만
     준다. ``origin_turn`` 은 지금 런의 턴(F7)이다: 턴은 main 의 상자만 가르므로 main 의 것(`AgentRegistry.absorb_main`)만
     그 턴에 가는 것을 고르고, 런 하나의 주소인 상자(에이전트·private·스킬)는 받고 보지 않는다. 도착 조회·제자리 대기도
-    같은 턴으로 묻는다.
-    ``wait_input`` 은 ``(timeout) -> bool`` — 사람 입력이 도착했는가(꺼내지 않는다). main 만
-    준다: 기다리는 회신을 둔 제자리 대기(`wait`)를 사람의 말이 깨운다 (v10.141.0) — 기다리는 **도중** 온 사람의
-    말은 그것이 맡는다(줄 선 명령은 그 자리에서 라우팅하고 깨우지 않는다, run 의 터미널 줄은 거기서만 읽힌다).
+    같은 턴으로 묻는다. 깨울 것·기다림 표시·체크인·기다리는 회신·빚의 주어는 런의 소유자(`constants.run_owner` — main 의
+    병렬 턴은 저마다 자기 턴 id, C8)라 메서드마다 그 런의 턴을 받는다.
+    ``wait_input`` 은 ``(timeout, *, origin_turn) -> bool`` — 그 턴이 받을 사람 입력이 도착했는가(꺼내지 않는다). main(과
+    스킬 런 — 호스트가 세운 길)만 준다: 기다리는 회신을 둔 제자리 대기(`wait`)를 사람의 말이 깨운다 (v10.141.0) —
+    기다리는 **도중** 온 사람의 말은 그것이 맡는다(줄 선 명령은 그 자리에서 라우팅하고 깨우지 않는다, run 의 터미널 줄은
+    거기서만 읽힌다). 다른 소유자의 말은 이 런의 것이 아니다 — 그의 턴이 받는다(`runtime.wait_for_human_words`).
     세션이 닫히면 제자리 대기는 정지 플래그로 끝난다(``"stopped"`` — `MainInput.close` 가 세운다, 5e1)."""
 
     def __init__(
@@ -571,95 +591,104 @@ class Mailbox:
             origin_turn=origin_turn,
         )
 
-    def wake_sources(self) -> list[str]:
-        """이 주소를 깨울 것 — 사람이 읽을 한 줄씩(`wake_items`, 예약은 `schedule_wakes`)."""
+    def wake_sources(self, origin_turn: str) -> list[str]:
+        """``origin_turn`` 의 런을 깨울 것 — 사람이 읽을 한 줄씩(`wake_items`, 예약은 `schedule_wakes`)."""
+        owner = run_owner(self.owner, origin_turn)
+        facts = self._registry.wake_facts() if self._registry is not None else None
         return [
             text
             for _, text in wake_items(
-                self.owner,
+                owner,
                 agents=self._registry,
-                with_schedule=schedule_wakes(self.owner),
+                with_schedule=schedule_wakes(owner, facts),
+                facts=facts,
             )
         ]
 
-    def cancel_checkin(self) -> None:
+    def cancel_checkin(self, origin_turn: str) -> None:
         if self._registry is not None:
-            self._registry.cancel_checkin(self.owner)
+            self._registry.cancel_checkin(run_owner(self.owner, origin_turn))
 
-    def arm_checkin(self, ids: frozenset[str]) -> None:
-        """체크인 타이머를 건다 — 대상은 받아들일 때 읽은 것(`WaitingOn.checkin_ids`)."""
+    def arm_checkin(self, ids: frozenset[str], origin_turn: str) -> None:
+        """``origin_turn`` 의 런에 체크인 타이머를 건다 — 대상은 받아들일 때 읽은 것(`WaitingOn.checkin_ids`)."""
         if self._registry is not None:
-            self._registry.arm_checkin(self.owner, ids)
+            self._registry.arm_checkin(run_owner(self.owner, origin_turn), ids)
 
     def wait(self, *, origin_turn: str, stop_event, still_waiting) -> str:
         """메일함에 통지가 오거나 사람 입력이 도착할 때까지 막는다 — 깬 이유를 돌려준다
         (`AgentRegistry.wait_mail`). 레지스트리가 없으면 기다릴 메일함이 없다. 세션 종료도 정지다(``"stopped"``).
-        메일로는 ``origin_turn`` 의 런이 받을 것만 깨운다(`_mail_arrived_while_waiting`)."""
+        메일로도 사람 입력으로도 ``origin_turn`` 의 런이 받을 것만 깨운다(`_mail_arrived_while_waiting`·``wait_input``)."""
         if self._registry is None:
             return "nothing"
+        wait_input = self._wait_input
         return self._registry.wait_mail(
             arrived=lambda: self._mail_arrived_while_waiting(origin_turn),
             stop_event=stop_event,
             still_waiting=still_waiting,
-            wait_input=self._wait_input,
+            wait_input=None
+            if wait_input is None
+            else lambda timeout: wait_input(timeout, origin_turn=origin_turn),
         )
 
-    def awaited(self) -> list[dict]:
-        """이 주소가 보내 놓고 아직 받지 못한 회신 (v10.141.0) — `AgentRegistry.awaited_replies`."""
+    def awaited(self, origin_turn: str) -> list[dict]:
+        """``origin_turn`` 의 런이 보내 놓고 아직 받지 못한 회신 (v10.141.0) — `AgentRegistry.awaited_replies`."""
         if self._registry is None:
             return []
-        return self._registry.awaited_replies(self.owner)
+        return self._registry.awaited_replies(run_owner(self.owner, origin_turn))
 
-    def next_checkin_s(self, ids: frozenset[str]) -> int | None:
+    def next_checkin_s(self, ids: frozenset[str], origin_turn: str) -> int | None:
         if self._registry is None:
             return None
-        return self._registry.next_checkin_s(self.owner, ids)
+        return self._registry.next_checkin_s(run_owner(self.owner, origin_turn), ids)
 
-    def parked_debtors(self) -> list[str]:
-        """이 주소에게 빚진 채 잠든 에이전트 — `wait` 거절 문장의 주어(`parked_debtors`)."""
+    def parked_debtors(self, origin_turn: str) -> list[str]:
+        """``origin_turn`` 의 런에게 빚진 채 잠든 에이전트 — `wait` 거절 문장의 주어(`parked_debtors`)."""
         if self._registry is None:
             return []
-        return parked_debtors(self._registry.wake_facts(), self.owner)
+        return parked_debtors(
+            self._registry.wake_facts(), run_owner(self.owner, origin_turn)
+        )
 
-    def debts_to(self, addrs: list[str]) -> list[str]:
-        """이 주소가 ``addrs`` 에게 갚지 않은 회신의 id — 장부 순서(`AgentRegistry.reply_debts`). 읽기만 한다."""
+    def debts_to(self, addrs: list[str], *, origin_turn: str) -> list[str]:
+        """``origin_turn`` 의 런이 ``addrs`` 에게 갚지 않은 회신의 id — 장부 순서(`AgentRegistry.reply_debts`). 읽기만
+        한다."""
         if self._registry is None:
             return []
         wanted = set(addrs)
         return [
             d.id
-            # 턴 없는 빚 — 제자리 대기의 깨움은 아직 턴별이 아니다
-            for d in self._registry.reply_debts(self.owner, origin_turn="")
+            for d in self._registry.reply_debts(self.owner, origin_turn=origin_turn)
             if d.to in wanted and not d.settled
         ]
 
-    def accept_wait(self) -> WaitingOn | None:
-        """`wait` 의 받아들임 판정 — 창구에 이 주소의 기다림 표시를 **먼저** 세우고 깨울 것을 묻는다. 있으면 무엇을
-        기다리기로 했나(`WaitingOn` — 깨울 것과 기다리는 회신을 레지스트리의 사본 하나에서, 5c-1 4b), 없으면 표시를
+    def accept_wait(self, origin_turn: str) -> WaitingOn | None:
+        """`wait` 의 받아들임 판정 — 창구에 ``origin_turn`` 의 런의 기다림 표시를 **먼저** 세우고 깨울 것을 묻는다. 있으면
+        무엇을 기다리기로 했나(`WaitingOn` — 깨울 것과 기다리는 회신을 레지스트리의 사본 하나에서, 5c-1 4b), 없으면 표시를
         내리고 None(거절). 표시를 판정 앞에 세우므로, 서로 빚진 둘이 같은 때 기다리려 해도 둘 다 받아들여지는 일이
         없다 — 늦게 묻는 쪽은 먼저 표시한 쪽을 잠든 채무자로 본다(5b, 시안 §3.6)."""
         reg = self._registry
+        owner = run_owner(self.owner, origin_turn)
         if reg is not None:
-            reg.mark_waiting(self.owner)
+            reg.mark_waiting(owner)
         facts = reg.wake_facts() if reg is not None else None
         items = wake_items(
-            self.owner,
+            owner,
             agents=reg,
-            with_schedule=schedule_wakes(self.owner),
+            with_schedule=schedule_wakes(owner, facts),
             facts=facts,
         )
         if not items:
             if reg is not None:
-                reg.clear_waiting(self.owner)
+                reg.clear_waiting(owner)
             return None
-        awaited = awaited_of(facts, self.owner) if facts is not None else []
+        awaited = awaited_of(facts, owner) if facts is not None else []
         return WaitingOn(tuple(items), tuple(awaited))
 
-    def clear_waiting(self) -> None:
-        """기다림이 끝났다 — 제자리 대기가 돌아왔다(`TurnDispatcher._wait_in_place` 의 ``finally``, 5c-1 부터 내리는 곳은
-        그 하나)."""
+    def clear_waiting(self, origin_turn: str) -> None:
+        """``origin_turn`` 의 런의 기다림이 끝났다 — 제자리 대기가 돌아왔다(`TurnDispatcher._wait_in_place` 의 ``finally``,
+        5c-1 부터 내리는 곳은 그 하나)."""
         if self._registry is not None:
-            self._registry.clear_waiting(self.owner)
+            self._registry.clear_waiting(run_owner(self.owner, origin_turn))
 
     def drop(self) -> None:
         """메일함과 걸린 체크인을 버린다 — 런이 끝나 읽을 사람이 없다."""

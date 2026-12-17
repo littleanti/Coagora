@@ -763,14 +763,16 @@ class TestOpenItemsInTail:
 
 
 class _AskerPort:
-    """묻는 쪽의 질문 포트 대역 — 열린 질문만 안다."""
+    """묻는 쪽의 질문 포트 대역 — 열린 질문만 안다. 물은 턴은 ``turns`` 에 남는다(+pt.14 — 런의 턴으로 묻는다)."""
 
     key = "agt-fake"  # 에이전트의 포트 — 자기 주소로 묻는다
 
     def __init__(self, questions):
         self.questions = questions
+        self.turns: list[str] = []
 
-    def open_questions(self):
+    def open_questions(self, *, origin_turn):
+        self.turns.append(origin_turn)
         return list(self.questions)
 
 
@@ -809,7 +811,7 @@ class TestOpenQuestionsInTail:
 
     def test_a_missing_or_broken_port_is_silent(self):
         class _Broken:
-            def open_questions(self):
+            def open_questions(self, *, origin_turn):
                 raise RuntimeError("x")
 
         for port in (None, object(), _Broken()):

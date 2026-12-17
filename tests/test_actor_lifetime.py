@@ -65,8 +65,8 @@ class TestMainRunEnd:
         """런이 예외로 끝나면(web 은 삼킨다) 그 런도 끝 정리를 한다 — 실패한 런처럼(빚 정리 `run_ended`, 표면의 런 끝),
         `run_failed` 뒤에. 종전엔 정리를 건너뛰어 그 빚이 다음 런으로 넘어갔다."""
         q = MainInput()
-        q.enqueue(None, "boom")
-        q.enqueue(None, "fine")
+        q.enqueue(None, "boom", origin_turn="")
+        q.enqueue(None, "fine", origin_turn="")
         reg = FakeRegistry()
         surface = FakeSurface(swallow_errors=True)
         seen: list[str] = []
@@ -112,7 +112,7 @@ class TestMainRunEndOrder:
     ):
         """끝 정리 안의 예외도 런과 같은 보호 안 — `run_failed` 뒤에 중단 핸들을 푼다(정리를 두 번 하지 않는다)."""
         q = MainInput()
-        q.enqueue(None, "hi")
+        q.enqueue(None, "hi", origin_turn="")
         surface = FakeSurface(swallow_errors=True)
         surface.run_ended = lambda result, start: (_ for _ in ()).throw(
             RuntimeError("cleanup bug")

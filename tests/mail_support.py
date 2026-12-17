@@ -31,7 +31,10 @@ def checkin_ids(owner: str, agents=None) -> frozenset[str]:
     """``owner`` 가 지금 `wait` 하면 걸릴 체크인 대상 — 받아들여진 `wait` 의 값(`WaitingOn.checkin_ids`)과 같은 계산을
     표시 없이(`Mailbox.accept_wait` 는 기다림 표시를 세운다). ``agents`` 가 없으면 슬롯의 레지스트리."""
     reg = agents if agents is not None else get_agent_registry()
-    items = wake_items(owner, agents=reg, with_schedule=schedule_wakes(owner))
+    facts = reg.wake_facts() if reg is not None else None
+    items = wake_items(
+        owner, agents=reg, with_schedule=schedule_wakes(owner, facts), facts=facts
+    )
     return WaitingOn(tuple(items), ()).checkin_ids
 
 

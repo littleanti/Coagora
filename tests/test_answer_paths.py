@@ -28,7 +28,11 @@ from agent_cli.main_input import MainInput
 from agent_cli.pump import QuietPolicy
 from agent_cli.render.base import interactive_lock
 from agent_cli.render.minimal import MinimalRenderer
-from agent_cli.runtime import session_has_live_work, session_is_busy
+from agent_cli.runtime import (
+    session_has_live_work,
+    session_is_busy,
+    wait_for_human_words,
+)
 from tests.oracle.driver import Provider, Session, call, closing_ids, until
 from tests.pump_support import FakeSurface, make_pump
 from tests.test_agent_questions import _run_scripted, spawn_idle
@@ -322,12 +326,6 @@ def _steer(monkeypatch, typed: str):
         def echo(self, item):
             pass
 
-        def bound_stop(self):
-            return None
-
-        def route(self, text, *, item=None, stop, origin_turn):
-            return True
-
     stdin = _Tty(typed)
     monkeypatch.setattr(M.sys, "stdin", stdin)
     monkeypatch.setattr(
@@ -335,7 +333,13 @@ def _steer(monkeypatch, typed: str):
         "select",
         lambda r, w, x, t: (r if stdin.tell() < len(typed) else [], [], []),
     )
-    return q, stdin, M._terminal_steer_input(q, _Surface())
+    wait = wait_for_human_words(
+        q,
+        _Surface(),
+        lambda text, item, origin_turn: True,
+        read_line=lambda t: M.read_terminal_line(q, t),
+    )
+    return q, stdin, lambda timeout: wait(timeout, origin_turn="")
 
 
 def test_a_line_typed_while_a_prompt_holds_the_terminal_is_left_to_the_prompt(
@@ -370,6 +374,24 @@ class TestReadTerminalLine:
         q, _, _ = _steer(monkeypatch, "hello\n")
         monkeypatch.setattr(M.sys, "stdin", io.StringIO("hello\n"))
         assert M.read_terminal_line(q, 0) is None
+        assert q.snapshot() == []
+
+    def test_a_blank_line_does_not_wake_the_wait(self, monkeypatch):
+        """+pt.14: 제자리 대기의 터미널 읽기(``read_line``)가 빈 줄을 읽으면 아무것도 넣지 않고 깨우지 않는다."""
+        q, _, wait = _steer(monkeypatch, "   \n")
+        assert wait(0) is False
+        assert q.snapshot() == []
+
+    def test_not_read_when_the_input_cannot_be_polled(self, monkeypatch):
+        """+pt.14: 표준입력을 고를 수 없으면 읽지 않는다 — 제자리 대기는 줄 선 말만 본다."""
+        q, _, wait = _steer(monkeypatch, "hello\n")
+
+        def closed(r, w, x, t):
+            raise ValueError("I/O operation on closed file")
+
+        monkeypatch.setattr(select, "select", closed)
+        assert M.read_terminal_line(q, 0) is None
+        assert wait(0) is False
         assert q.snapshot() == []
 
 

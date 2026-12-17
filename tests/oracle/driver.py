@@ -501,7 +501,7 @@ class Session:
 
     def say(self, text: str, nickname=None) -> dict:
         """사람의 입력 한 줄 — 입력 큐로 (CLI 의 argv 질의는 ``nickname=None``)."""
-        return self.main_input.enqueue(None, text, nickname=nickname)
+        return self.main_input.enqueue(None, text, nickname=nickname, origin_turn="")
 
     def main_idle(self) -> bool:
         """펌프가 런을 열 것을 기다리는 중인가(한가함) — CLI 메일 대기 줄의 ``busy`` 가 이 값이다."""

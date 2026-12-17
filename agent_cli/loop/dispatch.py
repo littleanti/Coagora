@@ -602,7 +602,7 @@ class TurnDispatcher:
         fired = guard.observe(
             pairs,
             turn=self.state.turn,
-            work_running=harness_work_running(self.cfg.kind.ports.owner),
+            work_running=harness_work_running(self.cfg.run_owner),
         )
         if not fired:
             if self._stale_shown:
@@ -735,7 +735,7 @@ class TurnDispatcher:
                 confirm.Choice(confirm.APPROVE, "Continue"),
                 confirm.Choice(confirm.DENY, "Stop"),
             ),
-            owner=self.cfg.kind.ports.owner,
+            owner=self.cfg.run_owner,
             stopped=self.state.stop_event.is_set,
             origin_turn=self.cfg.origin_turn,
         )
@@ -753,9 +753,9 @@ class TurnDispatcher:
         enqueue = getattr(self.cfg.kind.ports, "enqueue_user_message", None)
         if hint and enqueue is not None:
             # 사람이 입력창에 친 메시지와 같은 길 — 다음 턴 경계가 흡수해 `u-N` 이 된다. 답한 사람의 별명으로
-            # (``user:<별명>`` → 별명, 터미널의 ``user`` → 별명 없음)
+            # (``user:<별명>`` → 별명, 터미널의 ``user`` → 별명 없음). 이 런의 턴 앞으로 — 그 턴의 경계가 흡수한다
             author = decision.by.partition(":")[2]
-            enqueue(hint, author or STALE_HINT_AUTHOR)
+            enqueue(hint, author or STALE_HINT_AUTHOR, self.cfg.origin_turn)
         return True
 
     def _dispatch_turn(self, llm_text: str, turn, outcome: dict):
@@ -1297,9 +1297,10 @@ class TurnDispatcher:
             return _CONTINUE
         # 무엇을 기다리기로 했나 — 받아들일 때 한 번 읽는다(5c-1 4b): 수락 문장·대기 줄·체크인 대상이 이 값 하나에서.
         # 기다림 표시를 먼저 세운다 — 거절이면 내린다
-        on = mailbox.accept_wait()
+        origin_turn = self.cfg.origin_turn
+        on = mailbox.accept_wait(origin_turn)
         if on is None:
-            parked = mailbox.parked_debtors()
+            parked = mailbox.parked_debtors(origin_turn)
             ledger = self.state.ledger
             owed = [str(d.get("id")) for d in ledger.debts()]
             unanswered = ledger.unanswered_human_request_ids()
@@ -1321,7 +1322,9 @@ class TurnDispatcher:
                     )
                 return ToolResult(True, output="")
             why = (
-                mutual_wait_refusal(parked, mailbox.debts_to(parked))
+                mutual_wait_refusal(
+                    parked, mailbox.debts_to(parked, origin_turn=origin_turn)
+                )
                 if parked
                 else open_items_refusal(owed, unanswered)
             )
@@ -1346,7 +1349,7 @@ class TurnDispatcher:
             # 중간 깨우기 (v10.79.0, docs/wait/DESIGN.md §6): 타이머는 제자리 대기가 걸지만(`_wait_in_place` →
             # `mailbox.arm_checkin`), 이번 간격은 여기서 같은 계산(`next_checkin_s`)으로 미리 적는다 — 설명엔 숫자가
             # 없다(간격이 바뀐다). 예약만 기다려 타이머가 없으면 종전 문장 그대로.
-            checkin_s = mailbox.next_checkin_s(on.checkin_ids)
+            checkin_s = mailbox.next_checkin_s(on.checkin_ids, origin_turn)
             timer = (
                 f", or in {format_duration(checkin_s)} if nothing has reported"
                 if checkin_s
@@ -1370,8 +1373,9 @@ class TurnDispatcher:
             self.tools.fire_hook(PRE_WAIT)
             why = self._wait_in_place(renderer, mailbox, on)
         finally:
-            mailbox.cancel_checkin()  # 체크인 해제 — 다음 wait 가 다시 건다(걸리지 않았으면 할 일 없음)
-            mailbox.clear_waiting()
+            # 체크인 해제 — 다음 wait 가 다시 건다(걸리지 않았으면 할 일 없음)
+            mailbox.cancel_checkin(origin_turn)
+            mailbox.clear_waiting(origin_turn)
             renderer.wait_in_place(False, [])
         return self._woke(turn, mailbox, why)
 
@@ -1391,12 +1395,13 @@ class TurnDispatcher:
             renderer.wait_in_place(True, awaited, others=on.others)
         else:
             renderer.wait_in_place(True, awaited)
-        mailbox.arm_checkin(on.checkin_ids)
+        origin_turn = self.cfg.origin_turn
+        mailbox.arm_checkin(on.checkin_ids, origin_turn)
         try:
             return mailbox.wait(
-                origin_turn=self.cfg.origin_turn,
+                origin_turn=origin_turn,
                 stop_event=self.state.stop_event,
-                still_waiting=lambda: bool(mailbox.wake_sources()),
+                still_waiting=lambda: bool(mailbox.wake_sources(origin_turn)),
             )
         except BaseException:
             if self.state.stop_event is not None:
@@ -1409,7 +1414,7 @@ class TurnDispatcher:
         if why == "input":
             # `wait_input` 이 사람의 말을 보았다 — 그 사이 취소돼 상자에 없어도 사람이 쓴 것은 사실이다
             kinds = mailbox.arrivals(self.cfg.origin_turn) or (USER,)
-            left = mailbox.awaited()
+            left = mailbox.awaited(self.cfg.origin_turn)
             ids = ", ".join(str(r.get("id")) for r in left)
             still = (
                 f" — {ids} still awaited, so `wait` again when you are done"
@@ -1482,7 +1487,7 @@ class TurnDispatcher:
         waiting_hint = (
             " If you are only waiting for something you started to report back, "
             "call `wait` instead — it keeps these items open and the report wakes you."
-            if self.cfg.kind.ports.mailbox.wake_sources()
+            if self.cfg.kind.ports.mailbox.wake_sources(self.cfg.origin_turn)
             else ""
         )
         return self._intervene(

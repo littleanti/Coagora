@@ -19,6 +19,8 @@ class Asked:
     owner: str
     command: str | None
     danger_spans: list
+    #: 묻는 런의 턴(+pt.14 — 도구가 여는 확인은 런의 소유자에서 `constants.turn_of` 로)
+    origin_turn: str = ""
 
 
 def answer_confirms(monkeypatch, *answers):
@@ -39,7 +41,15 @@ def answer_confirms(monkeypatch, *answers):
         danger_spans=None,
     ):
         asked.append(
-            Asked(title, detail, choices, owner, command, list(danger_spans or []))
+            Asked(
+                title,
+                detail,
+                choices,
+                owner,
+                command,
+                list(danger_spans or []),
+                origin_turn,
+            )
         )
         assert queue, f"an unexpected confirmation: {title}"
         answer = queue.pop(0)

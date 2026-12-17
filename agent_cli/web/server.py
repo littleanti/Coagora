@@ -458,7 +458,9 @@ class WebServer:
         Returns the queued item ``{id, conn_id, nickname, text, media}``.
         ``media`` (v10.60.0) — ``MediaRef`` dicts from :meth:`media_refs`."""
         nickname = self.renderer.hub.nickname_for(conn_id)
-        return self.main_input.enqueue(conn_id, text, nickname=nickname, media=media)
+        return self.main_input.enqueue(
+            conn_id, text, nickname=nickname, media=media, origin_turn=""
+        )
 
     def answer_confirm_command(
         self, conn_id: str | None, text: str, *, media: list[dict]

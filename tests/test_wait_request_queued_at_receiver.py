@@ -63,8 +63,8 @@ def _row_state(reg, rid: str) -> str:
 def _wait(reg, addr: str):
     """``addr`` 의 `wait` 판정 — 받아들여지면 "will wake on" 조각들, 거절이면 None. 표시는 남기지 않는다."""
     box = Mailbox(reg, addr)
-    on = box.accept_wait()
-    box.clear_waiting()
+    on = box.accept_wait("")
+    box.clear_waiting("")
     return None if on is None else on.sources
 
 

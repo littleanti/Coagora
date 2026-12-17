@@ -31,6 +31,7 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
+import agent_cli.pump as pump_mod
 from agent_cli import item_ids, session_slots
 from agent_cli.context.manager import ContextManager
 from agent_cli.loop.ledger import Ledger
@@ -76,7 +77,11 @@ def _until(pred, what: str) -> None:
 
 
 def _say(po: PostOffice, eid: str, owner: str) -> None:
-    po.deliver(envelope.words(eid, owner, "main", f"words {eid}", turn_owner=owner))
+    po.deliver(
+        envelope.words(
+            eid, owner, "main", f"words {eid}", turn_owner=owner, origin_turn=""
+        )
+    )
 
 
 def _open_turn(turns: TurnRegistry):
@@ -223,7 +228,7 @@ class TestOpeningATurn:
         mi = MainInput(on_change=lambda: seen.append(len(mi.post.words("main"))))
         turns = TurnRegistry(mi.post, "main", max_concurrent=2)
         assert mi.wait_to_open_turn(turns, timeout=0) is None
-        mi.enqueue("conn-a", "hi")
+        mi.enqueue("conn-a", "hi", origin_turn="")
         turn, item = mi.wait_to_open_turn(turns, timeout=0)
         assert turn.owner == "conn-a" and item["message"]["text"] == "hi"
         assert seen == [1, 0]  # 넣을 때, 그리고 턴이 꺼낼 때
@@ -405,9 +410,9 @@ class TestTurnsActor:
         mi, surface, reg = MainInput(), FakeSurface(), _Registry()
         pump = _actor(mi, run_main, surface=surface, registry=reg)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             assert a_in.wait(_BOUND)
-            mi.enqueue("conn-b", "B")
+            mi.enqueue("conn-b", "B", origin_turn="")
             assert b_done.wait(_BOUND)
             # 표면의 런 끝은 레지스트리의 런 끝 뒤, B 의 스레드에서 — 표면의 순서는 표면에서 기다린다
             _until(lambda: _ended_on(surface) == ["B"], "B settles")
@@ -445,7 +450,7 @@ class TestTurnsActor:
         pump = _actor(mi, run_main, registry=reg)
         thread = None
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             assert a_in.wait(_BOUND)
             _until(lambda: pump._threads, "the pump keeps the turn's thread")
             (thread,) = pump._threads
@@ -487,9 +492,9 @@ class TestTurnsActor:
         mi, reg = MainInput(), _Registry()
         pump = _actor(mi, run_main, surface=_EchoFails(), registry=reg)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             assert a_in.wait(_BOUND)
-            mi.enqueue("conn-b", "B")
+            mi.enqueue("conn-b", "B", origin_turn="")
             _until(lambda: errors, "the pump raises")
             # 펌프가 던졌을 때는 이미 — 방이 닫혔고, 두 턴이 닫혔고, 돌던 스레드가 끝났다
             assert mi.closed() and mi.post.turns() == () and pump._stops == {}
@@ -510,7 +515,7 @@ class TestTurnsActor:
         mi = MainInput()
         pump = _actor(mi, lambda s: ToolResult(True), surface=_IdleFails())
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             _until(lambda: errors, "the pump raises")
             assert pump._stops == {} and mi.post.turns() == () and mi.closed()
         assert [str(e) for e in errors] == ["idle failed"]
@@ -529,7 +534,7 @@ class TestTurnsActor:
 
         monkeypatch.setattr(pump._turns, "close", close)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             _until(lambda: errors, "the pump raises")
         assert [str(e) for e in errors] == ["run failed"]
 
@@ -544,7 +549,7 @@ class TestTurnsActor:
         surface, mi = _BusyFails(), MainInput()
         pump = _actor(mi, lambda s: ToolResult(True), surface=surface)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             _until(lambda: errors, "the pump raises")
             assert mi.closed() and mi.post.turns() == () and pump._stops == {}
         assert [str(e) for e in errors] == ["busy failed"]
@@ -560,7 +565,7 @@ class TestTurnsActor:
 
         monkeypatch.setattr(pump._turns, "close", close)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             _until(lambda: errors, "the pump raises")
             assert pump._stops == {} and mi.closed()
         assert [str(e) for e in errors] == ["close failed"]
@@ -577,11 +582,11 @@ class TestTurnsActor:
             registry=reg,
         )
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "/x")
+            mi.enqueue("conn-a", "/x", origin_turn="")
             _until(lambda: len(surface.routes) == 1, "the command is routed")
             _until(lambda: mi.post.turns() == (), "its turn closes")
             # 실행이 받지 않은 명령은 사람의 말로 그 턴의 런을 연다
-            mi.enqueue("conn-a", "/y")
+            mi.enqueue("conn-a", "/y", origin_turn="")
             _until(lambda: len(ran) == 1, "the declined command runs as words")
         assert errors == []
         (text, stop, turn), declined = surface.routes[0], surface.routes[1]
@@ -594,7 +599,7 @@ class TestTurnsActor:
         mi = MainInput(is_command=lambda t: t.startswith("/"))
         pump = _actor(mi, lambda s: ToolResult(True), surface=surface)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "/boom")
+            mi.enqueue("conn-a", "/boom", origin_turn="")
             _until(lambda: any(c[0] == "run_failed" for c in surface.calls), "fails")
             _until(lambda: mi.post.turns() == (), "its turn closes")
         assert errors == []
@@ -603,7 +608,7 @@ class TestTurnsActor:
         mi = MainInput(is_command=lambda t: t.startswith("/"))
         pump = _actor(mi, lambda s: ToolResult(True), surface=surface)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "/boom")
+            mi.enqueue("conn-a", "/boom", origin_turn="")
             _until(lambda: mi.closed(), "the room closes")
         assert [str(e) for e in errors] == ["route failed: /boom"]
 
@@ -621,7 +626,7 @@ class TestTurnsActor:
         mi = MainInput()
         pump = _actor(mi, run_main, surface=surface)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             assert inside.wait(_BOUND)
             (start,) = starts
             assert pump.route("/x", None, start.origin_turn) is True
@@ -654,14 +659,14 @@ class TestTurnsActor:
         mi = MainInput()
         pump = _actor(mi, run_main, surface=surface, registry=reg)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
-            mi.enqueue("conn-b", "B")
+            mi.enqueue("conn-a", "A", origin_turn="")
+            mi.enqueue("conn-b", "B", origin_turn="")
             both.wait()
             room = surface.bound_stop()
             room.set()  # ■ — 방의 정지
             _until(lambda: len(reg.stopped) == 2, "both turns stop")
             _until(lambda: mi.post.turns() == (), "both turns close")
-            mi.enqueue("conn-c", "C")
+            mi.enqueue("conn-c", "C", origin_turn="")
             _until(lambda: len(reg.turns) == 3, "C settles")
         assert errors == []
         by = _starts_by_query(starts)
@@ -694,12 +699,12 @@ class TestTurnsActor:
         mi = MainInput()
         pump = _actor(mi, run_main, surface=surface, registry=reg)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             _until(lambda: len(starts) == 1, "A runs")
             room = surface.bound_stop()
             room.set()  # ■
             assert a_stopped.wait(_BOUND)
-            mi.enqueue("conn-c", "C")
+            mi.enqueue("conn-c", "C", origin_turn="")
             assert c_ran.wait(_BOUND)
             assert surface.bound_stop() is not room  # 다음 ■ 는 C 를 멈춘다
             release_a.set()
@@ -723,15 +728,15 @@ class TestTurnsActor:
         mi = MainInput(is_command=lambda t: t.startswith("/"))
         pump = _actor(mi, run_main, surface=surface, registry=reg, auditor=auditor)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             assert a_in.wait(_BOUND)
-            mi.enqueue("conn-b", "B")
+            mi.enqueue("conn-b", "B", origin_turn="")
             # 감사 몫은 레지스트리의 런 끝 뒤, 표면의 런 끝 앞(B 의 스레드) — 표면에서 기다린다
             _until(lambda: _ended_on(surface) == ["B"], "B settles")
             assert audits == []  # A 가 아직 돈다 — 기록이 끼어 쌓이는 중
             release_a.set()
             _until(lambda: len(audits) == 1, "the quiet audit")
-            mi.enqueue("conn-c", "/x")  # 런이 없는 턴은 감사하지 않는다
+            mi.enqueue("conn-c", "/x", origin_turn="")  # 런이 없는 턴은 감사하지 않는다
             _until(lambda: len(surface.routes) == 1, "the command")
             _until(lambda: mi.post.turns() == (), "its turn closes")
         assert errors == []
@@ -750,7 +755,7 @@ class TestTurnsActor:
             auditor=SimpleNamespace(runs_ended=boom),
         )
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             _until(
                 lambda: (
                     any(c[0] == "run_failed" for c in surface.calls)
@@ -772,7 +777,7 @@ class TestTurnsActor:
             auditor=SimpleNamespace(runs_ended=boom),
         )
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             _until(mi.closed, "the room closes")
         assert [str(e) for e in errors] == ["audit failed"]
 
@@ -784,7 +789,7 @@ class TestTurnsActor:
         mi = MainInput()
         pump = _actor(mi, run_main, surface=surface, registry=reg)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             _until(lambda: len(reg.turns) == 1, "settled")
         assert errors == []
         (result,) = [c[1] for c in surface.calls if c[0] == "run_ended"]
@@ -808,9 +813,9 @@ class TestTurnsActor:
         mi = MainInput()
         pump = _actor(mi, run_main, surface=surface, registry=reg)
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-b", "B")
+            mi.enqueue("conn-b", "B", origin_turn="")
             assert b_in.wait(_BOUND)
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             _until(lambda: bool(errors), "the pump raises")
         assert [str(e) for e in errors] == ["boom"]
         # 세션 종료로 끝난 B 도, 전파한 A 도 끝 정리를 하지 않는다
@@ -841,7 +846,7 @@ class TestTurnsActor:
             max_concurrent=1,
         )
         with _pumping(pump, mi) as errors:
-            mi.enqueue("conn-a", "A")
+            mi.enqueue("conn-a", "A", origin_turn="")
             assert inside.wait(_BOUND)
             idles = surface.calls.count(("idle",))
             assert pump.should_stop() is False and asked == []  # 도는 턴이 일이다
@@ -1039,7 +1044,7 @@ class _Room:
             self.errors.append(exc)
 
     def say(self, conn: str, text: str, nickname: str) -> dict:
-        return self.main_input.enqueue(conn, text, nickname=nickname)
+        return self.main_input.enqueue(conn, text, nickname=nickname, origin_turn="")
 
     def history(self) -> list[dict]:
         path = self.ctx.history_path
@@ -1336,3 +1341,214 @@ class TestAssembled:
         stopped = [ended[r.provider.turn_of[k]] for k in ("conn-a", "conn-b")]
         assert all(not res.success for res in stopped)
         assert ended[r.provider.turn_of["conn-c"]].success
+
+
+# ── +pt.14: 턴을 맡는 쪽과 닫는 순서 ───────────────────────────────
+
+
+def _interrupted_start(made: list, before=None):
+    """`start()` 를 기다리는 동안 Ctrl+C 를 맞은 턴 스레드 — 스레드는 띄우고 펌프에 `KeyboardInterrupt` 를 던진다.
+    ``before`` 는 던지기 전에 부른다."""
+
+    class _Interrupted(threading.Thread):
+        def start(self):
+            super().start()
+            made.append(self)
+            if before is not None:
+                before()
+            raise KeyboardInterrupt
+
+    return SimpleNamespace(
+        Thread=_Interrupted,
+        Lock=threading.Lock,
+        RLock=threading.RLock,
+        Event=threading.Event,
+    )
+
+
+class TestTurnClaim:
+    """+pt.14: 턴은 그 스레드와 펌프 가운데 먼저 쥔 쪽 하나가 맡는다 — 남는 턴 스레드도, 두 번 닫히는 턴도 없다."""
+
+    def test_a_thread_that_claimed_its_turn_closes_it_and_the_pump_waits(
+        self, monkeypatch
+    ):
+        """스레드가 이미 턴을 쥐고 런에 들었다 — 펌프는 그 턴을 닫지 않고 그 스레드를 기다린 뒤 다시 던진다. 턴은 그
+        스레드가 한 번 닫는다(방이 닫혀 런이 멈춘 뒤)."""
+        in_run = threading.Event()
+
+        def run_main(start):
+            in_run.set()
+            _until(start.stop_event.is_set, "the room closes")
+            return ToolResult(False, error="stopped", stopped=True)
+
+        made: list = []
+        mi, reg = MainInput(), _Registry()
+        pump = _actor(mi, run_main, registry=reg)
+        monkeypatch.setattr(
+            pump_mod,
+            "threading",
+            _interrupted_start(made, before=lambda: in_run.wait(_BOUND)),
+        )
+        with _pumping(pump, mi) as errors:
+            mi.enqueue("conn-a", "A", origin_turn="")
+            _until(lambda: errors, "the pump raises")
+            (thread,) = made
+            # 펌프가 던졌을 때는 이미 — 그 스레드가 끝났고, 턴은 한 번 닫혔다
+            assert not thread.is_alive()
+            assert mi.post.turns() == () and pump._stops == {}
+        assert [type(e) for e in errors] == [KeyboardInterrupt]
+        assert len(reg.turns) == 1 and reg.dropped == reg.turns
+        assert pump._failure is None
+
+    def test_a_thread_that_had_not_claimed_its_turn_does_nothing(self, monkeypatch):
+        """펌프가 먼저 쥐었다 — 펌프가 턴을 닫고 다시 던진다. 늦게 도는 스레드는 턴을 쥐지 못해 런을 열지 않는다."""
+        go, ran = threading.Event(), []
+        made: list = []
+        mi, reg, surface = MainInput(), _Registry(), FakeSurface()
+        pump = _actor(
+            mi, lambda start: ran.append(start), surface=surface, registry=reg
+        )
+        real_turn = pump._turn
+
+        def held_turn(*args):
+            assert go.wait(_BOUND)
+            real_turn(*args)
+
+        pump._turn = held_turn
+        monkeypatch.setattr(pump_mod, "threading", _interrupted_start(made))
+        with _pumping(pump, mi) as errors:
+            mi.enqueue("conn-a", "A", origin_turn="")
+            _until(lambda: errors, "the pump raises")
+            assert mi.post.turns() == () and pump._stops == {}
+            (thread,) = made
+            assert thread.is_alive() and thread not in pump._threads
+            go.set()
+            thread.join(_BOUND)
+            assert not thread.is_alive()
+        assert [type(e) for e in errors] == [KeyboardInterrupt]
+        assert ran == [] and reg.turns == [] and len(reg.dropped) == 1
+        assert ("idle",) in surface.calls and pump._failure is None
+
+    def test_the_office_closes_the_turn_before_the_room_goes_idle(self):
+        """턴을 닫는 순서 — 창구의 턴 → 그 턴의 체크인 기억(`drop_mailbox`) → 액터의 정지 칸(마지막이면 한가함). 방이
+        한가하다고 알릴 때 창구에 열린 턴이 없다."""
+        seen: list = []
+        mi, reg = MainInput(), _Registry()
+
+        class _Sees(FakeSurface):
+            def idle(self):
+                super().idle()
+                if threading.current_thread().name.startswith("main-"):
+                    seen.append((mi.post.turns(), list(reg.dropped)))
+
+        starts: list = []
+        pump = _actor(
+            mi,
+            lambda start: starts.append(start) or ToolResult(True),
+            surface=_Sees(),
+            registry=reg,
+        )
+        with _pumping(pump, mi) as errors:
+            mi.enqueue("conn-a", "A", origin_turn="")
+            _until(lambda: seen, "the room goes quiet")
+        assert errors == []
+        (start,) = starts
+        assert seen == [((), [start.origin_turn])]
+
+
+class TestTurnOwnershipAssembled:
+    """+pt.14 의 실제 조립 — 제자리 대기의 사람 입력과 계측 줄이 턴의 것이다."""
+
+    def test_a_waiting_turn_takes_only_its_owners_words_and_another_owner_waits_for_a_turn(
+        self, room
+    ):
+        """턴이 하나뿐인 방(상한 1)에서 앨리스의 턴이 제자리에서 기다린다. 그 사이 밥이 친 명령과 말은 앨리스의 대기가
+        받지 않는다 — 턴 없이(``""``) 라우팅되지도, 앨리스를 깨우지도 않는다. 밥의 것은 앨리스의 턴이 닫힌 뒤 밥의 턴이
+        받는다(명령은 그 턴 안에서). 앨리스는 자기 말에 깬다."""
+        box: dict = {}
+
+        def after_the_wait(messages, kw):
+            post = box["r"].main_input.post
+            box["woke_with"] = json.dumps(messages, ensure_ascii=False)
+            # 병렬에서 턴 없이 든 줄은 생기지 않는다
+            box["unheld"] = [
+                r.rid
+                for r in post.rows()
+                if r.dst == "main" and r.state == "picked" and not r.held_by
+            ]
+            return _complete_all("A done")(messages, kw)
+
+        scripts = {
+            "conn-a": [
+                _call("ask", question="TASK-A v1 or v2?"),
+                _call("wait"),
+                after_the_wait,
+            ]
+        }
+        with room(scripts, parallel=1) as r:
+            box["r"] = r
+            r.say("conn-a", "TASK-A hello", "ann")
+            _until(lambda: "conn-a" in r.provider.turn_of, "A calls the model")
+            ta = r.provider.turn_of["conn-a"]
+            _until(lambda: ta in r.main_input.post.waiting_addresses(), "A waits")
+            r.say("conn-b", "/mark", "bob")
+            r.say("conn-b", "TASK-B hello", "bob")
+            r.say("conn-a", "TASK-A more", "ann")
+            _until(lambda: len(r.surface.ended) == 2, "both runs end")
+            _until(lambda: r.main_input.post.turns() == (), "turns close")
+            history = r.history()
+        assert r.errors == [] and r.surface.failures == []
+        assert "TASK-A more" in box["woke_with"]
+        assert "TASK-B hello" not in box["woke_with"]
+        assert box["unheld"] == []
+        ((turn, stop, ctx_turn),) = r.surface.marks
+        assert turn.startswith("t-") and turn != ta and ctx_turn == turn
+        assert isinstance(stop, LinkedStop)
+        tb = r.provider.turn_of["conn-b"]
+        assert tb not in ("", ta)
+        assert _record_of(history, "TASK-B hello")["origin_turn"] == tb
+        assert _record_of(history, "TASK-A more")["origin_turn"] == ta
+
+    def test_a_turns_lock_rows_name_the_turn_after_its_history_does(
+        self, room, monkeypatch
+    ):
+        """병렬 턴의 런이 쥔 부수효과 락의 계측 줄(`concurrency.jsonl`)은 그 턴 id 를 ``owner`` 로 적는다 — 그 줄을 쓸 때
+        history 에 이미 그 턴의 레코드가 있다. 그래서 재개(`item_ids.observe_records`)는 그 번호 뒤에서 잇는다: 턴 id 는
+        재개 뒤 다시 나올 수 있지만(기록을 남기지 않은 턴), 계측 줄에 적힌 턴은 아니다."""
+        from agent_cli import concurrency_metrics
+        from agent_cli.tools import effect_lock
+
+        effect_lock.set_scope("conflict")
+        box: dict = {}
+        in_history: list = []
+        real_emit = concurrency_metrics.emit
+
+        def emit(event, **fields):
+            lines = box["r"].ctx.history_path.read_text("utf-8").splitlines()
+            turns = {json.loads(line).get("origin_turn") for line in lines}
+            in_history.append(fields.get("owner") in turns)
+            real_emit(event, **fields)
+
+        monkeypatch.setattr(concurrency_metrics, "emit", emit)
+        with room({"conn-a": [_call("shell", command="true")]}) as r:
+            box["r"] = r
+            folder = Path(r.ctx.session_dir)
+            concurrency_metrics.enable(folder)
+            r.say("conn-a", "TASK-A hello", "ann")
+            _until(lambda: len(r.surface.ended) == 1, "A's run ends")
+            history = r.history()
+        ta = r.provider.turn_of["conn-a"]
+        rows = [
+            json.loads(line)
+            for line in (folder / concurrency_metrics.FILE_NAME)
+            .read_text("utf-8")
+            .splitlines()
+        ]
+        assert rows and {row["owner"] for row in rows} == {ta}
+        assert in_history and all(in_history)
+        assert _record_of(history, "TASK-A hello")["origin_turn"] == ta
+        monkeypatch.setattr(item_ids, "_last", 0)
+        item_ids.observe_records(folder)
+        assert item_ids.number_of(item_ids.next_id(item_ids.TURN)) > item_ids.number_of(
+            ta
+        )

@@ -26,7 +26,7 @@ from agent_cli.wake import wake_items
 from agent_cli.web.server import WebServer, create_app
 from tests.loopkit import make_config
 from tests.mail_support import absorbed_mail
-from tests.pump_support import FakeSurface
+from tests.pump_support import FakeSurface, route_through
 from tests.test_agent_questions import _FakeLoopResult, spawn_idle
 from tests.test_agents_live import make_registry, wait_until
 from tests.test_answer_paths import _dispatch
@@ -239,10 +239,10 @@ def test_while_a_skill_waits_only_commands_are_routed():
     상자에 든다), 보통의 말은 main 의 것이라 그대로 둔다. 어느 쪽이든 스킬을 깨우지 않는다."""
     q = MainInput(is_command=lambda t: t.startswith("/"))
     surface = FakeSurface(routed={"/answer q-1 yes"})
-    q.enqueue(None, "and also check the logs")
-    q.enqueue(None, "/answer q-1 yes")
-    wait = commands_during_nested_wait(q, surface)
-    assert wait(0.0) is False
+    q.enqueue(None, "and also check the logs", origin_turn="")
+    q.enqueue(None, "/answer q-1 yes", origin_turn="")
+    wait = commands_during_nested_wait(q, surface, route_through(surface))
+    assert wait(0.0, origin_turn="") is False
     assert ("route", "/answer q-1 yes") in surface.calls
     assert [e.text for e in q.post.words("main")] == ["and also check the logs"]
 
@@ -252,10 +252,13 @@ def test_on_a_terminal_the_skills_wait_reads_the_typed_line():
     surface = FakeSurface(routed={"/close q-1"})
 
     def typed(timeout):
-        q.enqueue(None, "/close q-1")
+        q.enqueue(None, "/close q-1", origin_turn="")
         return True
 
-    assert commands_during_nested_wait(q, surface, read_line=typed)(0.1) is False
+    wait = commands_during_nested_wait(
+        q, surface, route_through(surface), read_line=typed
+    )
+    assert wait(0.1, origin_turn="") is False
     assert ("route", "/close q-1") in surface.calls
 
 
@@ -343,10 +346,11 @@ def test_a_command_the_route_refuses_while_a_skill_waits_goes_back_as_words():
     제자리 대기와 같이 사람의 말로 다시 넣는다(main 의 것이다). 스킬은 깨우지 않는다."""
     q = MainInput(is_command=lambda t: t.startswith("/") and t != "/tmp/x")
     surface = FakeSurface(routed=())  # 실행이 받지 않는다
-    q.enqueue(None, "/tmp/x")  # 들어올 때는 명령이 아니다 — 대조
+    q.enqueue(None, "/tmp/x", origin_turn="")  # 들어올 때는 명령이 아니다 — 대조
     q._is_command = lambda t: t.startswith("/")
-    q.enqueue(None, "/tmp/y")
+    q.enqueue(None, "/tmp/y", origin_turn="")
     q._is_command = lambda t: t.startswith("/") and not t.startswith("/tmp/")
-    assert commands_during_nested_wait(q, surface)(0.0) is False
+    wait = commands_during_nested_wait(q, surface, route_through(surface))
+    assert wait(0.0, origin_turn="") is False
     assert ("route", "/tmp/y") in surface.calls
     assert [e.text for e in q.post.words("main")] == ["/tmp/x", "/tmp/y"]

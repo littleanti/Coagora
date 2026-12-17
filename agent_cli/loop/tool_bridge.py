@@ -493,7 +493,7 @@ class ToolBridge:
                 session_dir=self.ctx.session_dir if self.ctx else None,
                 oversized_cap=self._oversized_cap,
                 tools_available=available,
-                owner=self.cfg.kind.ports.owner,
+                owner=self.cfg.run_owner,
                 observed_at=lambda: self.last_observation_at,
                 turn_now=lambda: self.state.turn,
                 tool_guide=self._tool_guide,

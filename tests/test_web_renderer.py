@@ -258,7 +258,7 @@ class TestWebInstanceIsActive:
 
             self.main_input = MainInput()
             for i in range(pending):
-                self.main_input.enqueue(None, f"m{i}")
+                self.main_input.enqueue(None, f"m{i}", origin_turn="")
 
     class _Reg:
         def __init__(self, active):

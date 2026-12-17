@@ -187,7 +187,7 @@ class TestTerminalRecordStillOpen:
 
 class TestIdsAreOneFormat:
     def test_sources_make_the_final_form(self, tmp_path):
-        assert MainInput().enqueue("c", "hi")["id"] == "u-1"
+        assert MainInput().enqueue("c", "hi", origin_turn="")["id"] == "u-1"
         reg = AgentRegistry(tmp_path)
         # 번호 공간 하나를 모든 접두가 함께 쓴다 (v10.77.0)
         assert reg.note_owes("main", "agent:agt-a", "t", origin_turn="").id == "r-2"

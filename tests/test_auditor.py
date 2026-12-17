@@ -363,7 +363,7 @@ class TestPumpWiring:
         spy = SimpleNamespace(run_ended=calls.append)
         answer = ToolResult(True, "x", human_requests=("u-1",))
         q = MainInput()
-        q.enqueue(None, "hi")
+        q.enqueue(None, "hi", origin_turn="")
         done = run_pump_in_thread(
             make_pump(main_input=q, run_main=lambda r: answer, auditor=spy)
         )
@@ -375,7 +375,7 @@ class TestPumpWiring:
         from tests.pump_support import make_pump, run_pump_in_thread
 
         q = MainInput()
-        q.enqueue(None, "hi")
+        q.enqueue(None, "hi", origin_turn="")
         done = run_pump_in_thread(
             make_pump(main_input=q, run_main=lambda r: ToolResult(False, error="e"))
         )

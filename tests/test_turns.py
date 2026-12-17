@@ -43,7 +43,11 @@ ALICE, BOB = "user:alice", "user:bob"
 
 def _say(po: PostOffice, eid: str, owner: str) -> None:
     """``owner`` 의 말 하나 — main 앞(`MainInput.enqueue` 가 짓는 봉투와 같은 머리)."""
-    po.deliver(envelope.words(eid, owner, "main", f"words {eid}", turn_owner=owner))
+    po.deliver(
+        envelope.words(
+            eid, owner, "main", f"words {eid}", turn_owner=owner, origin_turn=""
+        )
+    )
 
 
 def _request(po: PostOffice, rid: str, turn: str) -> None:
@@ -416,9 +420,9 @@ class TestWhoOwnsWords:
 
     def test_the_connection_owns_its_words(self, po, turns):
         mi = MainInput(post=po)
-        mi.enqueue("c0ffee", "one", nickname="dj")
-        mi.enqueue(None, "two", nickname="dj")
-        mi.enqueue(None, "three")
+        mi.enqueue("c0ffee", "one", nickname="dj", origin_turn="")
+        mi.enqueue(None, "two", nickname="dj", origin_turn="")
+        mi.enqueue(None, "three", origin_turn="")
         assert [e.turn_owner for e in po.queued("main")] == [
             "c0ffee",
             "user:dj",
@@ -427,7 +431,7 @@ class TestWhoOwnsWords:
 
     def test_a_schedule_fire_is_unowned(self, po, turns):
         mi = MainInput(post=po)
-        mi.enqueue(None, "nightly", nickname="dj", src="schedule:s-1")
+        mi.enqueue(None, "nightly", nickname="dj", src="schedule:s-1", origin_turn="")
         turn, env = _open(turns)
         assert (turn.owner, env.src) == (SYSTEM, "schedule:s-1")
 
@@ -555,10 +559,13 @@ class TestRegistryAsksByTurn:
 
 
 class _TurnSpyMailbox(Mailbox):
-    """엔진이 메일함 포트에 넘기는 턴을 적는다 — 흡수·도착 조회·제자리 대기. `wait` 는 받아들여지고 곧 메일로 깬다."""
+    """엔진이 메일함 포트에 넘기는 턴을 적는다 — 흡수·도착 조회·제자리 대기와 그 둘레(+pt.14: 기다림 표시·체크인·깨울
+    것·기다리는 회신). ``accept`` 가 참이면 `wait` 는 받아들여지고 곧 사람의 말로 깬다, 거짓이면 잠든 채무자
+    ``agent:x`` 때문에 거절된다."""
 
-    def __init__(self):
+    def __init__(self, *, accept: bool = True):
         self.asked: list[tuple[str, str]] = []
+        self._accept = accept
         super().__init__(
             None, "main", take=lambda origin_turn: self._note("take", origin_turn, [])
         )
@@ -570,11 +577,37 @@ class _TurnSpyMailbox(Mailbox):
     def arrivals(self, origin_turn):
         return self._note("arrivals", origin_turn, ())
 
-    def accept_wait(self):
-        return WaitingOn(items=(("job:1", "job #1"),), awaited=())
+    def accept_wait(self, origin_turn):
+        on = WaitingOn(items=(("job:1", "job #1"),), awaited=())
+        return self._note("accept_wait", origin_turn, on if self._accept else None)
+
+    def parked_debtors(self, origin_turn):
+        return self._note("parked_debtors", origin_turn, ["agent:x"])
+
+    def debts_to(self, addrs, *, origin_turn):
+        return self._note("debts_to", origin_turn, {})
+
+    def next_checkin_s(self, ids, origin_turn):
+        return self._note("next_checkin_s", origin_turn, None)
+
+    def arm_checkin(self, ids, origin_turn):
+        return self._note("arm_checkin", origin_turn, None)
+
+    def cancel_checkin(self, origin_turn):
+        self._note("cancel_checkin", origin_turn, None)
+
+    def clear_waiting(self, origin_turn):
+        self._note("clear_waiting", origin_turn, None)
+
+    def awaited(self, origin_turn):
+        return self._note("awaited", origin_turn, [])
+
+    def wake_sources(self, origin_turn):
+        return self._note("wake_sources", origin_turn, ["job #1"])
 
     def wait(self, *, origin_turn, stop_event, still_waiting):
-        return self._note("wait", origin_turn, "mail")
+        still_waiting()
+        return self._note("wait", origin_turn, "input")
 
 
 class TestEngineAsksByTurn:
@@ -604,7 +637,44 @@ class TestEngineAsksByTurn:
             origin_turn="t-9",
         )
         assert loop.run().success
-        assert {what for what, _ in mailbox.asked} == {"take", "arrivals", "wait"}
+        assert {what for what, _ in mailbox.asked} == {
+            "take",
+            "arrivals",
+            "accept_wait",
+            "next_checkin_s",
+            "arm_checkin",
+            "wake_sources",
+            "wait",
+            "awaited",
+            "cancel_checkin",
+            "clear_waiting",
+        }
+        assert {turn for _, turn in mailbox.asked} == {"t-9"}
+
+    def test_a_refused_wait_asks_by_the_run_turn(self):
+        """+pt.14: 거절된 `wait` 도 그 턴의 것으로 묻는다 — 잠든 채무자와 그에게 진 빚(`mutual_wait_refusal`)."""
+        provider = MagicMock()
+        provider.call.side_effect = [
+            LLMResponse(content=json.dumps(r))
+            for r in (
+                {"action": "wait"},
+                {"action": "complete", "result": "ok", "answers": ["u-1"]},
+            )
+        ]
+        mailbox = _TurnSpyMailbox(accept=False)
+        loop = make_loop(
+            ports=make_ports(mailbox=mailbox),
+            query="Q",
+            query_request_id="u-1",
+            provider=provider,
+            capabilities=self._caps(),
+            model="m",
+            dialect=get_dialect("json_fc"),
+            origin_turn="t-9",
+        )
+        assert loop.run().success
+        asked = {what for what, _ in mailbox.asked}
+        assert {"accept_wait", "parked_debtors", "debts_to"} <= asked
         assert {turn for _, turn in mailbox.asked} == {"t-9"}
 
     @pytest.mark.usefixtures("renderer")

@@ -234,8 +234,8 @@ def test_no_registry_marks_nothing():
     from agent_cli.wake import Mailbox
 
     mb = Mailbox(None, H)
-    assert mb.accept_wait() is None  # 레지스트리 없는 세션 — 깨울 것도 표시도 없다
-    mb.clear_waiting()
+    assert mb.accept_wait("") is None  # 레지스트리 없는 세션 — 깨울 것도 표시도 없다
+    mb.clear_waiting("")
 
 
 class TestMarkBeforeJudgement:
@@ -268,9 +268,10 @@ class TestMarkBeforeJudgement:
 
     def test_the_second_to_wait_is_refused(self, reg):
         main, agent = self._mutual(reg)
-        assert main.accept_wait() is not None  # 상주가 아직 일한다 — 받아들여진다
-        assert agent.accept_wait() is None  # main 이 기다리는 중 — 아무도 깨우지 않는다
-        assert agent.parked_debtors() == ["main"]
+        assert main.accept_wait("") is not None  # 상주가 아직 일한다 — 받아들여진다
+        # main 이 기다리는 중 — 아무도 깨우지 않는다
+        assert agent.accept_wait("") is None
+        assert agent.parked_debtors("") == ["main"]
         assert reg._post.is_waiting("main") is True
         assert reg._post.is_waiting(A) is False  # 거절이면 표시를 내린다
 
@@ -282,11 +283,11 @@ class TestMarkBeforeJudgement:
         def agent_cuts_in():
             # main 이 표시를 세운 뒤 판정의 사본을 뜨기 전에 상주가 기다리려 한다(4b: 판정은 그 사본 하나에서)
             reg.wake_facts = own
-            seen["agent"] = agent.accept_wait()
+            seen["agent"] = agent.accept_wait("")
             return own()
 
         reg.wake_facts = agent_cuts_in
-        seen["main"] = main.accept_wait()
+        seen["main"] = main.accept_wait("")
         assert not (seen["main"] and seen["agent"])
         assert (
             seen["agent"] is None

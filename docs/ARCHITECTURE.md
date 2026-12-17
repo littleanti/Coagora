@@ -808,7 +808,7 @@ run 은 레지스트리의 에이전트다(값 `ends_after_task`, docs/agent-eng
 열리고, 회신 배달과 한 구간에서 닫힌다(갚음·답 없음 회신·정지 회신·줄 선 요청의 회신). 받는 쪽이 멈추는 중이어도 센다 — 회신 없이
 닫히는 것은 세션 종료뿐이다. 남아 있으면 `complete` 가 되돌아온다. 받아들여진 `wait` 는 어느 루프에서나 런을 끝내지
 않고 제자리에서(`dispatch._wait_in_place` 하나) 회신·메일·작업과 모니터의 보고·체크인을, main 은 사람 입력(`runtime.wait_for_human_words`,
-run 은 터미널 줄 — 대기 중 친 `/`·`@` 명령은 그 자리에서 라우팅하고 깨우지 않는다)도 기다린다. 깨면 새 구간(`_begin_segment`)이다.
+run 은 터미널 줄도 — 대기 중 친 `/`·`@` 명령은 그 자리에서 라우팅하고 깨우지 않는다)도 기다린다. 깨면 새 구간(`_begin_segment`)이다.
 회신·통지 메일은 장부 항목을 만들지 않는다(`loop/core.py::is_reply_or_notice` — 회신은 기다리던 항목을 닫을 뿐, 통지는 읽으면 끝);
 요청만 받는 쪽에 빚을 만든다.
 
@@ -816,8 +816,8 @@ run 은 터미널 줄 — 대기 중 친 `/`·`@` 명령은 그 자리에서 라
 id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌다: 런 → 호출자 `Caller.origin_turn`(루프 안 `from_loop`, 루프 밖 `@agent`·
 `/skill` 은 `main_session`) → 요청(`message` 핸들러·`agent` 도구의 과제·run, `AgentRegistry.request(origin_turn=)`) → 받은편지함 항목의
 `origin_turn` → 봉투 머리 `Envelope.origin_turn` → 장부 줄 `Row.origin_turn`. 사람에게 건 질문(`QuestionPort.ask` → `register_question`)과
-확인(`confirm.ask_person` → `ask_confirm`)도 묻는 런의 턴을 그 줄에 적는다 — 엔진이 묻는 것(`ask`·진전 없음 확인)은 런의 턴을 넘기고,
-도구가 여는 확인(`shell`·`_confine`)은 턴 없이(`origin_turn=""`) 연다 — `RunContext` 에 턴이 없다. 질문
+확인(`confirm.ask_person` → `ask_confirm`)도 묻는 런의 턴을 그 줄에 적는다 — 엔진이 묻는 것(`ask`·진전 없음 확인)도 도구가 여는
+확인(`shell`·`_confine`·`monitor` 의 명령 확인 — 런의 소유자에서 `constants.turn_of`)도 런의 턴을 넘긴다. 질문
 (`QuestionPort.ask`)·확인(`confirm.ask_person`)의 `origin_turn` 은 기본값이 없다 — 묻는 자리마다 턴을 정한다. 회신·답은 갚는 길(`reply`·답 없음·정지·지워지는 요청에 먼저 보내는 회신·사람의
 답)과 무관하게 배달될 때 창구가 그 줄의 턴을 머리에 단다(`PostOffice._with_origin_turn` — `deliver`·`pay`·`end_run`·`answer`). 줄이
 사라진 회신은 턴이 없다.
@@ -843,8 +843,7 @@ id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌�
 그 턴이 든 봉투만 비운다. 빚 목록(`reply_debts`·`QuestionPort.debts`·`Ledger.debts`)과 갚기(`QuestionPort.reply`)도 런의 턴이 든 빚만
 본다 — 레지스트리의 빚·런 끝 API(`note_owes`·`reply_debts`·`reply_facts`·`run_ended`·`end_run`·`answer_main_debts_as_stopped`),
 창구의 `end_run`·`owed_by`·`open_confirm`, 질문 포트의 `debts`·`reply`, `Ledger.bind_questions` 의 `origin_turn` 은 기본값이 없다. 턴이
-없는 쪽은 `""` 를 적어 넘긴다 — 에이전트, 직렬 main(`MainActor`), 아직 턴별이 아닌 main 의 길(제자리 대기 중에 친 명령
-`route_or_requeue`, 도구가 여는 확인 `shell`·`_confine`, `wait` 거절이 읽는 빚 `Mailbox.debts_to`). 한가함도 턴별이다: `next_turn` 이 열린 턴 없이 기다리는 동안 상자는 한가하고, 줄 선 봉투
+없는 쪽은 `""` 를 적어 넘긴다 — 에이전트와 직렬 main(`MainActor`). 한가함도 턴별이다: `next_turn` 이 열린 턴 없이 기다리는 동안 상자는 한가하고, 줄 선 봉투
 하나에 대해서는 열린 턴이 있으면 그것을 받을 턴이 열려 있지 않은가, 열린 턴이 없으면 상자의 한가함이다(`PostOffice.idle_for` — main 에게
 가는 메일을 레지스트리가 배달할 때마다 배달 구간에서 읽는다: 그 메일이 새 런·턴을 여는가). 턴 없는 런(직렬)은 빈 턴 `""` 으로 같은 길을 간다.
 
@@ -858,12 +857,32 @@ id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌�
 열린 턴이 하나도 없을 때(방이 조용해질 때) 방의 플래그를 풀고, 그동안 끝난 런들을 한 구간으로 감사하고(`SessionAuditor.runs_ended`),
 표면에 한가함을 알린다. 표면이 삼키지 않은 턴의 예외(턴의 일, 턴 닫기)는 main 상자를 닫아 다른 턴과 펌프를 끝내고, 턴이 모두 끝난 뒤
 펌프가 처음 것을 다시 던진다. 펌프 자신의 예외(턴 열기의 실패·Ctrl+C)는 열다 만 턴을 닫고 main 상자를 닫은 뒤, 돌던 턴이 모두 끝나기를
-기다려 다시 던진다 — 남는 턴 스레드는 없다(턴 스레드의 `start()` 를 기다리는 동안 든 Ctrl+C 만은 이미 돌기
-시작한 스레드를 기다리지 못한다).
-아직 턴별이 아닌 것: 하니스 작업(잡·모니터)의 소유자와 그 깨움(`harness_work_running`·`accept_wait`·`wake_sources`·`WakeFacts`·체크인),
-동시성 계측(`concurrency.jsonl`)의 `owner`, 도구가 여는 확인과 `RunContext`, StaleGuard 의 작업 판정, 제자리 대기의 사람 입력
-(`wait_for_human_words` — 줄 선 명령을 방의 정지로 턴 없이 라우팅한다), `wait` 거절이 읽는 빚(`Mailbox.debts_to` — 턴 없는 빚만
-본다), 장부의 기다리는 회신·열린 질문은 main 주소 하나의 것이다.
+기다려 다시 던진다 — 남는 턴 스레드는 없다. 턴은 그 스레드와 펌프 가운데 먼저 쥔 쪽 하나가 맡는다(턴마다의 `claim`): 스레드는 첫 일로
+쥐고, 펌프는 스레드를 띄우다 실패했을 때만 쥔다 — `start()` 를 기다리는 동안 Ctrl+C 가 들어 스레드가 이미 쥐었으면 펌프는 그 스레드를
+기다리고, 펌프가 쥐었으면 턴을 닫는다(그 스레드는 돌더라도 쥐지 못해 아무것도 하지 않고 끝난다). 턴을 닫는 순서는 창구의 턴 →
+그 턴의 체크인 기억(`AgentRegistry.drop_mailbox(턴 id)`) → 액터의 정지 칸이다 — 방이 한가하다고 알릴 때 창구에 열린 턴이 없다.
+
+턴의 소유(C8): 런의 소유자는 `constants.run_owner` 하나다 — main 의 턴에 속한 런(그 턴에서 부른 스킬 런도)은 그 턴 id, 그 밖은 루프의
+주소(`LoopConfig.run_owner`). `RunContext` 는 그 소유자(`owner`) 하나를 든다(런의 턴은 거기서 나온다 — `constants.turn_of`) — 런이 띄운 작업·모니터의 소유자, 도구가
+여는 확인의 묻는 쪽, 동시성 계측(`concurrency.jsonl` 의 `lock`·`stale_write`)의 `owner`, 이번 턴 꼬리의 작업 목록(`render_tail`)이 그
+이름이다. 직렬은 턴이 없어 `main` 그대로다. 턴이 소유한 작업·모니터의 보고와 그 턴의 체크인은 main 메일함의 그 턴 앞으로 간다
+(`AgentRegistry.deliver`·`fire_checkin` — 봉투의 `origin_turn`): 턴이 열려 있으면 그 턴이, 닫혔지만 창구가 아직 기억하면(그 턴이
+적힌 장부 줄·줄 선 봉투가 남아 있다) 그 소유자의 다음 턴이, 잊었으면 시스템 턴이 받는다. 닫힌 턴은 그것을 가리키는 것이 없어지는 대로
+잊으므로(`PostOffice.close_turn`) 턴보다 오래 산 작업·모니터의 보고는 보통 시스템 턴을 연다. 그런 작업·모니터는 소유자가 끝난 턴 id 라
+같은 사람의 다음 턴들에게 보이지 않는다 — 이번 턴 꼬리의 작업 목록(`render_tail`)·`running`·`wait` 의 깨울 것(`wake_sources`)·StaleGuard
+의 작업 판정(`harness_work_running`) 어디에도 서지 않는다. `wait` 의 깨울 것도 런의 소유자로 묻는다 — `Mailbox` 의 `accept_wait`·`wake_sources`·`parked_debtors`·`debts_to`·
+`awaited`·체크인·기다림 표시는 런의 턴을 받고, 레지스트리의 사본(`AgentRegistry.wake_facts`)은 main 의 줄을 그 줄의 턴으로 적는다(요청·
+질문은 건 턴 `origin_turn`, 빚은 든 턴 `held_by`, 에이전트가 든 main 의 요청은 그 봉투의 턴). 예약은 시스템 턴만 깨운다
+(`wake.schedule_wakes` — `WakeFacts.system_turns`). 모델이 읽는 글에서 턴은 `main` 이다(`wake.shown_owner`·`wake_name`). StaleGuard 의
+작업 판정(`harness_work_running`)과 확인도 런의 소유자로, Hint 는 그것을 물은 턴 앞으로 간다(`MainInput.enqueue(origin_turn=)`). 장부의
+기다리는 회신과 열린 질문(`QuestionPort.awaited`·`open_questions` ← `Ledger`)도 런의 턴으로 읽는다. 턴 id 는 재개 뒤 다시 나올 수 있지만
+(`turns` 머리말) `concurrency.jsonl` 에 적힌 턴은 모두 history 에도 있다 — 턴은 도구가 돌기 전에 query 레코드를 적고 재개가 history 에서
+카운터를 잇는다.
+
+제자리 대기의 사람 입력도 런의 턴 것이다(`runtime.wait_for_human_words`·스킬의 `commands_during_nested_wait` — `(timeout, *, origin_turn)`):
+그 턴이 받을 사람의 말(`PostOffice.words_for` — 병렬 턴이면 그 소유자의 말)만 깨우고, 그 가운데 명령은 그 턴 안에서 라우팅한다(펌프의
+`route` — 그 턴의 정지로). 다른 소유자의 말은 보지 않는다 — 그의 턴이 받는다(펌프가 연다). 런이 모두 턴인 상자(`PostOffice.use_turns` —
+`TurnRegistry` 가 세운다)에서 턴 없는 런(에이전트 안의 스킬)은 아무 말도 받지 않는다. 그래서 병렬에서 턴 `""` 가 드는 줄은 생기지 않는다.
 
 ### 6.3 run_skill 결과
 

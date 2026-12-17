@@ -626,7 +626,7 @@ class TestExitPathConvergence:
         wiring = (
             "schedules.enqueue = lambda prompt, nickname, schedule_id: main_input.enqueue(",
             "take=agent_registry.absorb_main,",
-            "enqueue_user_message=lambda text, nickname: main_input.enqueue(",
+            "enqueue_user_message=lambda text, nickname, origin_turn: main_input.enqueue(",
             "PumpDeps(main_input=main_input,",
             "post=stores.main_input.post,",
         )
@@ -895,7 +895,7 @@ class TestSessionHasLiveWork:
         live = MagicMock(has_active_work=MagicMock(return_value=True))
         dead = MagicMock(has_active_work=MagicMock(return_value=False))
         quiet, words = MainInput(), MainInput()
-        words.enqueue(None, "x")
+        words.enqueue(None, "x", origin_turn="")
         assert session_has_live_work(post=words.post)
         assert session_has_live_work(post=quiet.post, monitors=live)
         assert session_has_live_work(post=quiet.post, schedules=live)

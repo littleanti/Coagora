@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from agent_cli.constants import run_owner
 from agent_cli.loop.ledger import Ledger
 
 if TYPE_CHECKING:
@@ -46,6 +47,13 @@ class LoopConfig:
     #: 레코드에 ``origin_turn`` 키를 쓰지 않고, 보내는 요청에도 싣지 않는다. 있으면 이 런의 기록(`ContextManager.turn_scope`)과
     #: 이 런이 보내는 요청(`Caller.origin_turn` → 회신이 이 턴 앞으로)과 이 런이 여는 스킬 런이 이 턴을 든다.
     origin_turn: str = ""
+
+    @property
+    def run_owner(self) -> str:
+        """이 런의 소유자(`constants.run_owner`) — 이 런이 띄운 작업·모니터, 이 런이 여는 확인, 계측 줄, `wait` 의
+        깨울 것이 이 이름으로 묶인다. main 의 턴에 속한 런(스킬 런도 — 포트의 주인이 호출자다)은 그 턴, 그 밖은 포트의
+        주인(``kind.ports.owner``)."""
+        return run_owner(self.kind.ports.owner, self.origin_turn)
 
     # ── 바인딩을 읽는 속성 — 저장하지 않는다 ──
     # 세션의 모델 바인딩(v10.43.0, providers/binding)은 종류의 것이다. 값을 복사해 두지 않으므로

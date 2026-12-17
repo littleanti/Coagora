@@ -1,5 +1,7 @@
 """Shared constants for agent-cli."""
 
+from agent_cli import item_ids
+
 # ── Timeout values (seconds) ──────────────────
 SHELL_COMMAND_TIMEOUT = 30
 # LLM request timeout as a requests ``(connect, read)`` tuple.
@@ -403,6 +405,25 @@ INPUT_IS_COMMAND = "command"
 def is_private_owner(addr: str) -> bool:
     """main 도 상주도 아닌 소유자 — 메일함을 루프 자신이 읽는 주소."""
     return addr.startswith(_PRIVATE_OWNER_PREFIXES)
+
+
+def run_owner(addr: str, origin_turn: str) -> str:
+    """런의 소유자 — 그 런이 띄운 작업·모니터, 그 런이 여는 확인, 계측 줄의 ``owner``, `wait` 의 깨울 것·체크인·
+    기다림 표시가 이 이름으로 묶인다. main 의 턴에 속한 런은 그 턴 id(``t-N`` — 병렬 턴은 main 주소 하나를 함께 쓰므로,
+    docs/parallel-turns/PORT_DESIGN.md C8), 그 밖(턴 없는 main·에이전트·private)은 루프의 주소 ``addr``."""
+    return origin_turn if addr == "main" and origin_turn else addr
+
+
+def is_turn_owner(owner: str) -> bool:
+    """main 의 턴인 소유자(`run_owner`)인가 — 그 소유자에게 가는 보고·체크인은 main 상자의 그 턴 앞으로 간다."""
+    return item_ids.prefix_of(owner) == item_ids.TURN
+
+
+def turn_of(owner: str) -> str:
+    """런의 소유자(`run_owner`)가 선 턴 — main 의 턴이면 그 턴 id, 아니면 ""(턴 없는 런). 턴이 있는 런은 main 의 런(과
+    그 턴에서 부른 스킬 런 — 포트의 주인이 main 이다)뿐이라 소유자가 곧 그 턴이다: 도구가 여는 확인 줄의 턴과 그 턴
+    앞으로 가는 보고·체크인이 소유자 하나에서 나온다(`RunContext` 는 소유자만 든다)."""
+    return owner if is_turn_owner(owner) else ""
 
 
 #: main 의 사용자 런이 끝날 때마다 하니스가 감사 작업에 주는 과제

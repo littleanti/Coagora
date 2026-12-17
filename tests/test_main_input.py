@@ -14,8 +14,10 @@ from agent_cli.post import envelope as post_envelope
 class TestMainInput:
     def test_fifo_and_item_shape(self):
         q = MainInput()
-        q.enqueue("c1", "first", nickname="bob", media=[{"path": "a.png"}])
-        q.enqueue(None, "second")
+        q.enqueue(
+            "c1", "first", nickname="bob", media=[{"path": "a.png"}], origin_turn=""
+        )
+        q.enqueue(None, "second", origin_turn="")
         a = q.wait_to_open(1)["message"]
         b = q.wait_to_open(1)["message"]
         assert a == {
@@ -38,8 +40,8 @@ class TestMainInput:
             return text.startswith("/")
 
         q = MainInput(is_command=judge)
-        q.enqueue("c1", "/stop agt-3", nickname="dj")
-        q.enqueue("c1", "plain words", nickname="dj")
+        q.enqueue("c1", "/stop agt-3", nickname="dj", origin_turn="")
+        q.enqueue("c1", "plain words", nickname="dj", origin_turn="")
         assert asked == ["/stop agt-3", "plain words"]
         assert [i["command"] for i in q.snapshot()] == [True, False]
         assert [e.payload["command"] for e in q.post.words("main")] == [True, False]
@@ -47,11 +49,12 @@ class TestMainInput:
 
     def test_take_first_command_takes_only_a_marked_first(self):
         q = MainInput(is_command=lambda t: t.startswith("/"))
-        q.enqueue("c1", "plain words")
-        q.enqueue("c1", "/stop agt-3")
-        assert q.take_first_command() is None  # 맨 앞이 말이다 — 꺼내지 않는다
+        q.enqueue("c1", "plain words", origin_turn="")
+        q.enqueue("c1", "/stop agt-3", origin_turn="")
+        # 맨 앞이 말이다 — 꺼내지 않는다
+        assert q.take_first_command(origin_turn="") is None
         assert q.wait_to_open(0)["message"]["text"] == "plain words"
-        got = q.take_first_command()
+        got = q.take_first_command(origin_turn="")
         assert got["text"] == "/stop agt-3" and got["command"] is True
         assert q.pending_count() == 0
 
@@ -60,7 +63,7 @@ class TestMainInput:
 
     def test_close_wins_over_queued_words(self):
         q = MainInput()
-        q.enqueue(None, "queued-before-close")
+        q.enqueue(None, "queued-before-close", origin_turn="")
         q.close()
         assert q.wait_to_open(1) is CLOSED  # 줄 선 말로 런을 열지 않는다
         assert q.pending_count() == 1
@@ -86,14 +89,14 @@ class TestMainInput:
     def test_open_and_snapshot(self):
         q = MainInput()
         assert q.wait_to_open(0) is None
-        q.enqueue(None, "x")
+        q.enqueue(None, "x", origin_turn="")
         assert [i["text"] for i in q.snapshot()] == ["x"]
         assert q.pending_count() == 1
         assert q.wait_to_open(0)["message"]["text"] == "x"
 
     def test_cancel_owner_only(self):
         q = MainInput()
-        item = q.enqueue("owner", "mine")
+        item = q.enqueue("owner", "mine", origin_turn="")
         assert q.cancel("intruder", item["id"]) is False
         assert q.cancel("owner", item["id"]) is True
         assert q.pending_count() == 0
@@ -101,7 +104,9 @@ class TestMainInput:
     def test_on_change_fires_outside_the_lock(self):
         events = []
         q = MainInput(on_change=lambda: events.append(q.pending_count()))
-        q.enqueue(None, "a")  # 락 밖 호출이라 pending_count 재진입 가능해야 한다
+        q.enqueue(
+            None, "a", origin_turn=""
+        )  # 락 밖 호출이라 pending_count 재진입 가능해야 한다
         q.wait_to_open(0)
         assert events == [1, 0]
 
@@ -111,20 +116,20 @@ class TestMainInput:
         events = []
         q = MainInput(on_change=lambda: events.append("changed"))
         with pytest.raises(EmptyWords, match="content must be a non-empty string"):
-            q.enqueue(None, text)
+            q.enqueue(None, text, origin_turn="")
         with pytest.raises(EmptyWords):
-            q.enqueue("c1", text, nickname="dj", media=[])
+            q.enqueue("c1", text, nickname="dj", media=[], origin_turn="")
         assert q.pending_count() == 0 and q.post.queued("main") == () and events == []
 
     def test_words_that_are_only_an_image_pass_the_door(self):
         q = MainInput()
-        item = q.enqueue(None, "", media=[{"path": "a.png"}])
+        item = q.enqueue(None, "", media=[{"path": "a.png"}], origin_turn="")
         assert item["text"] == "" and item["media"] == [{"path": "a.png"}]
         assert q.pending_count() == 1
 
     def test_words_stand_without_a_row(self):
         q = MainInput()
-        item = q.enqueue(None, "x")
+        item = q.enqueue(None, "x", origin_turn="")
         (queued,) = q.post.words("main")
         assert queued.id == item["id"]
         assert queued.closes_by is None  # 줄 없이 선다 — 취소·명령으로 빠질 수 있다
@@ -132,7 +137,7 @@ class TestMainInput:
     def test_mail_in_the_same_box_is_not_words(self):
         q = MainInput()
         q.post.deliver(post_envelope.notice("n-1", "job", "main", "done"))
-        q.enqueue(None, "hi")
+        q.enqueue(None, "hi", origin_turn="")
         assert [i["text"] for i in q.snapshot()] == ["hi"] and q.pending_count() == 1
         assert "mail" in q.wait_to_open(0)  # 먼저 온 메일이 연다 — 말은 줄에 남는다
         assert q.pending_count() == 1

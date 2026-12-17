@@ -1036,8 +1036,8 @@ class TestAwaitedWhileStopping:
     ):
         tm, p6 = self._in_window(reg, stage, how)
         mailbox = Mailbox(reg, "main")
-        on = mailbox.accept_wait()
-        mailbox.clear_waiting()
+        on = mailbox.accept_wait("")
+        mailbox.clear_waiting("")
         ledger = Ledger()
         ledger.bind_questions(reg.question_port(None), origin_turn="")
         seen = {

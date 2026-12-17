@@ -202,6 +202,7 @@ class TestTail:
             cfg=SimpleNamespace(
                 tools_list=[],
                 kind=make_kind(ports=make_ports(owner="agent:k"), depth=1),
+                run_owner="agent:k",
             ),
             ctx=None,
             state=SimpleNamespace(turn=1, segment_turn0=0, ledger=Ledger()),

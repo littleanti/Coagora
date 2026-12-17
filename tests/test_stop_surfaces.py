@@ -438,10 +438,10 @@ class TestStopEverythingDoesNotWakeMain:
 class TestCommandsTypedDuringTheWait:
     """제자리 대기 중 친 명령은 그 자리에서 라우팅되고 main 을 깨우지 않는다(web 기본 — `wait_for_human_words`)."""
 
-    def _setup(self, handled=("/stop agt-5",), declines=(), stop=None):
+    def _setup(self, handled=("/stop agt-5",), declines=()):
         """``handled`` 는 들어올 때 명령으로 판정되는 글(5b-3 — 문의 판정), ``declines`` 는 그중 실행이 받지 않는 글
-        (문과 실행 사이에 같은 이름의 경로가 생긴 경우 — 그 뒤로는 문도 경로로 본다, ``paths``). ``stop`` 은 표면이 지금
-        걸어 둔 중단 핸들(기다리는 런의 정지) — 라우팅이 받은 정지·턴은 ``self.got``."""
+        (문과 실행 사이에 같은 이름의 경로가 생긴 경우 — 그 뒤로는 문도 경로로 본다, ``paths``). 라우팅(펌프의 것 자리)이
+        받은 턴은 ``self.got``. 기다리는 런은 턴이 없다(직렬)."""
         from agent_cli.main_input import MainInput
         from agent_cli.runtime import wait_for_human_words
 
@@ -454,42 +454,56 @@ class TestCommandsTypedDuringTheWait:
             def echo(self, item):
                 routed.append(("echo", item["text"]))
 
-            def bound_stop(self):
-                return stop
+        def route(text, item, origin_turn):
+            self.got.append(origin_turn)
+            routed.append(text)
+            if text in declines:
+                paths.add(text)  # 실행 직전에 같은 이름의 경로가 생겼다
+                return False
+            return text in handled
 
-            def route(_self, text, *, item=None, stop, origin_turn):
-                self.got.append((stop, origin_turn))
-                routed.append(text)
-                if text in declines:
-                    paths.add(text)  # 실행 직전에 같은 이름의 경로가 생겼다
-                    return False
-                return text in handled
-
-        return q, routed, wait_for_human_words(q, _Surface())
+        wait = wait_for_human_words(q, _Surface(), route)
+        return q, routed, lambda timeout: wait(timeout, origin_turn="")
 
     def test_a_command_is_routed_in_place_and_does_not_wake(self):
         q, routed, wait = self._setup()
-        q.enqueue("c", "/stop agt-5")
+        q.enqueue("c", "/stop agt-5", origin_turn="")
         assert wait(0) is False
         # 말풍선이 실행 앞에 — 펌프가 연 차례·턴 경계와 같다
         assert routed == [("echo", "/stop agt-5"), "/stop agt-5"]
         assert q.pending_count() == 0
 
     def test_a_command_gets_the_waiting_runs_stop(self):
-        """제자리 대기 중 친 명령은 기다리는 런의 정지 플래그(표면이 지금 걸어 둔 것)로, 턴 없이 간다 — 그 명령이
-        띄운 런이 기다리는 런과 함께 멈춘다."""
-        run_stop = threading.Event()
-        q, routed, wait = self._setup(stop=run_stop)
-        q.enqueue("c", "/stop agt-5")
-        assert wait(0) is False
-        assert routed[-1] == "/stop agt-5"
-        ((stop, turn),) = self.got
-        assert stop is run_stop and turn == ""
+        """제자리 대기 중 친 명령은 펌프의 라우팅으로 기다리는 런의 정지 플래그와 턴(직렬은 "")을 받는다 — 그 명령이
+        띄운 런이 기다리는 런과 함께 멈춘다. 조립처럼 펌프의 ``route`` 를 건다(+pt.14 — 정지는 표면이 아니라 펌프가 고른다)."""
+        from agent_cli.main_input import MainInput
+        from agent_cli.runtime import wait_for_human_words
+        from agent_cli.tools.base import ToolResult
+        from tests.pump_support import FakeSurface, make_pump
+
+        q = MainInput(is_command=lambda text: text.startswith("/"))
+        q.enqueue("c", "hi", origin_turn="")
+        surface = FakeSurface(routed={"/stop agt-5"})
+        seen: dict = {}
+
+        def run_main(start):
+            seen["stop"] = start.stop_event
+            q.enqueue("c", "/stop agt-5", origin_turn="")
+            wait = wait_for_human_words(q, surface, seen["pump"].route)
+            seen["woke"] = wait(0, origin_turn=start.origin_turn)
+            return ToolResult(True, output="ans")
+
+        seen["pump"] = make_pump(main_input=q, run_main=run_main, surface=surface)
+        seen["pump"].run()
+        assert seen["woke"] is False
+        ((text, stop, turn),) = surface.routes
+        assert text == "/stop agt-5" and turn == ""
+        assert stop is seen["stop"] and stop is not None
 
     def test_a_command_the_route_declines_becomes_words_and_wakes(self):
         """문에서 명령이었지만 실행이 받지 않았다 — 사람의 말로 다시 서고 깨운다(다음 턴 경계가 주입한다)."""
         q, routed, wait = self._setup(handled=("/foo x",), declines=("/foo x",))
-        q.enqueue("c", "/foo x", nickname="dj")
+        q.enqueue("c", "/foo x", nickname="dj", origin_turn="")
         assert wait(0) is True
         assert routed == [("echo", "/foo x"), "/foo x"]
         (item,) = q.snapshot()
@@ -498,13 +512,13 @@ class TestCommandsTypedDuringTheWait:
 
     def test_plain_words_wake_and_stay_queued(self):
         q, routed, wait = self._setup()
-        q.enqueue("c", "Skip tests/")
+        q.enqueue("c", "Skip tests/", origin_turn="")
         assert wait(0) is True and routed == [] and q.pending_count() == 1
 
     def test_words_that_are_not_a_command_stay_first_and_wake(self):
         q, routed, wait = self._setup(handled=())
-        q.enqueue("c", "/Users/me/x — look at this")
-        q.enqueue("c", "second")
+        q.enqueue("c", "/Users/me/x — look at this", origin_turn="")
+        q.enqueue("c", "second", origin_turn="")
         assert wait(0) is True and routed == []  # 명령이 아니면 꺼내지 않는다
         assert [i["text"] for i in q.snapshot()] == [
             "/Users/me/x — look at this",

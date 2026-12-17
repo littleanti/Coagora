@@ -103,20 +103,20 @@ class _DecidedMailbox(Mailbox):
         self._on = on
         self.checkin_ids: list = []
 
-    def accept_wait(self):
+    def accept_wait(self, origin_turn):
         return self._on
 
-    def awaited(self):
+    def awaited(self, origin_turn):
         return []  # 받아들인 뒤에 닫혔다 — 다시 읽으면 빈 목록
 
-    def wake_sources(self):
+    def wake_sources(self, origin_turn):
         return []
 
-    def next_checkin_s(self, ids):
+    def next_checkin_s(self, ids, origin_turn):
         self.checkin_ids.append(("next", ids))
         return 300
 
-    def arm_checkin(self, ids):
+    def arm_checkin(self, ids, origin_turn):
         self.checkin_ids.append(("arm", ids))
 
     def wait(self, *, origin_turn, stop_event, still_waiting):
@@ -484,8 +484,8 @@ class TestWaitStaysInTheRun:
         jobs.start("sleep 30", owner="agent:x")
         from agent_cli.wake import Mailbox
 
-        assert Mailbox(get_agent_registry(), "main").wake_sources() == []
-        assert Mailbox(get_agent_registry(), "agent:x").wake_sources() == [
+        assert Mailbox(get_agent_registry(), "main").wake_sources("") == []
+        assert Mailbox(get_agent_registry(), "agent:x").wake_sources("") == [
             "job #1 (`sleep 30`)"
         ]
 
@@ -562,7 +562,7 @@ class TestAlreadyArrived:
             get_agent_registry(), "main"
         ).arrivals("") == ("notice",)
         # 종전의 "a reply to you not yet delivered" 는 없다 — 도착분은 깨울 것이 아니다
-        assert Mailbox(get_agent_registry(), "main").wake_sources() == []
+        assert Mailbox(get_agent_registry(), "main").wake_sources("") == []
         assert reg.arrived_for("agent:nobody", waking_only=False, words=True) == 0
 
     def test_resident_inbox_items_count_for_that_agent(self, tmp_path):
@@ -748,7 +748,7 @@ class TestCircularWait:
         self._owes(r, b, a, "r-2")  # b 는 a 의 요청으로 깨어 지금 wait 를 부른다
         tb = r.get(b)
         tb.state, tb.current_author = "busy", f"agent:{a}"
-        assert Mailbox(get_agent_registry(), f"agent:{b}").wake_sources() == []
+        assert Mailbox(get_agent_registry(), f"agent:{b}").wake_sources("") == []
         assert parked_debtors(r.wake_facts(), f"agent:{b}") == [f"agent:{a}"]
 
     def test_a_chain_to_a_working_agent_still_wakes(self, reg):
@@ -764,7 +764,7 @@ class TestCircularWait:
 
         assert r.request(c, "job", author=f"agent:{a}") == ""
         assert wait_until(lambda: r.taken_by(f"agent:{c}") != ())
-        got = Mailbox(get_agent_registry(), f"agent:{b}").wake_sources()
+        got = Mailbox(get_agent_registry(), f"agent:{b}").wake_sources("")
         assert got == [f"agent:{a} owes you a reply (it is waiting on others)"]
 
 

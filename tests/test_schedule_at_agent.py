@@ -33,7 +33,7 @@ from tests.test_engine_p2 import wait_until
 def _wire_like_the_session(schedules, main_input):
     """예약의 발화 자리를 세션 조립(`runtime.build_session_stores`)과 같게 — 아래 테스트가 그 줄이 그대로인지 본다."""
     schedules.enqueue = lambda prompt, nickname, schedule_id: main_input.enqueue(
-        None, prompt, nickname=nickname, src=schedule_addr(schedule_id)
+        None, prompt, nickname=nickname, src=schedule_addr(schedule_id), origin_turn=""
     )
 
 
@@ -50,7 +50,7 @@ def test_the_session_wires_schedule_fires_into_main_words_this_way():
     assert wired == [
         (
             "lambda prompt, nickname, schedule_id: main_input.enqueue(None, prompt, "
-            "nickname=nickname, src=schedule_addr(schedule_id))"
+            "nickname=nickname, src=schedule_addr(schedule_id), origin_turn='')"
         )
     ]
 

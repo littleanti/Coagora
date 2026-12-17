@@ -66,15 +66,18 @@ class RunContext:
         tools_available: tool names callable in THIS loop (``delegate`` is
             absent inside a depth-limited subagent), so guidance never names
             a tool the model cannot invoke.
-        owner: this loop's address — "main" or "agent:<key>".
+        owner: the run's owner (``constants.run_owner``) — the loop's address,
+            or the turn id for a run in one of main's parallel turns. The
+            run's turn follows from it (``constants.turn_of``).
     """
 
     session_dir: Path | None = None
     oversized_cap: int = 0
     tools_available: frozenset[str] = frozenset()
-    #: 이 루프의 주소 — ``"main"`` | ``"agent:<key>"``. 모니터가 보고를
-    #: **설치한 쪽으로** 보내려면 도구가 자기 주소를 알아야 한다. 루프
-    #: 상수라 캐시(위 docstring 의 "per-call-VARYING" 조건)에 안 걸린다.
+    #: 이 런의 소유자(`constants.run_owner`) — 루프의 주소(``"main"`` | ``"agent:<key>"`` | …), main 의 병렬 턴에
+    #: 속한 런은 그 턴 id(``t-N``, C8). 모니터·작업이 보고를 **설치한 쪽으로** 보내고, 확인 줄의 묻는 쪽과 계측 줄의
+    #: ``owner`` 가 이것이다. 확인 줄의 턴은 이 이름에서 나온다(`constants.turn_of` — 턴이 있는 런은 main 의 턴뿐이라
+    #: 소유자가 곧 그 턴이다). 런 상수라 캐시(위 docstring 의 "per-call-VARYING" 조건)에 안 걸린다.
     owner: str = "main"
     #: 모델이 **마지막 도구 결과를 받은 시각**을 돌려주는 콜러블 (v10.34.0,
     #: None = 아직 없음). 값이 아니라 콜러블인 이유: 호출마다 변하는 값을

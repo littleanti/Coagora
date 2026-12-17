@@ -24,14 +24,14 @@ class TestWithoutRegistry:
     def test_values_match_the_engines_none_branches(self):
         mb = Mailbox(None, "run:x")
         assert mb.arrivals("") == ()
-        assert mb.next_checkin_s(frozenset({"job:1"})) is None
-        assert mb.parked_debtors() == []
+        assert mb.next_checkin_s(frozenset({"job:1"}), "") is None
+        assert mb.parked_debtors("") == []
         assert (
             mb.wait(origin_turn="", stop_event=None, still_waiting=lambda: True)
             == "nothing"
         )
-        mb.cancel_checkin()
-        mb.arm_checkin(frozenset({"job:1"}))
+        mb.cancel_checkin("")
+        mb.arm_checkin(frozenset({"job:1"}), "")
         mb.drop()
         assert mb.has_inbox is False
 
@@ -56,13 +56,13 @@ class TestWithRegistry:
         ids = frozenset(
             {"job:1"}
         )  # 받아들일 때 읽은 대상(`WaitingOn.checkin_ids`) — 넘겨받아 다시 읽지 않는다
-        assert mb.next_checkin_s(ids) == 300
-        assert mb.parked_debtors() == ["agent:k"]
+        assert mb.next_checkin_s(ids, "") == 300
+        assert mb.parked_debtors("") == ["agent:k"]
         assert (
             mb.wait(origin_turn="t-3", stop_event=stop, still_waiting=still) == "mail"
         )
-        mb.cancel_checkin()
-        mb.arm_checkin(ids)
+        mb.cancel_checkin("")
+        mb.arm_checkin(ids, "")
         mb.drop()
         reg.arrivals_for.assert_called_once_with(
             "agent:a", waking_only=True, words=True, origin_turn=""
@@ -129,8 +129,8 @@ class TestEveryKindHasOne:
             "skill": ("Mailbox", "skill:s-1", True),
         }
         # 레지스트리는 포트를 만들 때의 슬롯 것 — 종전 엔진이 읽던 것과 같다
-        main.cancel_checkin()
-        skill.cancel_checkin()
+        main.cancel_checkin("")
+        skill.cancel_checkin("")
         assert [c.args for c in reg.cancel_checkin.call_args_list] == [
             ("main",),
             ("skill:s-1",),

@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import ClassVar
 
 from agent_cli import confirm, jobs
+from agent_cli.constants import turn_of
 from agent_cli.session_slots import get_job_registry
 from agent_cli.tools._confine import _unquoted_mask
 from agent_cli.tools.base import Tool
@@ -98,7 +99,8 @@ def confirm_dangerous(
     기록된다(v10.120.2 — 승인·거절 모두, 결과에 붙이는 건 tool_bridge 한 곳).
 
     확인은 번호 항목 ``c-N`` 이고 그 호출은 그 자리에서 기다린다(6d — `agent_cli.confirm`). ``owner``·``stopped`` 는
-    묻는 루프의 소유자와 그 런의 정지(`RunContext`) — 기다리는 동안 런이 멈추면 명령을 돌리지 않고 그 사실을 돌려준다.
+    묻는 런의 소유자(확인 줄의 턴도 여기서 — `constants.turn_of`)와 그 런의 정지(`RunContext`) — 기다리는 동안 런이
+    멈추면 명령을 돌리지 않고 그 사실을 돌려준다.
 
     `shell` 실행과 `monitor` **등록**이 공유한다 (v9.11.0). monitor 는 발화
     시점이 아니라 등록 시점에 이걸 부른다: 사람은 모니터를 거는 순간엔 있지만
@@ -148,8 +150,8 @@ def confirm_dangerous(
         ),
         owner=owner,
         stopped=stopped,
-        # 도구 경로는 런의 턴을 받지 않는다(`RunContext` 에 없다) — 턴 없는 확인 줄
-        origin_turn="",
+        # 확인 줄의 턴은 묻는 런의 소유자에서 — main 의 병렬 턴이면 그 턴, 아니면 턴 없음(C8)
+        origin_turn=turn_of(owner),
         command=cmd,
         danger_spans=_danger_spans(cmd),
     )

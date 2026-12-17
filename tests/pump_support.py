@@ -62,11 +62,21 @@ class FakeSurface:
         return self.swallow_errors
 
 
+def route_through(surface):
+    """펌프의 라우팅(``(text, item, origin_turn) -> bool``) 자리 — 직렬 펌프처럼 표면이 지금 쥔 정지 플래그로 표면에
+    넘긴다(`MainActor.route`)."""
+    return lambda text, item, origin_turn: surface.route(
+        text, item=item, stop=surface.bound_stop(), origin_turn=origin_turn
+    )
+
+
 class FakeRegistry:
     def __init__(self):
         self.ended: list[
             tuple
         ] = []  # run_ended 호출 (owner, activity — 그 런의 마지막 호출)
+        #: drop_mailbox 호출 — 닫힌 턴의 체크인 기억(병렬 턴)
+        self.dropped: list[str] = []
 
     def has_agent_work(self):
         return False
@@ -76,6 +86,10 @@ class FakeRegistry:
 
     def run_ended(self, owner, activity, *, stopped=False, origin_turn, **meta):
         self.ended.append((owner, activity))
+        return 0
+
+    def drop_mailbox(self, addr):
+        self.dropped.append(addr)
         return 0
 
 

@@ -434,9 +434,9 @@ class TestQueueAndRequest:
 
         q = MainInput()
         ref = media.MediaRef("a.png", "image/png", 1, "", 10, 10).to_dict()
-        item = q.enqueue(None, "look", media=[ref])
+        item = q.enqueue(None, "look", media=[ref], origin_turn="")
         assert item["media"] == [ref]
-        assert q.enqueue(None, "plain")["media"] == []
+        assert q.enqueue(None, "plain", origin_turn="")["media"] == []
         import threading
 
         start = MainLoop.start({"message": item}, threading.Event(), "")

@@ -48,6 +48,7 @@ import tempfile
 from pathlib import Path
 
 from agent_cli import confirm
+from agent_cli.constants import turn_of
 from agent_cli.tools._sensitive import sensitive_reason
 from agent_cli.tools.result import ToolResult
 
@@ -701,8 +702,8 @@ def guard(
     treatment the dangerous-keyword guard gives ``rm``. Omit it (write
     /edit_file) for a prompt-only dialog.
 
-    ``owner``·``stopped`` — 묻는 루프의 소유자와 그 런의 정지(`RunContext`, 6d). 확인을 기다리는 동안 런이 멈추면
-    그 호출은 돌지 않고 그 사실을 돌려준다."""
+    ``owner``·``stopped`` — 묻는 런의 소유자(확인 줄의 턴도 여기서 — `constants.turn_of`)와 그 런의 정지(`RunContext`,
+    6d). 확인을 기다리는 동안 런이 멈추면 그 호출은 돌지 않고 그 사실을 돌려준다."""
     if not enabled():
         return None
     root = workspace_root()
@@ -773,8 +774,8 @@ def guard(
         ),
         owner=owner,
         stopped=stopped,
-        # 도구 경로는 런의 턴을 받지 않는다(`RunContext` 에 없다) — 턴 없는 확인 줄
-        origin_turn="",
+        # 확인 줄의 턴은 묻는 런의 소유자에서 — main 의 병렬 턴이면 그 턴, 아니면 턴 없음(C8)
+        origin_turn=turn_of(owner),
         command=command,
         danger_spans=danger_spans,
     )

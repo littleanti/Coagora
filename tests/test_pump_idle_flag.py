@@ -36,7 +36,7 @@ def test_idle_stays_on_through_an_empty_poll_and_goes_off_for_an_item():
         seen.append(("run", mi.idle()))
         return SimpleNamespace(output="ok", success=True, waiting=False)
 
-    script = [lambda: None, lambda: mi.enqueue(None, "hello")]
+    script = [lambda: None, lambda: mi.enqueue(None, "hello", origin_turn="")]
     make_pump(main_input=mi, run_main=run_main, policy=_policy(mi, seen, script)).run()
     assert seen == [
         ("loop top", False),  # 첫 바퀴 — 아직 기다림에 들기 전

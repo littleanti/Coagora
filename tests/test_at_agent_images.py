@@ -132,8 +132,12 @@ class TestThreeWays:
 
     def test_in_place_wait(self, live):
         mi = MainInput(is_command=web_input_is_command)
-        mi.enqueue("c", f"@{live.key} look at this", media=[REF])
-        assert wait_for_human_words(mi, live.surface)(0) is False
+        mi.enqueue("c", f"@{live.key} look at this", media=[REF], origin_turn="")
+        # runtime 의 배선과 같이 — 펌프의 라우팅 자리에서 표면의 route 로
+        route = lambda text, item, origin_turn: live.surface.route(
+            text, item=item, stop=None, origin_turn=origin_turn
+        )
+        assert wait_for_human_words(mi, live.surface, route)(0, origin_turn="") is False
         assert wait_until(lambda: live.seen)
         assert live.seen[-1] == ("[user]: look at this", [REF])
 

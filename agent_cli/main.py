@@ -1424,9 +1424,8 @@ def run(
             surface=surface,
             policy=policy,
             on_mail_notice=_agent_mail_notice,
-            # 대기 중에 친 명령(`/stop` 등)은 그 자리에서 라우팅한다
-            on_wait_input=_terminal_steer_input(main_input, surface),
-            # 한가한 동안에도 친 줄을 읽는다 — main 이 결과를 낸 뒤에도 `/answer`·새 말을 받는다(6c)
+            # 친 줄을 읽는다 — 한가한 동안에도(main 이 결과를 낸 뒤에도 `/answer`·새 말, 6c), 제자리 대기 중에도(친
+            # 명령 `/stop` 등은 그 자리에서 라우팅한다)
             on_idle_input=lambda t: read_terminal_line(main_input, t),
         )
 
@@ -1458,7 +1457,9 @@ def run(
                 highlight=False,
                 soft_wrap=True,
             )
-        surface.query_id = main_input.enqueue(None, query, media=query_media)["id"]
+        surface.query_id = main_input.enqueue(
+            None, query, media=query_media, origin_turn=""
+        )["id"]
         warn_stuck = True
         # SIGTERM 은 main 상자를 닫는다(6d-3 — 웹의 닫기와 같은 길): main 이 멈추면 펌프가 돌아온다. 시한 안에 멈추지
         # 않으면 안전망이 `Terminated` 로 푼다
@@ -1674,34 +1675,6 @@ def _install_ctrl_c(surface, agent_registry, close):
     return signal.signal(signal.SIGINT, on_sigint)
 
 
-def _terminal_steer_input(main_input, surface):
-    """run: 제자리 대기를 깨울 사람 입력 (v10.141.0, docs/agent-engine/DESIGN.md §6) —
-    ``(timeout) -> bool``. main 앞에 이미 온 사람의 말(예약 발화 등)은 웹과 같은 규칙(`wait_for_human_words`)으로
-    보고, 터미널이면 그 사이 친 한 줄을 같은 판정으로: 명령이 아니면 main 앞에 넣고 참(꺼내는 것은 다음 턴 경계의
-    흡수다). 터미널이 아니면 줄 선 말만 본다.
-
-    친 줄은 `read_terminal_line` 하나로 읽는다 — 다른 스레드가 읽고 있으면 이번엔 읽지 않는다, 표준입력이 터미널이
-    아니면 줄 선 말만 본다.
-
-    친 줄도 main 앞에 넣는다(들어오는 문 하나 — 명령인가는 거기서 판정한다). 명령(``/stop agt-3`` 등)은 줄 선 것이든
-    친 것이든 그 자리에서 ``surface.route`` 하고
-    기다림을 깨우지 않는다 — 깨우면 main 이 "사용자가 썼다" 로 깨어 그 말이 없는 관찰을 읽는다(명령은 흡수 때
-    소비된다). 멈춘 에이전트의 회신이 따로 깨운다 (v10.148.0: 줄 선 명령도 — 종전엔 친 줄만)."""
-    from agent_cli.runtime import wait_for_human_words
-
-    queued = wait_for_human_words(main_input, surface)
-
-    def wait(timeout: float) -> bool:
-        if queued(0):
-            return True
-        took = read_terminal_line(main_input, timeout)
-        if took is None:
-            return queued(timeout)
-        return queued(0) if took else False
-
-    return wait
-
-
 def in_terminal_foreground() -> bool:
     """이 프로세스가 표준입력 터미널의 전경 프로세스 그룹인가 — 친 줄을 읽어도 커널이 세우지 않는가(v10.177.23).
 
@@ -1726,7 +1699,7 @@ def read_terminal_line(main_input, timeout: float) -> bool | None:
     지금 읽고 있다 — 같은 잠금(`interactive_lock`)을 못 잡으면 읽지 않는다(한 줄은 한 스레드만 읽는다) · 표준입력을 고를
     수 없다. 확인 명령(`/approve`·`/allow`·`/deny`)은 넣지 않고 이 자리에서 답이 된다(6d — 기다리는 호출이 막혀 있다).
     그 밖에 넣은 줄은 들어오는 문(`MainInput.enqueue`)이 명령인가를 판정한다 — 명령이 아닌 말은 언제나 main 의
-    요청이다(열린 질문·확인의 답으로 짐작하지 않는다). 부르는 자리: main 의 제자리 대기(`_terminal_steer_input`),
+    요청이다(열린 질문·확인의 답으로 짐작하지 않는다). 부르는 자리: main 의 제자리 대기(`runtime.wait_for_human_words`),
     `run` 이 한가한 동안(`pump.MainActor.take`), 스킬의 대기, 확인을 기다리는 호출(`ConfirmsMixin.ask_confirm`)."""
     if (
         not sys.stdin.isatty()
@@ -1752,7 +1725,7 @@ def read_terminal_line(main_input, timeout: float) -> bool | None:
             *answer_confirm_command(text, get_agent_registry(), "user")
         )
         return False
-    main_input.enqueue(None, text)
+    main_input.enqueue(None, text, origin_turn="")
     return True
 
 

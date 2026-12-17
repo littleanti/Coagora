@@ -37,7 +37,7 @@ def stack(tmp_path, clock):
     reg = ScheduleRegistry(tmp_path, clock=clock)
     reg.start = lambda: None
     reg.enqueue = lambda prompt, nickname, sid: server.main_input.enqueue(
-        None, prompt, nickname=nickname, src=schedule_addr(sid)
+        None, prompt, nickname=nickname, src=schedule_addr(sid), origin_turn=""
     )
     set_schedule_registry(reg)
     yield server, reg, TestClient(create_app(server), base_url="http://localhost")

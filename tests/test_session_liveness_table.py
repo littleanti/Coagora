@@ -90,7 +90,7 @@ def _session(tmp_path, fact: str):
     }
     post = mi.post
     if fact == "words":
-        mi.enqueue(None, "hello")
+        mi.enqueue(None, "hello", origin_turn="")
     elif fact == "waking_mail":
         post.deliver(E.notice("n-1", "job", "main", "done"))
     elif fact == "quiet_mail":

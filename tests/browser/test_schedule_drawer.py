@@ -43,7 +43,7 @@ def reg(stack, tmp_path, clock):
     r = ScheduleRegistry(tmp_path, clock=clock)
     r.start = lambda: None
     r.enqueue = lambda prompt, nickname, sid: stack.server.main_input.enqueue(
-        None, prompt, nickname=nickname, src=schedule_addr(sid)
+        None, prompt, nickname=nickname, src=schedule_addr(sid), origin_turn=""
     )
     r.on_change = stack.renderer.broadcast_schedules_changed
     set_schedule_registry(r)

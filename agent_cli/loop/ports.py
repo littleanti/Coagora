@@ -54,9 +54,9 @@ class LoopPorts:
     #: main 전용: ``(text, item, origin_turn) -> bool`` — 턴 경계에 흡수한 명령을 실행한다(그 런의 턴과 중단 핸들로,
     #: `pump.MainActor.route`). 다른 루프는 None
     route_message: Any
-    #: main 전용 (v10.120.0): ``(text, nickname) -> item`` — 입력 큐에 사람 요청 하나를
+    #: main 전용 (v10.120.0): ``(text, nickname, origin_turn) -> item`` — 입력 큐에 사람 요청 하나를
     #: 넣는다. 사람이 입력창에 친 메시지와 같은 길(다음 턴 경계 흡수 → ``u-N`` 장부)로
-    #: 가야 하는 하니스 쪽 입력이 쓴다: 제자리 고리 확인(StaleGuard)의 Hint.
+    #: 가야 하는 하니스 쪽 입력이 쓴다: 제자리 고리 확인(StaleGuard)의 Hint — 그것을 물은 런의 턴 앞으로.
     enqueue_user_message: Any
     #: 상주 에이전트 전용 (v10.1.0): 매 턴 꼬리에 실을 **동료 로스터**를 돌려주는
     #: 콜러블(``() -> str``). 종전엔 로스터가 런 시작에 한 번 시스템 프롬프트에

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from agent_cli import item_ids
 from agent_cli import render as render_surface
 from agent_cli.agent_icon import agent_display_name
-from agent_cli.constants import is_private_owner
+from agent_cli.constants import is_private_owner, run_owner
 from agent_cli.post.request_book import RowError
 from agent_cli.subagent.agent_mail import is_human_addr
 from agent_cli.subagent.question_port import QuestionPort
@@ -84,6 +84,15 @@ class QuestionsMixin:
     def open_human_questions(self) -> list[Question]:
         """열린 질문 — ❓ 트레이와 idle-reap 가드가 읽는다(주소는 전부 사람). 질문 줄의 ``meta`` 가 `Question` 이다."""
         return [r.meta for r in self._post.open_questions()]
+
+    def open_questions_of(self, owner: str) -> list[Question]:
+        """런의 소유자 ``owner`` 가 건 열린 질문, 연 순서 — 묻는 쪽의 주소와 질문 줄의 턴으로 가른다(`constants.run_owner`
+        — main 의 병렬 턴은 저마다 자기 턴 id, C8)."""
+        return [
+            r.meta
+            for r in self._post.open_questions()
+            if run_owner(r.src, r.origin_turn) == owner
+        ]
 
     def open_human_question_keys(self) -> list[str]:
         """사람 답을 기다리는 열린 질문의 asker — 종료 시 경고 표시용."""
@@ -290,6 +299,7 @@ class QuestionsMixin:
                 {"kind": kind, "re": q.id, "output": body, "todo": todo},
                 settles=q.id,
                 closes_as=closes_as,
+                origin_turn="",
             )
             return ""
         return self.request(

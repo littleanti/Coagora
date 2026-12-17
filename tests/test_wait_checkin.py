@@ -186,7 +186,7 @@ class TestArmAndFire:
         from agent_cli.session_slots import set_schedule_registry
 
         set_schedule_registry(SimpleNamespace(has_active_work=lambda: True))
-        assert Mailbox(get_agent_registry(), "main").wake_sources() == ["a schedule"]
+        assert Mailbox(get_agent_registry(), "main").wake_sources("") == ["a schedule"]
         assert checkin_ids("main") == frozenset()
         assert reg.next_checkin_s("main", checkin_ids("main")) is None
         assert (
@@ -472,6 +472,37 @@ class TestAgentLines:
         _fake_agent(reg, "b", state="busy", current_author="agent:a")
         (line,) = reg.checkin_agent_lines("main", {})[0]
         assert line == "agent:a (coder) · owes you a reply · itself waiting on b"
+
+    def test_main_parked_while_it_owes_the_agent_is_in_the_agents_checkin(
+        self, reg, jobs, monkeypatch
+    ):
+        """+pt.14: 에이전트가 main 의 회신을 기다리는데 main 이 빚진 채 제자리 `wait` 에 잠들어 있다 — 에이전트의
+        체크인이 발화하면 main 이 무엇을 기다리는지(작업·사람 질문) 적힌 줄과 함께 그 받은편지함에 배달된다. 종전엔
+        잠든 채무자 줄이 채무자를 에이전트로만 보고 키를 잘라(``"main".split(":", 1)[1]``) 직렬에서도 체크인이
+        IndexError 로 배달되지 않았다."""
+        _fake_agent(reg, "a", profile="coder")
+        reg.note_owes("main", "agent:a", "which file?", id="r-901", origin_turn="")
+        reg.mark_waiting("main")  # 받아들여진 `wait` — main 이 스스로 잠들었다
+        jobs.start("pytest -x tests/", owner="main")
+        qid, err = reg.register_question("main", "Which DB?")
+        assert not err
+        reg.arm_checkin("agent:a", checkin_ids("agent:a"))
+        timer = FakeTimer.made[-1]
+        asked = time.time()
+        with monkeypatch.context() as m:
+            m.setattr(time, "time", lambda: asked + 540)  # 9분 뒤에 발화한다
+            timer.fn(*timer.args)
+        (item,) = [
+            m for m in reg.queued_for("agent:a") if m.text.startswith("⏰ Check-in")
+        ]
+        assert item.text.splitlines()[1] == (
+            "main · owes you a reply · itself waiting on job #1 "
+            f'· blocked on question "{qid}" to the user, unanswered for 9m'
+        )
+        assert "may be stuck" not in item.text  # main 은 에이전트가 아니다
+        assert item.text.endswith(
+            "A question to the user is answered by the user, not by you."
+        )
 
     def test_wake_names(self):
         """기다림 줄에 쓰는 이름 — id 하나에 이름 하나."""

@@ -71,13 +71,16 @@ class MainInput:
         nickname=None,
         media: list[dict] | None = None,
         src: str | None = None,
+        origin_turn: str,
     ) -> dict:
         """사람의 말 하나를 상자 끝에 — 그 항목을 돌려준다. id 는 장부 형식(``u-N``, 세션 할당기 하나)이고 그 문자열이
         꼬리·`answers`·기록의 `request_id`·웹 취소까지 같다. ``src`` 는 봉투의 보낸 이 — 없으면 그 사람(`human_addr`),
         예약 발화는 ``schedule:<id>``(`constants.schedule_addr`). 명령인가는 여기서 한 번 판정해 봉투에 싣는다.
 
         그 말을 받을 턴의 소유자(봉투의 ``turn_owner``, F7 — D2)는 그 사람이다: 접속(``conn_id`` — 공정성은 접속 단위다, D4),
-        접속이 없으면 주소. ``src`` 가 주어진 말(예약 발화)은 사람의 것이 아니다 — 무소유(시스템 턴, D2-b).
+        접속이 없으면 주소. ``src`` 가 주어진 말(예약 발화)은 사람의 것이 아니다 — 무소유(시스템 턴, D2-b). ``origin_turn``
+        은 그 말을 받을 턴이 정해진 말(StaleGuard 의 Hint — 그것을 물은 런의 턴)이다 — 그 턴의 소유자가 받는다. 그런 턴이
+        없는 말(사람이 친 말·예약 발화·되돌아간 명령)은 "".
 
         글도 이미지도 없는 말(공백뿐인 글 포함)은 말이 아니다 — 넣지 않고 `EmptyWords`. main 앞에 서는 사람의 말은
         모두 이 문을 지난다."""
@@ -90,6 +93,7 @@ class MainInput:
             MAIN,
             text,
             turn_owner="" if src else (conn_id or human_addr(nickname)),
+            origin_turn=origin_turn,
             payload={
                 "conn_id": conn_id or "",
                 "nickname": nickname,
@@ -124,10 +128,10 @@ class MainInput:
         self._changed()
         return turn, intake_item(env)
 
-    def take_first_command(self) -> dict | None:
-        """맨 앞의 사람의 말이 명령이면(들어올 때의 판정) 꺼내 돌려준다, 아니면 None — main 이 제자리에서 기다리는
-        동안 줄 선 명령(``/stop`` 등)을 그 자리에서 라우팅하려고."""
-        first = next(iter(self.post.words(MAIN)), None)
+    def take_first_command(self, *, origin_turn: str) -> dict | None:
+        """``origin_turn`` 의 런이 받을 사람의 말(`PostOffice.words_for`) 가운데 맨 앞이 명령이면(들어올 때의 판정) 꺼내
+        돌려준다, 아니면 None — main 이 제자리에서 기다리는 동안 줄 선 명령(``/stop`` 등)을 그 자리에서 라우팅하려고."""
+        first = next(iter(self.post.words_for(MAIN, origin_turn=origin_turn)), None)
         if first is None or not first.payload.get(INPUT_IS_COMMAND):
             return None
         env = self.post.withdraw(MAIN, first.id)
@@ -136,12 +140,18 @@ class MainInput:
         self._changed()
         return self.item_of(env)
 
-    def take_command(self) -> dict | None:
-        """줄 선 사람의 말 가운데 처음 만나는 명령(들어올 때의 판정)을 꺼내 돌려준다, 없으면 None — 스킬 런이 제자리에서
-        기다리는 동안(6b) 그 앞의 보통의 말은 main 의 것이라 그대로 두고, 명령(`/answer`·`/close` 등)만 그 자리에서
-        라우팅하려고. main 의 제자리 대기는 `take_first_command`(맨 앞만 — 보통의 말이 main 을 깨운다)."""
+    def take_command(self, *, origin_turn: str) -> dict | None:
+        """``origin_turn`` 의 런이 받을 사람의 말(`PostOffice.words_for`) 가운데 처음 만나는 명령(들어올 때의 판정)을 꺼내
+        돌려준다, 없으면 None — 스킬 런이 제자리에서 기다리는 동안(6b) 그 앞의 보통의 말은 main 의 것이라 그대로 두고,
+        명령(`/answer`·`/close` 등)만 그 자리에서 라우팅하려고. main 의 제자리 대기는 `take_first_command`(맨 앞만 —
+        보통의 말이 main 을 깨운다)."""
         first = next(
-            (e for e in self.post.words(MAIN) if e.payload.get(INPUT_IS_COMMAND)), None
+            (
+                e
+                for e in self.post.words_for(MAIN, origin_turn=origin_turn)
+                if e.payload.get(INPUT_IS_COMMAND)
+            ),
+            None,
         )
         if first is None:
             return None
@@ -164,10 +174,10 @@ class MainInput:
 
     # ── 기다리기·묻기 ────────────────────────────────
 
-    def wait_for_arrival(self, timeout: float) -> bool:
-        """사람의 말이 줄 설 때까지만 기다린다 — 꺼내지 않는다. ``timeout`` 안에 왔거나 이미 있으면 True, 닫혔으면
-        False. 메일은 세지 않는다(메일은 메일함이 깨운다)."""
-        return self.post.wait_words(MAIN, timeout)
+    def wait_for_arrival(self, timeout: float, *, origin_turn: str) -> bool:
+        """``origin_turn`` 의 런이 받을 사람의 말(`PostOffice.words_for`)이 줄 설 때까지만 기다린다 — 꺼내지 않는다.
+        ``timeout`` 안에 왔거나 이미 있으면 True, 닫혔으면 False. 메일은 세지 않는다(메일은 메일함이 깨운다)."""
+        return self.post.wait_words(MAIN, timeout, origin_turn=origin_turn)
 
     def snapshot(self) -> list[dict]:
         """화면에 보일 대기열 — 줄 선 사람의 말, 선 순서."""

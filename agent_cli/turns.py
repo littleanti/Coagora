@@ -23,7 +23,8 @@ from agent_cli.post.office import PostOffice, Turn
 
 
 class TurnRegistry:
-    """``addr`` 상자의 턴 장부 — 열기(`open_next`)·닫기(`close`)·목록(`open_turns`)."""
+    """``addr`` 상자의 턴 장부 — 열기(`open_next`)·닫기(`close`)·목록(`open_turns`). 만들면 그 상자의 런은 모두 턴이다
+    (`PostOffice.use_turns`)."""
 
     def __init__(self, post: PostOffice, addr: str, *, max_concurrent: int) -> None:
         if max_concurrent < 1:
@@ -31,6 +32,7 @@ class TurnRegistry:
         self._post = post
         self._addr = addr
         self.max_concurrent = max_concurrent
+        post.use_turns(addr)
 
     def open_next(self, *, timeout: float | None):
         """다음 턴을 연다 — ``(Turn, 봉투)``: 어느 열린 턴에도 가지 않는 첫 깨우는 봉투와 그 소유자에게 연 턴(id 는

@@ -96,6 +96,8 @@ class PostOffice:
         self._open_turns: dict[str, str] = {}
         #: 다음 턴을 열 것을 기다리는 주소(`next_turn` 안) — 마지막 턴이 닫힐 때 한가해진다(`close_turn`)
         self._turn_waiting: set[str] = set()
+        #: 런이 모두 턴인 상자(`use_turns`) — 그 상자의 사람의 말은 턴 없는 런이 받지 않는다(`words_for`)
+        self._turn_boxes: set[str] = set()
 
     # ── 배달 ─────────────────────────────────────────
 
@@ -274,14 +276,17 @@ class PostOffice:
             self.cv.notify_all()
             return env
 
-    def wait_words(self, addr: str, timeout: float | None) -> bool:
-        """``addr`` 앞에 사람의 말이 줄 설 때까지 기다린다(꺼내지 않는다) — 있거나 ``timeout`` 안에 오면 True, 닫혔으면
-        False."""
+    def wait_words(self, addr: str, timeout: float | None, *, origin_turn: str) -> bool:
+        """``addr`` 앞에 ``origin_turn`` 의 런이 받을 사람의 말(`words_for`)이 줄 설 때까지 기다린다(꺼내지 않는다) —
+        있거나 ``timeout`` 안에 오면 True, 닫혔으면 False."""
         with self.cv:
-            box = self._box(addr)
+            self._box(addr)
             return (
                 self.cv.wait_for(
-                    lambda: addr in self._closed or bool(box.words()), timeout
+                    lambda: (
+                        addr in self._closed or bool(self._words_for(addr, origin_turn))
+                    ),
+                    timeout,
                 )
                 and addr not in self._closed
             )
@@ -530,6 +535,19 @@ class PostOffice:
         with self.cv:
             return self._box_or_empty(addr).words()
 
+    def words_for(self, addr: str, *, origin_turn: str) -> tuple[Envelope, ...]:
+        """``addr`` 앞에 줄 선 사람의 말 가운데 ``origin_turn`` 의 런이 받을 것 — 도착 순서. 열린 턴이면 그 소유자의 말
+        (`absorb` 와 같은 갈래 — 열린 턴이 아니면 `TurnError`). 턴 없는 런("")은 보통 전부지만, 런이 모두 턴인 상자
+        (`use_turns`)에서는 아무것도 받지 않는다 — 그 상자의 말은 모두 어느 소유자의 턴이 받는다(없으면 연다)."""
+        with self.cv:
+            return self._words_for(addr, origin_turn)
+
+    def use_turns(self, addr: str) -> None:
+        """``addr`` 의 런은 모두 턴이다(`turns.TurnRegistry` 가 그 상자를 맡을 때 세운다) — 그 상자의 사람의 말은 턴 없는
+        런(그 상자 밖의 런 — 에이전트의 스킬 대기 등)이 받지 않는다(`words_for`)."""
+        with self.cv:
+            self._turn_boxes.add(addr)
+
     def mail(self, addr: str) -> tuple[Envelope, ...]:
         with self.cv:
             return self._box_or_empty(addr).mail()
@@ -751,6 +769,14 @@ class PostOffice:
         if owner is None or self._open_turns.get(owner) != origin_turn:
             raise TurnError(f"{origin_turn}: not an open turn")
         return lambda env: self._owner_of(env) == owner
+
+    def _words_for(self, addr: str, origin_turn: str) -> tuple[Envelope, ...]:
+        """`words_for` 의 몸 — ``cv`` 를 쥔 채로 부른다."""
+        words = self._box_or_empty(addr).words()
+        if not origin_turn:
+            return () if addr in self._turn_boxes else words
+        claimed = self._claimed_by(origin_turn)
+        return tuple(e for e in words if claimed(e))
 
     def _deliver(self, env: Envelope) -> None:
         """검사를 마친 봉투를 넣는다(`_ensure_new` 뒤) — 닫는 법이 있으면 줄을 연다."""

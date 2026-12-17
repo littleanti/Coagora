@@ -134,7 +134,9 @@ def session(tmp_path):
             session=None,
             agent_registry=reg,
             mcp_manager=None,
-            enqueue_user_message=lambda text, nickname: queue.enqueue(None, text),
+            enqueue_user_message=lambda text, nickname, origin_turn: queue.enqueue(
+                None, text, origin_turn=origin_turn
+            ),
             route_message=lambda text, item, origin_turn: False,
             max_turns=30,
             max_depth=max_depth,
@@ -394,7 +396,9 @@ class TestWaitInPlaceWakes:
             holder["key"] = next(iter(s["reg"]._agents))
             # main 이 제자리 대기에 들어간 뒤 사람이 친다
             assert wait_until(lambda: main_waits_in_place(s["reg"]))
-            item = s["queue"].enqueue(None, "Skip tests/ — only src/ matters")
+            item = s["queue"].enqueue(
+                None, "Skip tests/ — only src/ matters", origin_turn=""
+            )
             holder["u"] = item["id"]
 
         t = threading.Thread(target=interject)
@@ -983,7 +987,7 @@ class TestNoHiddenSideEffects:
         reg._save_state = lambda: saves.append(1)  # type: ignore[method-assign]
         before = item_ids.next_id(item_ids.MAIL)
         assert reg.awaited_replies("main") == []
-        assert reg.question_port(None).awaited() == []
+        assert reg.question_port(None).awaited(origin_turn="") == []
         after = item_ids.next_id(item_ids.MAIL)
         assert (
             saves == [] and item_ids.number_of(after) == item_ids.number_of(before) + 1
@@ -992,12 +996,12 @@ class TestNoHiddenSideEffects:
 
     def test_input_queue_wait_for_arrival_does_not_dequeue(self):
         q = MainInput()
-        assert q.wait_for_arrival(0.01) is False
-        q.enqueue(None, "hello")
-        assert q.wait_for_arrival(0.01) is True
+        assert q.wait_for_arrival(0.01, origin_turn="") is False
+        q.enqueue(None, "hello", origin_turn="")
+        assert q.wait_for_arrival(0.01, origin_turn="") is True
         assert q.pending_count() == 1  # 꺼내지 않았다
         q.close()
-        assert q.wait_for_arrival(0.01) is False
+        assert q.wait_for_arrival(0.01, origin_turn="") is False
 
     def test_input_queue_wait_for_arrival_ignores_mail(self):
         from agent_cli.post import envelope as post_envelope
@@ -1006,7 +1010,7 @@ class TestNoHiddenSideEffects:
         q.post.deliver(
             post_envelope.notice("n-1", "job", "main", "done")
         )  # 메일은 세지 않는다
-        assert q.wait_for_arrival(0.01) is False
-        q.enqueue(None, "hello")
-        assert q.wait_for_arrival(0.01) is True
+        assert q.wait_for_arrival(0.01, origin_turn="") is False
+        q.enqueue(None, "hello", origin_turn="")
+        assert q.wait_for_arrival(0.01, origin_turn="") is True
         assert q.pending_count() == 1  # 꺼내지 않았다

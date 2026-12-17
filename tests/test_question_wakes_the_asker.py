@@ -312,8 +312,10 @@ def test_only_my_own_question_wakes_me_and_it_sets_no_timer(tmp_path):
         mine = wake_items("agent:n", agents=reg, with_schedule=False)
         assert mine == [(f"q:{qid}", f'your question "{qid}" to the user')]
         assert wake_items("agent:m", agents=reg, with_schedule=False) == []
-        assert reg.question_port("n").open_questions() == [(qid, "which directory?")]
-        assert reg.question_port("m").open_questions() == []
+        assert reg.question_port("n").open_questions(origin_turn="") == [
+            (qid, "which directory?")
+        ]
+        assert reg.question_port("m").open_questions(origin_turn="") == []
         assert WaitingOn(tuple(mine), ()).checkin_ids == frozenset()
         assert reg.next_checkin_s("agent:n", frozenset()) is None
     finally:

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from agent_cli import item_ids
+from agent_cli.constants import run_owner
 from agent_cli.subagent.run_agent import start_run
 from agent_cli.tools.result import ToolResult
 
@@ -157,8 +158,10 @@ def _agent_resume(registry, args: dict, *, caller, runtime) -> ToolResult:
 
 
 def _agent_status(registry, args: dict, *, caller, runtime) -> ToolResult:
+    # 묻는 쪽은 런의 소유자 — main 의 병렬 턴이면 그 턴이 기다리는 회신으로 넛지를 정한다(C8)
+    viewer = run_owner(caller.owner, caller.origin_turn)
     return ToolResult(
-        True, output=registry.format_status(args.get("key", ""), viewer=caller.owner)
+        True, output=registry.format_status(args.get("key", ""), viewer=viewer)
     )
 
 

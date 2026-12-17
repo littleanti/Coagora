@@ -240,46 +240,61 @@ def build_schedule_registry(session_dir=None):
     return registry
 
 
-def wait_for_human_words(main_input, surface):
-    """main 의 제자리 대기를 깨울 사람 입력 — ``(timeout) -> bool`` (v10.142.0, web 기본).
+def wait_for_human_words(main_input, surface, route, read_line=None):
+    """main 의 제자리 대기를 깨울 사람 입력 — ``(timeout, *, origin_turn) -> bool`` (v10.142.0).
 
-    main 앞에 사람의 말이 도착하면 깨우되, 맨 앞이 명령(들어올 때의 표시 — ``/stop agt-3`` 등)이면 그
-    자리에서 꺼내 말풍선을 내고(``surface.echo`` — 펌프가 연 차례·턴 경계와 같이 실행 앞에) 라우팅하고 깨우지
-    않는다: 줄에 둔 채 깨우면 main 이 "the user wrote to you" 관찰을 읽고 그 말은 다음 흡수의 라우팅이 삼켜, 말 없는
-    관찰만 남았다. 명령이 아닌 말(명령 모양의 경로 등)은 꺼내지 않고 깨운다.
-    CLI ``run`` 은 터미널에서 친 줄도 main 앞에 넣고 이것으로 읽는다(`main._terminal_steer_input`). 실행이 받지
-    않은 명령(문과 실행 사이에 같은 이름의 경로가 생겼다)은 사람의 말로 다시 넣고 깨운다."""
+    기다리는 런(``origin_turn`` — 턴 없는 직렬 런은 "")이 받을 사람의 말(`MainInput.wait_for_arrival` — 병렬 턴이면 그
+    턴 소유자의 말)이 도착하면 깨우되, 맨 앞이 명령(들어올 때의 표시 — ``/stop agt-3`` 등)이면 그 자리에서 꺼내
+    말풍선을 내고(``surface.echo`` — 펌프가 연 차례·턴 경계와 같이 실행 앞에) 그 턴 안에서 라우팅하고(`route_or_requeue`)
+    깨우지 않는다: 줄에 둔 채 깨우면 main 이 "the user wrote to you" 관찰을 읽고 그 말은 다음 흡수의 라우팅이 삼켜, 말
+    없는 관찰만 남았다. 명령이 아닌 말(명령 모양의 경로 등)은 꺼내지 않고 깨운다. 다른 소유자의 말은 보지 않는다 — 명령이든
+    아니든 그의 턴이 받는다(펌프가 연다). 실행이 받지 않은 명령(문과 실행 사이에 같은 이름의 경로가 생겼다)은 사람의 말로
+    다시 넣고 깨운다. ``route`` 는 펌프의 라우팅(``(text, item, origin_turn) -> bool`` — 그 턴의 정지 플래그로).
 
-    def wait(timeout: float) -> bool:
-        if not main_input.wait_for_arrival(timeout):
+    ``read_line`` 은 터미널에서 친 한 줄을 main 앞에 넣는 법(`main.read_terminal_line` — CLI ``run`` 만, 웹은 없다) —
+    친 줄도 들어오는 문 하나를 지나 같은 판정을 받는다. 다른 스레드가 읽고 있거나 표준입력이 터미널이 아니면(``None``)
+    줄 선 말만 본다."""
+
+    def queued(timeout: float, origin_turn: str) -> bool:
+        if not main_input.wait_for_arrival(timeout, origin_turn=origin_turn):
             return False
-        item = main_input.take_first_command()
+        item = main_input.take_first_command(origin_turn=origin_turn)
         if item is None:
             return True
         # 명령은 처리했다 — 기다림은 계속(멈춘 에이전트의 회신이 깨운다). 받지 않았으면 말로 되돌렸다 — 깨운다
-        return not route_or_requeue(main_input, surface, item)
+        return not route_or_requeue(
+            main_input, surface, route, item, origin_turn=origin_turn
+        )
+
+    def wait(timeout: float, *, origin_turn: str) -> bool:
+        if read_line is None:
+            return queued(timeout, origin_turn)
+        if queued(0, origin_turn):
+            return True
+        took = read_line(timeout)
+        if took is None:
+            return queued(timeout, origin_turn)
+        return queued(0, origin_turn) if took else False
 
     return wait
 
 
-def route_or_requeue(main_input, surface, item: dict) -> bool:
-    """대기 중 꺼낸 명령 하나 — 말풍선을 내고(``surface.echo``) 라우팅한다. 실행이 받지 않았으면(문과 실행 사이에 같은
+def route_or_requeue(
+    main_input, surface, route, item: dict, *, origin_turn: str
+) -> bool:
+    """대기 중 꺼낸 명령 하나 — 말풍선을 내고(``surface.echo``) 기다리는 런의 턴(``origin_turn``) 안에서 라우팅한다
+    (``route`` — 펌프의 것: 그 턴의 정지 플래그로, 직렬은 지금 런의 것). 실행이 받지 않았으면(문과 실행 사이에 같은
     이름의 경로가 생겼다) 사람의 말로 다시 넣는다: 문이 다시 판정해(이제 경로) 말로 선다. 상자 맨 앞에 되돌릴 길이 우편에
     없어 끝에 선다. 받았으면 참. main 의 제자리 대기와 스킬의 대기(`commands_during_nested_wait`)가 같이 쓴다."""
     surface.echo(item)
-    # 제자리 대기의 명령은 지금 건 중단 핸들(직렬은 그 런의 것)로, 턴 없이 — 소유자별 대기 입력은 아직 없다
-    if surface.route(
-        str(item.get("text") or ""),
-        item=item,
-        stop=surface.bound_stop(),
-        origin_turn="",
-    ):
+    if route(str(item.get("text") or ""), item, origin_turn):
         return True
     main_input.enqueue(
         item.get("conn_id") or None,
         str(item.get("text") or ""),
         nickname=item.get("nickname"),
         media=item.get("media") or None,
+        origin_turn="",
     )
     return False
 
@@ -551,7 +566,11 @@ def build_session_stores(
     schedules = build_schedule_registry(spec.session_dir)
     # 예약 발화는 사용자 요청처럼 main 앞 사람의 말로 들어온다 (docs/schedule/DESIGN.md §5·§6.3)
     schedules.enqueue = lambda prompt, nickname, schedule_id: main_input.enqueue(
-        None, prompt, nickname=nickname, src=schedule_addr(schedule_id)
+        None,
+        prompt,
+        nickname=nickname,
+        src=schedule_addr(schedule_id),
+        origin_turn="",
     )
     # 상자는 레지스트리보다 먼저 닫힌다 — 닫힌 상자로는 발화하지 않는다
     schedules.queue_closed = main_input.closed
@@ -607,23 +626,26 @@ def build_session_owners(
     return SessionOwners(agent_registry=registry, auditor=auditor)
 
 
-def commands_during_nested_wait(main_input, surface, read_line=None):
-    """스킬 런이 제자리에서 기다리는 동안(6b) 사람의 입력 — ``(timeout) -> bool``, 언제나 거짓(스킬을 깨우지 않는다).
+def commands_during_nested_wait(main_input, surface, route, read_line=None):
+    """스킬 런이 제자리에서 기다리는 동안(6b) 사람의 입력 — ``(timeout, *, origin_turn) -> bool``, 언제나 거짓(스킬을
+    깨우지 않는다).
 
     스킬은 main 의 차례 안에서 돈다 — main 은 바쁘고, main 앞의 말은 스킬이 끝난 뒤 main 이 읽는다. 그래서 기다리는
     동안 줄 선 명령(`/answer`·`/close`·`/stop` 등)만 부를 때마다 하나씩 그 자리에서 라우팅한다(`route_or_requeue` —
-    실행이 받지 않은 것은 main 의 말로 되돌린다) — 질문의 답은 그 길로 스킬의 상자에 든다. ``read_line`` 은 터미널에서 친 한 줄을 main 앞에 넣는 법(`main.read_terminal_line` — `run` 만, 웹은 없다):
-    스킬이 기다리는 동안 터미널을 읽는 것은 이것뿐이다."""
+    실행이 받지 않은 것은 main 의 말로 되돌린다) — 질문의 답은 그 길로 스킬의 상자에 든다. 스킬 런의 턴(``origin_turn``
+    — 부른 런의 것)이 받을 명령만이다(`MainInput.take_command`): 병렬 턴이면 그 턴 소유자의 명령, 다른 소유자의 명령은
+    그의 턴이 받는다. 턴 없는 런(에이전트 안의 스킬)은 런이 모두 턴인 상자에서 아무 명령도 받지 않는다. ``route`` 는
+    펌프의 라우팅(`wait_for_human_words` 와 같다). ``read_line`` 은 터미널에서 친 한 줄을 main 앞에 넣는 법
+    (`main.read_terminal_line` — `run` 만, 웹은 없다): 스킬이 기다리는 동안 터미널을 읽는 것은 이것뿐이다."""
 
-    def wait(timeout: float) -> bool:
+    def wait(timeout: float, *, origin_turn: str) -> bool:
         if read_line is not None:
             read_line(timeout)
         # 한 번에 하나 — 되돌린 말이 아직 명령으로 판정되면(실행만 거절했다) 같은 부름 안에서 다시 꺼내지 않게
-        item = main_input.take_command()
+        item = main_input.take_command(origin_turn=origin_turn)
         if item is not None:
-            route_or_requeue(
-                main_input, surface, item
-            )  # 되돌린 말은 main 의 것 — 스킬을 깨우지 않는다
+            # 되돌린 말은 main 의 것 — 스킬을 깨우지 않는다
+            route_or_requeue(main_input, surface, route, item, origin_turn=origin_turn)
         return False
 
     return wait
@@ -637,15 +659,14 @@ def wire_session(
     surface,
     policy,
     on_mail_notice=None,
-    on_wait_input=None,
     on_idle_input=None,
 ) -> WiredSession:
     """메일 복원·자동 스폰(`wire_agent_mail`) → `MainLoop` → 펌프 액터 → 예약 스레드.
     **소비자를 다 세운 뒤에 생산자를 켠다** 가 이 함수 하나에서 보장된다 — 도중에
     죽으면 예약은 켜지지 않는다. ``surface``·``policy`` 는 호스트의 것(펌프 표면·수명),
     ``on_mail_notice`` 는 main 이 바쁠 때의 메일 알림(run 만 — web 은 대기열이 그 자리),
-    ``on_wait_input`` 은 제자리 대기를 깨울 사람 입력을 기다리는 법(없으면 main 앞 사람의 말 — run 은
-    터미널 줄도). 사람의 말은 ``stores.main_input`` 이다. 펌프 액터는 ``spec.parallel_turns`` 가 고른다."""
+    ``on_idle_input`` 은 터미널에서 친 한 줄을 main 앞에 넣는 법(run 만) — 한가한 펌프와 제자리 대기(main·스킬)가
+    읽는다. 사람의 말은 ``stores.main_input`` 이다. 펌프 액터는 ``spec.parallel_turns`` 가 고른다."""
     from agent_cli.pump import MainActor, PumpDeps, TurnsActor
 
     registry = owners.agent_registry
@@ -664,21 +685,26 @@ def wire_session(
     revived, auto = wire_agent_mail(
         registry, on_mail_notice=on_mail_notice, parent_ctx=spec.ctx
     )
+
+    def route(text: str, item: dict | None, origin_turn: str) -> bool:
+        # 펌프는 아래서 만들어지므로 호출 시점에 푼다 — 런 도중의 명령은 그 턴의 정지 플래그로(`pump.route`)
+        return pump.route(text, item, origin_turn)
+
     # main 루프의 종류 (v10.87.0) — 세션에 하나. 런 도중 주입: 사람의 말·예약 발화가 다음 턴
-    # 경계에 요청으로 합류한다(펌프는 아래서 만들어지므로 라우팅은 호출 시점에 푸는 콜러블).
+    # 경계에 요청으로 합류한다.
     main_kind = MainLoop(
         binding=spec.binding,
         ctx=spec.ctx,
         session=spec.session,
         agent_registry=registry,
         mcp_manager=spec.mcp_manager,
-        enqueue_user_message=lambda text, nickname: main_input.enqueue(
-            None, text, nickname=nickname
+        enqueue_user_message=lambda text, nickname, origin_turn: main_input.enqueue(
+            None, text, nickname=nickname, origin_turn=origin_turn
         ),
-        route_message=lambda text, item, origin_turn: pump.route(
-            text, item, origin_turn
+        route_message=route,
+        wait_for_user_input=wait_for_human_words(
+            main_input, surface, route, read_line=on_idle_input
         ),
-        wait_for_user_input=on_wait_input or wait_for_human_words(main_input, surface),
         session_closed=main_input.closed,
         max_turns=spec.max_turns,
         max_depth=spec.max_depth,
@@ -703,7 +729,7 @@ def wire_session(
     )
     # 스킬 런의 제자리 대기가 사람의 명령을 받는 길 (6b) — 펌프와 같은 표면으로 라우팅한다
     set_nested_wait_input(
-        commands_during_nested_wait(main_input, surface, read_line=on_idle_input)
+        commands_during_nested_wait(main_input, surface, route, read_line=on_idle_input)
     )
     # 확인을 기다리는 호출이 터미널을 읽는 길 (6d) — 읽기만 한다: 확인 명령은 읽는 그 자리(`main.read_terminal_line`)에서
     # 답이 되고, 그 밖의 말은 main 앞에 선다. 웹은 None(답은 웹 문이 받는다)
@@ -850,9 +876,9 @@ class MainLoop(LoopKind):
         route_message,
         wait_for_user_input=None,
     ) -> LoopPorts:
-        """``wait_for_user_input`` (v10.141.0): ``(timeout) -> bool`` — 사람 입력이 도착했는가
-        (꺼내지 않는다; 호스트의 것 — web 은 main 앞 사람의 말, run 은 터미널 줄 + 그것). 기다리는
-        회신을 둔 제자리 `wait` 를 사람의 말이 깨운다."""
+        """``wait_for_user_input`` (v10.141.0): ``(timeout, *, origin_turn) -> bool`` — 기다리는 런의 턴이 받을 사람
+        입력이 도착했는가(꺼내지 않는다; `wait_for_human_words` — run 은 터미널 줄도). 기다리는 회신을 둔 제자리
+        `wait` 를 사람의 말이 깨운다."""
         return LoopPorts(
             owner="main",
             questions=_main_questions(agent_registry),

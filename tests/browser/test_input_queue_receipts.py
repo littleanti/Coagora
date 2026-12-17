@@ -42,6 +42,7 @@ def _wait_in_place(stack, routed: list):
     라우팅은 대역: 받은 글을 적고 처리했다고 답한다."""
     from agent_cli.runtime import wait_for_human_words
     from agent_cli.web.surface import WebSurface
+    from tests.pump_support import route_through
 
     surface = WebSurface(
         renderer=stack.renderer,
@@ -50,7 +51,10 @@ def _wait_in_place(stack, routed: list):
         binding=None,
         dispatch=lambda text, stop, item, origin_turn: routed.append(text) or True,
     )
-    return wait_for_human_words(stack.server.main_input, surface)
+    wait = wait_for_human_words(
+        stack.server.main_input, surface, route_through(surface)
+    )
+    return lambda timeout: wait(timeout, origin_turn="")
 
 
 def _busy_page(stack, page):

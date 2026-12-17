@@ -53,8 +53,8 @@ class TestOneItem:
         """v10.77.0: main 런의 끝도 레지스트리의 `run_ended` 한 곳으로(상주와 같은 판정 자리). `wait` 는 런의 끝이
         아니다(5c-1) — 넘길 표시가 없다."""
         q = MainInput()
-        q.enqueue(None, "a", nickname="dj")
-        q.enqueue(None, "b", nickname="dj")
+        q.enqueue(None, "a", nickname="dj", origin_turn="")
+        q.enqueue(None, "b", nickname="dj", origin_turn="")
         reg = FakeRegistry()
         outs = iter([ToolResult(True, output="x"), ToolResult(True, output="y")])
 
@@ -64,7 +64,7 @@ class TestOneItem:
 
     def test_order_of_surface_calls_around_a_run(self):
         q = MainInput()
-        q.enqueue(None, "hi", nickname="dj")
+        q.enqueue(None, "hi", nickname="dj", origin_turn="")
         surface = FakeSurface()
         reg = FakeRegistry()
         seen = []
@@ -103,7 +103,7 @@ class TestOneItem:
 
     def test_quiet_policy_ends_after_the_queue_drains(self):
         q = MainInput()
-        q.enqueue(None, "hi")
+        q.enqueue(None, "hi", origin_turn="")
         done = run_pump_in_thread(make_pump(main_input=q, run_main=lambda r: None))
         assert done.wait(2.0)
 
@@ -117,7 +117,7 @@ class TestOneItem:
 
     def test_routed_command_opens_no_run_but_still_closes_the_turn(self):
         q = MainInput(is_command=_SLASH)
-        q.enqueue(None, "/skill x")
+        q.enqueue(None, "/skill x", origin_turn="")
         surface = FakeSurface(routed={"/skill x"})
         run_main = MagicMock()
         make_pump(main_input=q, run_main=run_main, surface=surface).run()
@@ -158,7 +158,7 @@ class TestMailRun:
         읽는다(이 대역 런은 흡수하지 않으므로 다음 런을 연다)."""
         mi = MainInput()
         _mail(mi)
-        mi.enqueue(None, "hi", nickname="dj")
+        mi.enqueue(None, "hi", nickname="dj", origin_turn="")
         seen = []
 
         def run_main(req):
@@ -201,7 +201,7 @@ class TestMailRun:
         """런 도중 턴 경계가 흡수한 명령(`LoopPorts.route_message`)은 그 런의 정지 플래그로 간다 — 명령이 띄운 런
         (`/skill`·`@agent`)이 그 런과 함께 멈춘다."""
         q = MainInput()
-        q.enqueue(None, "hi", nickname="dj")
+        q.enqueue(None, "hi", nickname="dj", origin_turn="")
         surface = FakeSurface(routed={"/x"})
         seen: dict = {}
 
@@ -220,7 +220,7 @@ class TestMailRun:
 class TestFailurePolicy:
     def test_run_failed_false_propagates(self):
         q = MainInput()
-        q.enqueue(None, "hi")
+        q.enqueue(None, "hi", origin_turn="")
         surface = FakeSurface(swallow_errors=False)
 
         def boom(req):
@@ -241,7 +241,7 @@ class TestFailurePolicy:
         알림이 ``_run_main`` 안에서 돌던 자리와 같다). 예외로 끝난 차례도 끝 정리를 한다(v10.156.0 — 실패한
         런처럼, `run_failed` 뒤에)."""
         q = MainInput()
-        q.enqueue(None, "hi")
+        q.enqueue(None, "hi", origin_turn="")
         surface = FakeSurface(swallow_errors=True, fail_on_start=True)
         run_main = MagicMock()
         make_pump(main_input=q, run_main=run_main, surface=surface).run()
@@ -258,8 +258,8 @@ class TestFailurePolicy:
         """명령 라우팅의 예외도 런의 예외처럼 ``run_failed`` 로 — web 은 화면에 알리고 다음 말을 받는다(워커가 죽으면
         대기열만 쌓인다), 런은 열리지 않는다."""
         q = MainInput(is_command=_SLASH)
-        q.enqueue(None, "/bad x")
-        q.enqueue(None, "good")
+        q.enqueue(None, "/bad x", origin_turn="")
+        q.enqueue(None, "good", origin_turn="")
         surface = FakeSurface(swallow_errors=True, fail_on_route={"/bad x"})
         seen = []
         make_pump(
@@ -273,7 +273,7 @@ class TestFailurePolicy:
 
     def test_a_route_that_raises_propagates_on_the_run_surface(self):
         q = MainInput(is_command=_SLASH)
-        q.enqueue(None, "/bad x")
+        q.enqueue(None, "/bad x", origin_turn="")
         surface = FakeSurface(swallow_errors=False, fail_on_route={"/bad x"})
         with pytest.raises(RuntimeError, match="route failed"):
             make_pump(main_input=q, run_main=MagicMock(), surface=surface).run()
@@ -282,15 +282,15 @@ class TestFailurePolicy:
 
     def test_routed_command_does_not_announce_a_run(self):
         q = MainInput(is_command=_SLASH)
-        q.enqueue(None, "/skill x")
+        q.enqueue(None, "/skill x", origin_turn="")
         surface = FakeSurface(routed={"/skill x"})
         make_pump(main_input=q, run_main=MagicMock(), surface=surface).run()
         assert "run_starting" not in [c[0] for c in surface.calls]
 
     def test_run_failed_true_continues_with_the_next_item(self):
         q = MainInput()
-        q.enqueue(None, "bad")
-        q.enqueue(None, "good")
+        q.enqueue(None, "bad", origin_turn="")
+        q.enqueue(None, "good", origin_turn="")
         surface = FakeSurface(swallow_errors=True)
         seen = []
 
@@ -337,7 +337,7 @@ class TestQuietPolicy:
         assert not self._policy(monitors=live)[0].should_stop()
         assert not self._policy(schedules=live)[0].should_stop()
         policy, q = self._policy()
-        q.enqueue(None, "x")
+        q.enqueue(None, "x", origin_turn="")
         assert not policy.should_stop()
 
     def test_schedule_wait_is_announced_once_and_resets(self):
@@ -653,7 +653,7 @@ class TestQuietPolicyWaitNotice:
     def test_queue_or_agent_activity_is_not_a_wait(self):
         waits: list[str] = []
         q = MainInput()
-        q.enqueue(None, "x")
+        q.enqueue(None, "x", origin_turn="")
         policy = QuietPolicy(
             main_input=q,
             agent_registry=MagicMock(

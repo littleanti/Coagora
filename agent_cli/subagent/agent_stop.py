@@ -371,7 +371,8 @@ def close_debts_owed_to(registry, tm, label: str) -> None:
                     "notice": True,
                     "ledger": "none",
                     "wakes_main": False,
-                }
+                },
+                origin_turn="",
             )
             continue
         peer = registry.get(row.dst.removeprefix("agent:"))

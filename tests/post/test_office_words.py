@@ -12,7 +12,7 @@ from agent_cli.post.request_book import RowError
 
 
 def _words(i: int, text: str = "hi") -> E.Envelope:
-    return E.words(f"u-{i}", "user:dj", "main", text)
+    return E.words(f"u-{i}", "user:dj", "main", text, origin_turn="")
 
 
 def _mail(i: int, *, wakes: bool = True) -> E.Envelope:
@@ -97,7 +97,7 @@ class TestWaitToOpen:
         po.close("main")
         assert po.next_run("main", timeout=0) is CLOSED
         assert [e.id for e in po.queued("main")] == ["u-1", "n-2"]
-        assert not po.wait_words("main", 0)
+        assert not po.wait_words("main", 0, origin_turn="")
 
     def test_idle_stays_through_a_timeout_and_goes_off_when_something_opens(self):
         po = PostOffice()

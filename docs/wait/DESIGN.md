@@ -310,6 +310,7 @@ float 하나 — 락 없는 근사값). "step" 은 컨텍스트 기록 하나(�
 | 사람 질문에 막힘 | `agent:n (reviewer) · owes you a reply · itself waiting on job #1 · blocked on question q-3 to the user, unanswered for 9m` |
 | 사람 질문에만 막힘(6a) | `agent:n (reviewer) · owes you a reply · blocked on question "q-3" to the user, unanswered for 5m` — 그가 기다리는 이름이 없어 "itself waiting on" 이 빠진다 |
 | main 이 회신을 빚짐(기다리는 쪽이 에이전트) | `main · owes you a reply` — 에이전트가 아니라 걸음 수·일감·kill 안내가 없다 |
+| main 이 회신을 빚진 채 스스로 잠듦(제자리 `wait`) | `main · owes you a reply · itself waiting on job #1` — 에이전트의 잠든 채무자 줄과 같은 꼴(기다리는 것의 이름, 그가 건 사람 질문이면 `· blocked on question …`)이되 kill 안내는 없다. main 의 병렬 턴도 `main` 이다(+pt.14 — 종전엔 이 줄을 만들다 체크인이 배달되지 않았다) |
 | main 이 내 요청을 아직 집지 않음 | `main · has your request queued` — main 이 일하는 중이거나 기다리는 중이다. 그 봉투가 main 을 깨운다 |
 
 "내 요청을 처리 중"·"대기열" 은 그 런·받은편지함이 내 요청 중 아직 회신이 가지 않은 것을 들고 있을 때만이다

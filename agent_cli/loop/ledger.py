@@ -182,12 +182,12 @@ class Ledger:
         return open_debts(self._port, origin_turn=self._origin_turn)
 
     def awaited(self) -> list[dict]:
-        """보내 놓고 아직 받지 못한 회신 ``[{"id", "from", "text"}]`` — 빚과 같은 질문 포트로
+        """이 런이 보내 놓고 아직 받지 못한 회신 ``[{"id", "from", "text"}]`` — 빚과 같은 질문 포트로, 같은 턴으로
         읽는다. 포트가 없거나 깨지면 빈 목록."""
         return self._from_port("awaited")
 
     def questions_block(self, *, can_wait: bool) -> str:
-        """``## Your open questions`` (6a) — 이 주체가 사람에게 건 열린 질문, 연 순서. 없으면 빈 문자열. 머리가
+        """``## Your open questions`` (6a) — 이 런이 사람에게 건 열린 질문, 연 순서. 없으면 빈 문자열. 머리가
         `wait` 를 말하므로 `wait` 가 있는 루프에만(``can_wait`` — `block` 의 꼬리말과 같은 조건)."""
         questions = self._from_port("open_questions") if can_wait else []
         if not questions:
@@ -196,10 +196,11 @@ class Ledger:
         return "\n".join([OPEN_QUESTIONS_HEAD, *lines])
 
     def _from_port(self, name: str) -> list:
-        """질문 포트의 목록 하나 — 포트가 없거나, 그 이름이 없거나, 깨지면 빈 목록."""
+        """질문 포트의 목록 하나 — 이 런의 턴으로 묻는다(`bind_questions`). 포트가 없거나, 그 이름이 없거나, 깨지면 빈
+        목록."""
         fn = getattr(self._port, name, None) if self._port is not None else None
         try:
-            return list(fn()) if callable(fn) else []
+            return list(fn(origin_turn=self._origin_turn)) if callable(fn) else []
         except Exception:
             return []
 

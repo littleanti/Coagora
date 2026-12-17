@@ -88,7 +88,7 @@ def reg(tmp_path, slots):
 
 
 # 봉투
-W = lambda i: E.words(f"u-{i}", "user:dj", "main", f"w{i}")
+W = lambda i: E.words(f"u-{i}", "user:dj", "main", f"w{i}", origin_turn="")
 N = lambda i: E.notice(f"n-{i}", "job", "main", "done")
 Q = lambda i: E.reply(f"n-{i}", "agent:b", "main", "x", re="r-0", wakes=False)
 H = lambda i: E.human(f"u-{i}", "user:dj", A, f"h{i}")
@@ -144,7 +144,7 @@ class TestMainInPlaceWake:
     def test_words_wake_it_as_input_not_mail(self, reg):
         """기다리는 도중 온 사람의 말은 ``wait_input`` 이 맡는다 — 줄 선 명령을 그 자리에서 라우팅하려고."""
         reg._post.deliver(W(1))
-        mb = _mailbox("main", reg, wait_input=lambda timeout: True)
+        mb = _mailbox("main", reg, wait_input=lambda timeout, *, origin_turn: True)
         why = mb.wait(
             origin_turn="", stop_event=threading.Event(), still_waiting=lambda: True
         )
@@ -152,7 +152,7 @@ class TestMainInPlaceWake:
 
     def test_a_quiet_reply_does_not_wake_it(self, reg):  # 5b: 깨우는 봉투만
         reg._post.deliver(Q(1))
-        mb = _mailbox("main", reg, wait_input=lambda timeout: False)
+        mb = _mailbox("main", reg, wait_input=lambda timeout, *, origin_turn: False)
         # 기다릴 것이 없다고 답한다 — 깨우지 않는 회신은 도착분이 아니므로 "nothing" 으로 돌아온다(막히지 않는다)
         why = mb.wait(
             origin_turn="", stop_event=threading.Event(), still_waiting=lambda: False
@@ -268,7 +268,7 @@ def test_wakers(slots, name, owner, facts, schedule_on, sources, ids):
     set_agent_registry(agents)
     if schedule_on:
         set_schedule_registry(SimpleNamespace(has_active_work=lambda: True))
-    assert _mailbox(owner, agents).wake_sources() == sources
+    assert _mailbox(owner, agents).wake_sources("") == sources
     assert (
         checkin_ids(owner, agents) == ids
     )  # 받아들여진 `wait` 의 체크인 대상(`WaitingOn.checkin_ids`)

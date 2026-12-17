@@ -32,7 +32,7 @@ def _state(po: PostOffice, addr: str) -> tuple:
 
 
 # main 의 봉투
-W = lambda i: E.words(f"u-{i}", "user:dj", "main", f"w{i}")
+W = lambda i: E.words(f"u-{i}", "user:dj", "main", f"w{i}", origin_turn="")
 N = lambda i: E.notice(f"n-{i}", "job", "main", "done")  # 깨운다
 Q = lambda i: E.reply(f"n-{i}", "agent:a", "main", "x", re="r-0", wakes=False)
 # 에이전트 앞 봉투

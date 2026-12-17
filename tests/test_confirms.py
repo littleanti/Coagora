@@ -524,3 +524,90 @@ def test_a_confirm_cut_off_by_the_stop_is_a_stopped_result(
     assert r.error == (
         "This run was stopped while this call was waiting for approval [c-1] — it did not run."
     )
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("shell", {"command": "rm -rf build"}),
+        ("shell", {"command": "rm -rf build", "background": True}),
+        ("shell", {"command": "echo hi > {secret}"}),
+        ("write_file", {"path": "{secret}", "content": "x"}),
+        (
+            "edit_file",
+            {"path": "{secret}", "op": "replace", "pos": "1#zz", "lines": ["j"]},
+        ),
+        ("read_file", {"path": "{secret}"}),
+        ("view_image", {"path": "{secret}"}),
+        ("fetch", {"url": "http://example.test/", "download_to": "{secret}"}),
+        ("monitor", {"mode": "add", "command": "rm -rf build"}),
+    ],
+)
+def test_a_tool_confirm_carries_the_runs_owner_and_turn(
+    tool, args, monkeypatch, tmp_path
+):
+    """+pt.14 (C8): 도구가 여는 확인은 그 호출의 런의 소유자(`RunContext.owner`)를 싣고 턴은 그 소유자에서 나온다
+    (`constants.turn_of`) — main 의 병렬 턴이면 둘 다 그 턴 id 라 확인 줄이 그 턴의 것이 된다."""
+    from agent_cli.monitor.registry import MonitorRegistry
+    from agent_cli.tools.base import RunContext
+    from agent_cli.tools.registry import TOOLS
+    from tests.confirm_support import answer_confirms
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    secret = tmp_path / ".ssh" / "id_rsa"
+    secret.parent.mkdir()
+    secret.write_text("k")
+    monkeypatch.chdir(ws)
+    monkeypatch.setenv("AGENT_CLI_WORKSPACE_CONFINE", "1")
+    monkeypatch.setenv("AGENT_CLI_DANGEROUS_SHELL_CONFIRM", "1")
+    monkeypatch.setattr(_confine, "temp_targets_only", lambda c, k: False)
+    monkeypatch.setattr(shell, "_session_allowlist", set())
+    monitors = MonitorRegistry()
+    session_slots.set_monitor_registry(monitors)
+    asked = answer_confirms(monkeypatch, "deny")
+    args = {
+        k: v.format(secret=secret) if isinstance(v, str) else v for k, v in args.items()
+    }
+    try:
+        r = TOOLS[tool].run(
+            args,
+            ctx=RunContext(owner="t-4", stopped=lambda: False),
+        )
+    finally:
+        session_slots.set_monitor_registry(None)
+        monitors.stop()
+    assert not r.success
+    assert [(a.owner, a.origin_turn) for a in asked] == [("t-4", "t-4")]
+
+
+def test_a_skill_runs_tool_confirm_is_its_callers_turn(monkeypatch, tmp_path):
+    """+pt.14: 스킬 런의 소유자는 부른 턴이다(포트의 주인이 호출자) — 묶음 편집(`dispatch_edit_batch`)과 browser 의
+    로컬 파일 확인도 그 턴으로 묻는다."""
+    from dataclasses import replace
+
+    from agent_cli.loop.state import LoopState
+    from agent_cli.loop.tool_bridge import ToolBridge
+    from agent_cli.tools.base import RunContext
+    from agent_cli.tools.browser_tool import BrowserTool
+    from tests.confirm_support import answer_confirms
+    from tests.loopkit import make_config
+
+    monkeypatch.setenv("AGENT_CLI_WORKSPACE_CONFINE", "1")
+    asked = answer_confirms(monkeypatch, "deny", "deny")
+    secret = tmp_path / ".ssh" / "id_rsa"
+    secret.parent.mkdir()
+    secret.write_text("a\nb\n")
+    bridge = ToolBridge(
+        replace(make_config(), origin_turn="t-4"), LoopState(), ctx=None, provider=None
+    )
+    edits = [
+        {"op": "replace", "pos": "1#zz", "lines": ["A"]},
+        {"op": "replace", "pos": "2#zz", "lines": ["B"]},
+    ]
+    result, _parts = bridge.dispatch_edit_batch(str(secret), edits)
+    assert not result.success
+    BrowserTool._local_target(
+        str(secret), RunContext(owner="t-4", stopped=lambda: False)
+    )
+    assert [(a.owner, a.origin_turn) for a in asked] == [("t-4", "t-4")] * 2

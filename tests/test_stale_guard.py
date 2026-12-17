@@ -386,8 +386,8 @@ def _failures(ctx) -> list[dict]:
 def _main_ports(q: MainInput):
     return make_ports(
         inbox=lambda: [intake_item(e) for e in q.post.absorb("main")],
-        enqueue_user_message=lambda text, nickname: q.enqueue(
-            None, text, nickname=nickname
+        enqueue_user_message=lambda text, nickname, origin_turn: q.enqueue(
+            None, text, nickname=nickname, origin_turn=origin_turn
         ),
     )
 
@@ -611,6 +611,75 @@ class TestWebMain:
             origin_turn="t-6",
         )
         assert asked.call_args.kwargs["origin_turn"] == "t-6"
+        # +pt.14 (C8): 묻는 쪽은 런의 소유자 — main 의 턴이면 그 턴
+        assert asked.call_args.kwargs["owner"] == "t-6"
+
+    def test_the_hint_goes_to_the_turn_that_asked(
+        self, web, caps, tmp_path, monkeypatch
+    ):
+        """+pt.14: Continue 에 남긴 말(Hint)은 그것을 물은 런의 턴 앞으로 선다 — 그 턴의 경계가 흡수한다."""
+        monkeypatch.setattr(
+            confirm,
+            "ask_person",
+            lambda *a, **k: (
+                "c-1",
+                confirm.Decision("approve", "read the WAL file instead", "user:dj"),
+            ),
+        )
+        hints: list = []
+        provider = MagicMock()
+        provider.call.side_effect = [_shell(i) for i in range(1, 8)] + [_complete()]
+        run_loop(
+            ports=make_ports(
+                inbox=list,
+                enqueue_user_message=lambda text, nickname, origin_turn: hints.append(
+                    (text, nickname, origin_turn)
+                ),
+            ),
+            query="count",
+            provider=provider,
+            capabilities=caps,
+            model="m",
+            ctx=ContextManager(session_dir=tmp_path / "s"),
+            max_turns=20,
+            origin_turn="t-6",
+        )
+        assert hints == [("read the WAL file instead", "dj", "t-6")]
+
+    @pytest.mark.parametrize(("owner", "fires"), [("t-6", 0), ("t-7", 1)])
+    def test_only_the_turns_own_work_is_not_a_loop(
+        self, web, caps, tmp_path, monkeypatch, owner, fires
+    ):
+        """+pt.14 (C8): 작업을 기다리며 같은 것을 다시 보는 것은 고리가 아니다 — 그 작업이 이 런의 것일 때만(런의 소유자 —
+        main 의 턴이면 그 턴). 다른 턴의 작업은 이 턴의 제자리 고리를 풀지 않는다."""
+        from types import SimpleNamespace
+
+        from agent_cli.session_slots import set_job_registry, set_monitor_registry
+
+        set_job_registry(
+            SimpleNamespace(
+                running=lambda o: [object()] if o == owner else [],
+                render_tail=lambda o, now=None: "",
+            )
+        )
+        set_monitor_registry(None)
+        provider = MagicMock()
+        provider.call.side_effect = [_shell(i) for i in range(1, 5)] + [_complete()]
+        ctx = ContextManager(session_dir=tmp_path / "s")
+        try:
+            run_loop(
+                ports=_main_ports(MainInput()),
+                query="count",
+                provider=provider,
+                capabilities=caps,
+                model="m",
+                ctx=ctx,
+                max_turns=20,
+                origin_turn="t-6",
+            )
+        finally:
+            set_job_registry(None)
+        assert len(_failures(ctx)) == fires
 
 
 class TestNotAsked:

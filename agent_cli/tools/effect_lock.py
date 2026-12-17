@@ -160,7 +160,8 @@ class _Times:
 class Hold:
     """요청 하나. :func:`hold` 가 내주는 손잡이이기도 하다 — ``overlap`` 은 겹친 X 의 이름표(없으면 ``""``)이고
     블록을 나온 뒤에는 바뀌지 않는다. ``tool``·``owner`` 는 브리지가 넘긴 도구 이름(훅 명령은 사건 —
-    ``PostToolUse hook``)과 그 루프의 주인이다. 비교는 정체성으로(``eq=False``)."""
+    ``PostToolUse hook``)과 그 런의 소유자(`RunContext.owner` — main 의 병렬 턴이면 그 턴 id)다. 비교는 정체성으로
+    (``eq=False``)."""
 
     mode: str
     key: str

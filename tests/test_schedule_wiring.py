@@ -72,7 +72,7 @@ class TestRunPump:
 
     def test_pump_ends_when_there_is_no_schedule(self, reg):
         q, calls, waits = MainInput(), [], []
-        q.enqueue(None, "task")
+        q.enqueue(None, "task", origin_turn="")
         assert self._pump(q, reg, calls, waits).wait(2)
         assert calls == ["task"] and waits == []
 
@@ -81,10 +81,10 @@ class TestRunPump:
         조용히 사라진다 — 끝나지 않고 기다리며, 발화는 다음 요청으로 돈다."""
         q, calls, waits = MainInput(), [], []
         reg.enqueue = lambda prompt, nickname, sid: q.enqueue(
-            None, prompt, nickname=nickname, src=schedule_addr(sid)
+            None, prompt, nickname=nickname, src=schedule_addr(sid), origin_turn=""
         )
         s = reg.add("0 9 * * *", "hourly check")
-        q.enqueue(None, "task")
+        q.enqueue(None, "task", origin_turn="")
         done = self._pump(q, reg, calls, waits)
 
         assert not done.wait(0.3), "켜진 예약이 있는데 펌프가 끝났다"
@@ -106,7 +106,7 @@ class TestRunPump:
         q, calls, waits = MainInput(), [], []
         s = reg.add("0 9 * * *", "x")
         reg.set_enabled(s.id, False)
-        q.enqueue(None, "task")
+        q.enqueue(None, "task", origin_turn="")
         assert self._pump(q, reg, calls, waits).wait(2)
 
 
@@ -170,7 +170,7 @@ class TestWebServerInjection:
         server.main_input = MainInput()
         # web 호스트의 예약 배선과 같은 모양 (v10.130.8, run 과 글자까지 같다)
         enqueue = lambda prompt, nickname: server.main_input.enqueue(
-            None, prompt, nickname=nickname
+            None, prompt, nickname=nickname, origin_turn=""
         )
         item = enqueue("weekly report", "⏰ Scheduler")
         assert item["text"] == "weekly report"

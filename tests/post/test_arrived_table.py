@@ -15,7 +15,7 @@ from agent_cli.post.office import PostOffice
 A = "agent:a"
 
 # main 앞 봉투
-W = lambda i: E.words(f"u-{i}", "user:dj", "main", f"w{i}")  # 사람의 말
+W = lambda i: E.words(f"u-{i}", "user:dj", "main", f"w{i}", origin_turn="")  # 사람의 말
 N = lambda i: E.notice(f"n-{i}", "job", "main", "done")  # 깨우는 메일
 Q = lambda i: E.reply(f"n-{i}", "agent:b", "main", "x", re="r-0", wakes=False)
 # 에이전트 앞 봉투

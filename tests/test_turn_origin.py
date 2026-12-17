@@ -318,7 +318,11 @@ def _answer(rid: str, src: str = AGENT) -> envelope.Envelope:
 
 def _open(po: PostOffice, tid: str, owner: str) -> None:
     """``owner`` 의 말 하나로 턴 ``tid`` 를 연다(창구의 `next_turn` — id 는 부르는 쪽이 준다)."""
-    po.deliver(envelope.words(f"u-{tid}", owner, "main", "hi", turn_owner=owner))
+    po.deliver(
+        envelope.words(
+            f"u-{tid}", owner, "main", "hi", turn_owner=owner, origin_turn=""
+        )
+    )
     turn, env = po.next_turn("main", timeout=0, limit=8, new_id=lambda: tid)
     assert (turn, env.id) == (Turn(tid, owner), f"u-{tid}")
 

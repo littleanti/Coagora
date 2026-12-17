@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from agent_cli.constants import has_words
+from agent_cli.constants import has_words, run_owner
 from agent_cli.subagent.agent_mail import is_human_addr
 
 if TYPE_CHECKING:
@@ -238,18 +238,19 @@ class QuestionPort:
             for d in self._reg.reply_debts(self.me, origin_turn=origin_turn)
         ]
 
-    def open_questions(self) -> list[tuple[str, str]]:
-        """이 주체가 사람에게 건 열린 질문 ``[(id, 글)]``, 연 순서 — 꼬리의 ``## Your open questions`` (6a)."""
+    def open_questions(self, *, origin_turn: str) -> list[tuple[str, str]]:
+        """이 런이 사람에게 건 열린 질문 ``[(id, 글)]``, 연 순서 — 꼬리의 ``## Your open questions`` (6a). ``origin_turn``
+        은 이 런의 턴 — main 의 병렬 턴은 각자 자기가 건 질문만 본다(런의 소유자 `constants.run_owner`, C8)."""
         return [
             (q.id, q.text)
-            for q in self._reg.open_human_questions()
-            if q.asker == self.asker
+            for q in self._reg.open_questions_of(run_owner(self.me, origin_turn))
         ]
 
-    def awaited(self) -> list[dict]:
-        """이 주체가 보내 놓고 아직 받지 못한 회신 (v10.141.0) — 장부의 "기다리는 회신".
-        main·에이전트 같은 코드(`AgentRegistry.awaited_replies`)."""
-        return self._reg.awaited_replies(self.me)
+    def awaited(self, *, origin_turn: str) -> list[dict]:
+        """이 런이 보내 놓고 아직 받지 못한 회신 (v10.141.0) — 장부의 "기다리는 회신".
+        main·에이전트 같은 코드(`AgentRegistry.awaited_replies`). ``origin_turn`` 은 이 런의 턴 — main 의 병렬 턴은 각자
+        자기가 보낸 요청의 회신만 기다린다."""
+        return self._reg.awaited_replies(run_owner(self.me, origin_turn))
 
     def reply(self, text: str, *, id: str = "", origin_turn: str) -> str:
         """빚진 회신을 갚는다 (v9.21.0) — 에러 메시지 또는 빈 문자열. main·에이전트 **같은 판정**(`judge_reply`,

@@ -36,7 +36,7 @@ class TestWordsAreNotSaved:
         """main 앞의 사람의 말도 메일도 저장하지 않는다 — agents.json 은 명단만이다(5c-0; 종전엔 메일 미러가 있었다)."""
         q = MainInput()
         reg = AgentRegistry(tmp_path, runtime={"model": "m", "timeout": 5}, post=q.post)
-        q.enqueue("c1", "MAIN please look", nickname="dj")
+        q.enqueue("c1", "MAIN please look", nickname="dj", origin_turn="")
         _job_mail(reg)
         reg.spawn(name="w")  # 명단이 바뀌어 저장한다
         doc = json.loads((tmp_path / "agents.json").read_text(encoding="utf-8"))
@@ -51,8 +51,8 @@ class TestClosingThePump:
         """웹 종료(상자 닫기) 때 줄 선 사람의 말은 런을 열지 않는다 — 끄는 중인 프로세스가 모델을 부르면 그 런은 세션
         정리와 겹친다. 사람의 말은 저장하지 않으므로 그대로 사라진다."""
         q = MainInput()
-        q.enqueue("c1", "first", nickname="dj")
-        q.enqueue("c1", "second", nickname="dj")
+        q.enqueue("c1", "first", nickname="dj", origin_turn="")
+        q.enqueue("c1", "second", nickname="dj", origin_turn="")
         q.close()
         ran: list[str] = []
         pump = make_pump(
@@ -84,7 +84,7 @@ class TestNumbersAroundAMailRun:
         pump = make_pump(
             main_input=q, registry=reg, run_main=run_main, policy=ForeverPolicy()
         )
-        a = q.enqueue("c1", "a", nickname="dj")
+        a = q.enqueue("c1", "a", nickname="dj", origin_turn="")
         ended = run_pump_in_thread(pump)
         try:
             assert wait_until(lambda: opened == ["a"])
@@ -92,7 +92,7 @@ class TestNumbersAroundAMailRun:
             run_done.clear()
             _job_mail(reg)
             assert wait_until(run_done.is_set)
-            b = q.enqueue("c1", "b", nickname="dj")
+            b = q.enqueue("c1", "b", nickname="dj", origin_turn="")
             assert item_ids.number_of(b["id"]) - item_ids.number_of(a["id"]) == 2
         finally:
             q.close()

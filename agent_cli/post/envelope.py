@@ -107,12 +107,13 @@ def words(
     text: str,
     *,
     turn_owner: str = "",
+    origin_turn: str,
     ts: float = 0.0,
     payload: Mapping[str, Any] | None = None,
 ) -> Envelope:
     """사람의 말 — 줄 없이 상자에 선다(main 앞: 꺼내기 전에는 취소·명령으로 빠질 수 있고, 줄은 받는 쪽이 집을 때
     연다). 재시작하면 대기 중이던 말은 사라진다(봉투는 저장하지 않는다 — 5c-0). ``turn_owner`` 는 그 말을 받을 턴의
-    소유자 — 비면 무소유(예약 발화)."""
+    소유자 — 비면 무소유(예약 발화). ``origin_turn`` 은 받을 턴이 정해진 말의 그 턴(있으면 ``turn_owner`` 보다 앞선다), 없으면 ""."""
     return Envelope(
         id,
         "request",
@@ -120,6 +121,7 @@ def words(
         dst,
         text,
         turn_owner=turn_owner,
+        origin_turn=origin_turn,
         ts=ts,
         payload=payload or _EMPTY,
     )

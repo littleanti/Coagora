@@ -930,9 +930,12 @@ class TestWaitAndScope:
             s = reg.format_status(viewer="main")
             assert "finish this turn with `wait`" in s
             assert "wake you" in s and "polling `status`" in s
-            # `agent` `status` 는 부른 루프의 주소를 넘긴다
+            # `agent` `status` 는 부른 런의 소유자를 넘긴다(턴 없는 main 은 주소 그대로)
             out = _agent_status(
-                reg, {}, caller=SimpleNamespace(owner="main"), runtime=None
+                reg,
+                {},
+                caller=SimpleNamespace(owner="main", origin_turn=""),
+                runtime=None,
             ).output
             assert "finish this turn with `wait`" in out
             # 그 회신을 기다리지 않는 쪽·사람에게는 없다
@@ -1884,7 +1887,7 @@ class TestRunMessagePump:
         q = MainInput()
         reg = self._FakeReg(q)
         calls = []
-        q.enqueue(None, "the query")
+        q.enqueue(None, "the query", origin_turn="")
         self._pump(q, reg, lambda text, *, wake: calls.append((text, wake)))
         assert calls == [("the query", False)]
 
@@ -1912,7 +1915,7 @@ class TestRunMessagePump:
             else:
                 q.post.absorb("main")  # 메일 런의 턴 경계 배달을 흉내
 
-        q.enqueue(None, "spawn and go")
+        q.enqueue(None, "spawn and go", origin_turn="")
         self._pump(q, reg, run_one)
         assert calls == [("spawn and go", False), ("", True)]
 
@@ -2973,7 +2976,7 @@ class TestRendererSignatureRegression:
         reg = AgentRegistry(tmp_path)
         seen: list[list[dict]] = []
         q = MainInput()
-        q.enqueue("c1", "user ask", nickname="dj")
+        q.enqueue("c1", "user ask", nickname="dj", origin_turn="")
         reg.on_pending_change = lambda: seen.append(q.snapshot() + reg.pending_mail())
         to_main(
             reg,
@@ -4384,7 +4387,9 @@ def _main_mail_turns(reg) -> dict[str, str]:
 
 def _open_turn(reg, tid: str, owner: str) -> None:
     """``owner`` 의 말 하나로 main 의 턴 ``tid`` 를 연다(창구의 `next_turn` — 펌프가 할 일)."""
-    reg._post.deliver(post_words(f"u-{tid}", owner, "main", "hi", turn_owner=owner))
+    reg._post.deliver(
+        post_words(f"u-{tid}", owner, "main", "hi", turn_owner=owner, origin_turn="")
+    )
     turn, _env = reg._post.next_turn("main", timeout=0, limit=8, new_id=lambda: tid)
     assert (turn.id, turn.owner) == (tid, owner)
 

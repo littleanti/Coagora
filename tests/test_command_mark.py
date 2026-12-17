@@ -70,12 +70,14 @@ ARRIVALS = [
 def test_arrivals_of_main(reg, name, texts, kinds):
     box = _box(reg)
     for text in texts:
-        box.enqueue("c1", text, nickname="dj")
+        box.enqueue("c1", text, nickname="dj", origin_turn="")
     assert Mailbox(reg, "main").arrivals("") == kinds
 
 
 def test_a_schedule_whose_prompt_is_a_command(reg):
-    _box(reg).enqueue(None, COMMAND, nickname="nightly", src="schedule:s-1")
+    _box(reg).enqueue(
+        None, COMMAND, nickname="nightly", src="schedule:s-1", origin_turn=""
+    )
     assert Mailbox(reg, "main").arrivals("") == ()  # 5b-3: 종전 ("schedule:s-1",)
 
 
@@ -83,7 +85,7 @@ def test_a_queued_command_is_live_work(reg):
     """줄 선 명령은 실행될 일이다 — `run` 이 명령을 남긴 채 끝나면 안 된다(그대로)."""
     from agent_cli.runtime import session_has_live_work
 
-    _box(reg).enqueue("c1", COMMAND, nickname="dj")
+    _box(reg).enqueue("c1", COMMAND, nickname="dj", origin_turn="")
     assert session_has_live_work(post=reg._post, agent_registry=reg)
 
 
@@ -98,7 +100,7 @@ def _provider_that_types_a_command_then_waits(reg, *, then_complete=True):
 
     def _call(*_a, **_k):
         if p.call.call_count == 1:
-            _box(reg).enqueue("c1", COMMAND, nickname="dj")
+            _box(reg).enqueue("c1", COMMAND, nickname="dj", origin_turn="")
             return LLMResponse(content=json.dumps({"action": "wait"}))
         ids = list(holder["loop"]._state.ledger.request_ids())
         return LLMResponse(

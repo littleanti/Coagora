@@ -158,6 +158,42 @@ class TestOrder:
         assert "pump" not in order
 
 
+class TestMainWaitInput:
+    @pytest.mark.parametrize("terminal", [True, False])
+    def test_the_main_wait_reads_the_terminal_only_when_given(self, terminal):
+        """+pt.14: 제자리 대기를 깨울 사람 입력은 조립이 잇는다 — 터미널 읽기(``on_idle_input`` — run 만)를 주면 친 줄도
+        main 앞에 넣고 깨운다(종전 `main._terminal_steer_input` 의 자리), 안 주면(web) 줄 선 말만 본다."""
+        q = MainInput()
+        loop_kw: dict = {}
+
+        def read_line(timeout):
+            q.enqueue(None, "skip the tests", origin_turn="")
+            return True
+
+        with ExitStack() as st:
+            _patch_parts(st, [])
+            st.enter_context(
+                patch.object(R, "MainLoop", lambda **kw: loop_kw.update(kw))
+            )
+            st.enter_context(patch.object(R, "set_nested_wait_input"))
+            st.enter_context(patch.object(R, "set_confirm_wait_input"))
+            spec = _spec()
+            stores = build_session_stores(spec, main_input=q)
+            owners = build_session_owners(spec, stores, renderer="R")
+            wire_session(
+                spec,
+                stores,
+                owners,
+                surface=_Surface(),
+                policy=None,
+                on_idle_input=read_line if terminal else None,
+            )
+        assert loop_kw["wait_for_user_input"](0, origin_turn="") is terminal
+        assert [i["text"] for i in q.snapshot()] == (
+            ["skip the tests"] if terminal else []
+        )
+
+
 class TestRestartRecord:
     """재시작(5c-0): 디스크에서 올라온 main 컨텍스트 끝에 사실 기록 한 줄과 관찰 카드 — 메일 배선(복원)보다 먼저."""
 
@@ -246,7 +282,7 @@ class TestOneQueue:
             stores.schedules.enqueue("weekly", "⏰ Scheduler", "s-1")
             assert wired.pump.deps.main_input is q  # 펌프가 런을 열 것을 꺼내는 자리
             main_kind_ports = main_loop.ports
-            main_kind_ports.enqueue_user_message("hint", "dj")
+            main_kind_ports.enqueue_user_message("hint", "dj", "")
             # 둘 다 사람 입력과 같은 줄 — 화면 대기열에 보인다
             assert [(i["text"], i["nickname"]) for i in q.snapshot()] == [
                 ("weekly", "⏰ Scheduler"),
@@ -496,7 +532,7 @@ class TestOnePostOfficeForReal:
         try:
             main = s.wired.pump.deps.main
             to_main(s.reg, {"kind": "job", "output": "job done", "ledger": "none"})
-            s.main_input.enqueue(None, "later words")
+            s.main_input.enqueue(None, "later words", origin_turn="")
             got = main.intake("")
             assert [next(iter(it)) for it in got] == ["mail", "message"]
             assert got[1]["message"]["text"] == "later words"

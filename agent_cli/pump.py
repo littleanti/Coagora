@@ -387,7 +387,9 @@ class TurnsActor(MainActor):
 
     예외: 표면이 삼키지 않은 턴의 예외(턴의 일·턴 닫기)는 main 상자를 닫아 다른 턴과 펌프를 끝내고, 턴이 모두 끝난 뒤
     펌프가 다시 던진다(처음 것). 펌프 자신의 예외(턴 열기의 실패·Ctrl+C)도 main 상자를 닫고 — 열다 만 턴은 닫는다 —
-    돌던 턴이 모두 끝나기를 기다린 뒤 다시 던진다. 어느 쪽이든 남는 턴 스레드는 없다."""
+    돌던 턴이 모두 끝나기를 기다린 뒤 다시 던진다. 어느 쪽이든 남는 턴 스레드는 없다: 턴은 그 스레드와 펌프 가운데
+    먼저 쥔 쪽 하나가 맡는다 — 스레드를 띄우다(``start()`` 가 기다리는 동안) Ctrl+C 를 맞으면 스레드가 이미 턴을 쥐었으면
+    펌프가 그 스레드를 기다리고, 아니면 펌프가 턴을 닫고 그 스레드는 돌더라도 턴을 쥐지 못해 아무것도 하지 않고 끝난다."""
 
     def __init__(self, deps: PumpDeps, *, max_concurrent: int):
         super().__init__(deps)
@@ -398,7 +400,7 @@ class TurnsActor(MainActor):
         self._lock = threading.RLock()
         #: 턴 id → 그 턴의 정지 플래그 — 돌고 있는(스레드가 있는) 턴만
         self._stops: dict[str, threading.Event] = {}
-        #: 띄운 턴 스레드 — 펌프 스레드만 만진다
+        #: 턴을 맡은 스레드 — 펌프 스레드만 만진다(`run` 이 모두 기다린다)
         self._threads: list[threading.Thread] = []
         #: 방이 마지막으로 조용했던 뒤 끝난 런들의 결과 — 다음 조용함이 감사한다
         self._ended: list = []
@@ -450,11 +452,16 @@ class TurnsActor(MainActor):
 
     def open(self, got):
         """턴 하나를 연다 — 바쁨을 알리고, 그 턴의 정지 플래그를 짓고, 말풍선을 내고, 그 턴의 스레드를 띄운다. 런은 그
-        스레드가 돌린다(펌프에는 런을 돌려주지 않는다). 스레드를 띄우기 전에 실패하면 그 턴을 닫고 다시 던진다 —
-        `run` 이 main 상자를 닫고 돌던 턴들을 기다린다."""
+        스레드가 돌린다(펌프에는 런을 돌려주지 않는다). 스레드가 턴을 맡기 전에 실패하면 그 턴을 닫고 다시 던진다 —
+        `run` 이 main 상자를 닫고 돌던 턴들을 기다린다.
+
+        턴은 ``claim`` 을 먼저 쥔 쪽이 맡는다 — 스레드는 첫 일로 쥐고, 펌프는 실패했을 때만 쥔다. ``start()`` 가 기다리는
+        동안 Ctrl+C 를 맞으면 스레드가 이미 돌 수 있다: 스레드가 쥐었으면 그 스레드가 턴을 닫으니 펌프는 그 스레드를
+        기다릴 목록에 넣고, 펌프가 쥐었으면 펌프가 닫는다(스레드는 돌더라도 쥐지 못해 아무것도 하지 않는다)."""
         turn, opened = got
         d = self.deps
         d.agent_registry.main_stop_wakes = True
+        claim = threading.Lock()
         try:
             with self._lock:
                 # 바쁨은 락 안 — 마지막 턴이 닫히며 알리는 한가함(`_turn_closed`)과 순서가 뒤집히지 않게
@@ -468,19 +475,26 @@ class TurnsActor(MainActor):
                 d.surface.echo(item)
             thread = threading.Thread(
                 target=self._turn,
-                args=(turn.id, opened, stop),
+                args=(turn.id, opened, stop, claim),
                 name=f"main-{turn.id}",
                 daemon=True,
             )
             thread.start()
+            self._threads = [t for t in self._threads if t.is_alive()] + [thread]
         except BaseException:
-            self._close_turn(turn.id)
+            if claim.acquire(blocking=False):
+                self._close_turn(turn.id)
+            else:
+                self._threads.append(thread)
             raise
-        self._threads = [t for t in self._threads if t.is_alive()] + [thread]
 
     # ── 턴 하나 (그 턴의 스레드) ─────────────────────
 
-    def _turn(self, turn_id: str, opened: dict, stop: threading.Event) -> None:
+    def _turn(
+        self, turn_id: str, opened: dict, stop: threading.Event, claim: threading.Lock
+    ) -> None:
+        if not claim.acquire(blocking=False):
+            return  # 펌프가 먼저 쥐고 이 턴을 닫았다 — 띄우다 끊긴 스레드(`open`)
         d = self.deps
         ctx = getattr(d.main, "ctx", None)
         try:
@@ -521,12 +535,17 @@ class TurnsActor(MainActor):
         self.deps.main_input.close()
 
     def _close_turn(self, turn_id: str) -> None:
-        """턴을 닫는다 — 창구의 턴과 이 액터의 정지 칸 둘 다(한쪽이 던져도 다른 쪽은 한다). 그 예외는 턴의 실패다."""
+        """턴을 닫는다 — 창구의 턴, 그 턴의 체크인 기억(`AgentRegistry.drop_mailbox` — 그 턴 id 로 기다릴 런은 더 없다),
+        이 액터의 정지 칸, 이 순서로(한쪽이 던져도 나머지는 한다). 창구가 먼저다 — 방이 한가해질 때(`_turn_closed`) 창구에
+        열린 턴이 남아 있지 않다. 그 예외는 턴의 실패다."""
         try:
             try:
                 self._turns.close(turn_id)
             finally:
-                self._turn_closed(turn_id)
+                try:
+                    self.deps.agent_registry.drop_mailbox(turn_id)
+                finally:
+                    self._turn_closed(turn_id)
         except BaseException as exc:
             self._fail(exc)
 

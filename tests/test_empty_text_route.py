@@ -78,8 +78,8 @@ def test_blank_text_is_not_a_command(make, text):
 def test_image_only_message_opens_a_run_on_the_web_pump():
     """실제 `WebSurface` + 펌프 — 빈 글의 이미지 메시지가 런을 열고, 다음 말도 처리된다."""
     mi = MainInput()
-    mi.enqueue("c1", "", media=[REF])
-    mi.enqueue("c1", "next")
+    mi.enqueue("c1", "", media=[REF], origin_turn="")
+    mi.enqueue("c1", "next", origin_turn="")
     ran = []
 
     def run_main(start):

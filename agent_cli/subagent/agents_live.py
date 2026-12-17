@@ -39,7 +39,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -51,10 +51,13 @@ from agent_cli.constants import (
     has_words,
     is_blank_words,
     is_private_owner,
+    is_turn_owner,
+    run_owner,
+    turn_of,
 )
 from agent_cli.loop.kind import LoopKindError
 from agent_cli.main_input import intake_item
-from agent_cli.post.office import CLOSED, PostOffice
+from agent_cli.post.office import CLOSED, SYSTEM, PostOffice
 from agent_cli.post.request_book import RowError
 from agent_cli.session.store import AGENTS_DIR
 from agent_cli.session_slots import get_job_registry
@@ -92,6 +95,7 @@ from agent_cli.wake import (
     harness_record,
     parked_view,
     release_owner,
+    shown_owner,
     wait_checkin,
     wake_name,
 )
@@ -478,11 +482,18 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
 
     def wake_facts(self) -> WakeFacts:
         """ "누가 깨우는가" 의 재료 — 명단과 우편 장부의 사본 하나(`wake.WakeFacts`), ``_cv`` 를 한 번 쥐고 뜬다.
-        판정은 `wake` 의 순수 함수가 한다(`agent_relations`·`parked_debtors`). 읽기만 한다."""
+        판정은 `wake` 의 순수 함수가 한다(`agent_relations`·`parked_debtors`). 읽기만 한다.
 
-        def heads(items: list[dict]) -> tuple[tuple[str, str], ...]:
+        줄의 양쪽은 런의 소유자로 적는다(`constants.run_owner`, C8): main 이 건 요청·질문은 그것을 건 턴(``origin_turn``),
+        main 이 든 빚은 그것을 든 턴(``held_by``), 에이전트가 든 main 의 요청은 그 봉투의 턴. 직렬(턴 없음)은 주소 그대로다."""
+
+        def heads(envs) -> tuple[tuple[str, str], ...]:
             return tuple(
-                (str(it.get("author") or ""), str(it.get("id") or "")) for it in items
+                (
+                    run_owner(str(e.payload.get("author") or ""), e.origin_turn),
+                    str(e.payload.get("id") or ""),
+                )
+                for e in envs
             )
 
         with self._cv:
@@ -491,33 +502,55 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                     addr=f"agent:{tm.key}",
                     active=self.state_is_active(tm.state),
                     dead=tm.state == "dead",
-                    taken=heads(self._taken(tm)),
+                    taken=heads(self._post.taken(f"agent:{tm.key}")),
                 )
                 for tm in list(self._agents.values())
             )
             rows = [r for r in self._post.rows() if r.kind == "r"]
             return WakeFacts(
                 agents=agents,
-                owing=tuple((r.dst, r.src) for r in rows if r.state == "picked"),
-                queued=tuple((r.dst, r.src) for r in rows if r.state == "queued"),
-                awaited=frozenset((r.src, r.rid) for r in rows if r.state != "closed"),
-                waiting=self._post.waiting_addresses(),
-                # 열린 줄은 모두 — 받는 쪽이 멈추는 중이어도 그 줄은 회신(정지·사망·ended)과 한 구간에서 닫힌다
-                replies=tuple(
-                    (r.src, {"id": r.rid, "from": r.dst, "text": r.text})
+                owing=tuple(
+                    (run_owner(r.dst, r.held_by), run_owner(r.src, r.origin_turn))
+                    for r in rows
+                    if r.state == "picked"
+                ),
+                queued=tuple(
+                    (r.dst, run_owner(r.src, r.origin_turn))
+                    for r in rows
+                    if r.state == "queued"
+                ),
+                awaited=frozenset(
+                    (run_owner(r.src, r.origin_turn), r.rid)
                     for r in rows
                     if r.state != "closed"
                 ),
-                asked=tuple((r.src, r.rid) for r in self._post.open_questions()),
+                waiting=self._post.waiting_addresses(),
+                # 열린 줄은 모두 — 받는 쪽이 멈추는 중이어도 그 줄은 회신(정지·사망·ended)과 한 구간에서 닫힌다
+                replies=tuple(
+                    (
+                        run_owner(r.src, r.origin_turn),
+                        {"id": r.rid, "from": r.dst, "text": r.text},
+                    )
+                    for r in rows
+                    if r.state != "closed"
+                ),
+                asked=tuple(
+                    (run_owner(r.src, r.origin_turn), r.rid)
+                    for r in self._post.open_questions()
+                ),
+                system_turns=frozenset(
+                    t.id for t in self._post.turns() if t.owner == SYSTEM
+                ),
             )
 
     def checkin_agent_lines(
         self, addr: str, step_marks: dict[str, int]
     ) -> tuple[list[str], bool, bool]:
         """`wait` 중간 깨우기 알림의 에이전트 줄 (v10.79.0, docs/wait/DESIGN.md §6.3)
-        — ``(줄 목록, 에이전트 줄이 있는가, 사람 질문에 막힌 줄이 있는가)``. 받는 쪽이 main 이면 그 줄은
+        — ``(줄 목록, 에이전트 줄이 있는가, 사람 질문에 막힌 줄이 있는가)``. 빚진 쪽이 main(또는 그 턴)이면 그 줄은
         ``main · owes you a reply``(집었다)나 ``main · has your request queued``(아직 줄 서 있다)뿐이다 — 에이전트가
-        아니라 걸음 수·일감이 없다.
+        아니라 걸음 수·일감이 없다. main 이 빚진 채 스스로 잠들었으면(제자리 `wait`) 에이전트처럼 그가 기다리는 것과
+        사람 질문을 붙인다.
 
         작업·monitor 와 달리 에이전트는 로그 파일이 없다. 레지스트리가 **이미 아는
         것**만으로 그린다 — 상태·지금 처리 중인 요청자·받은편지함 미러·회신 빚과
@@ -563,7 +596,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                     if kind == "queued"
                     else "owes you a reply"
                 )
-                main_lines.append(f"{me} · {what}")
+                main_lines.append(f"{shown_owner(me)} · {what}")
                 continue
             key = me.split(":", 1)[1]
             tm = self._agents.get(key)
@@ -574,9 +607,15 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                     f"{_label(key)} · working on your request · {_steps(tm, me)}"
                 )
             elif kind == "queued":
-                queued = self._queued(tm)
+                # 내 요청의 자리 — 요청을 건 쪽은 런의 소유자다(main 의 턴이면 그 봉투의 턴)
+                queued = self._post.queued(me)
                 ahead = next(
-                    (i for i, it in enumerate(queued) if it.get("author") == addr),
+                    (
+                        i
+                        for i, e in enumerate(queued)
+                        if run_owner(str(e.payload.get("author") or ""), e.origin_turn)
+                        == addr
+                    ),
                     len(queued),
                 )
                 where = (
@@ -600,13 +639,15 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         for debtor, on in parked_view(
             addr, frozenset({addr}), agents=self, facts=facts
         ):
-            key = debtor.split(":", 1)[1]
             if not on:
                 continue  # 깨울 것이 없는 채무자는 깨울 근거가 아니다 (v10.77.0)
             names = ", ".join(n for wid, _ in on if (n := wake_name(wid)))
             tail = f" · itself waiting on {names}" if names else ""
-            line = f"{_label(key)} · owes you a reply{tail}"
-            open_qs = [q for q in self.open_human_questions() if q.asker == key]
+            # main(또는 그 턴)도 빚진 채 잠든다(제자리 `wait`) — 명단 밖이라 main 줄로(걸음 수·kill 안내 없음)
+            agent = debtor.startswith("agent:")
+            who = _label(debtor.split(":", 1)[1]) if agent else shown_owner(debtor)
+            line = f"{who} · owes you a reply{tail}"
+            open_qs = self.open_questions_of(debtor)
             if open_qs:
                 q = min(open_qs, key=lambda q: q.asked_at)
                 line += (
@@ -614,7 +655,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                     f"{format_duration(now - q.asked_at)}"
                 )
                 question = True
-            lines.append(line)
+            (lines if agent else main_lines).append(line)
         return [*main_lines, *lines], bool(lines), question
 
     def awaited_replies(self, addr: str) -> list[dict]:
@@ -985,8 +1026,8 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
 
         알림은 사실 진술("still running: …")이라 진짜 보고와 같은 순간에 와도
         거짓이 아니다 — 그래서 "런 진행 중" 상태도, 락 안의 확인+추가도 없다.
-        main 이면 메일함(`_push_reply` — 한가한 펌프가 런을 연다), 상주면 받은편지함
-        (`request`, 봉투 ``checkin``). 둘 다 ``ledger: "none"`` — 장부 항목이 되지 않는다."""
+        main 이면 메일함(`_push_reply` — 한가한 펌프가 런을 연다), main 의 턴(C8)이면 메일함의 그 턴 앞으로, 상주면
+        받은편지함(`request`, 봉투 ``checkin``). 모두 ``ledger: "none"`` — 장부 항목이 되지 않는다."""
         with self._cv:
             ck = self._checkin_armed.pop(owner, None)
         if ck is None:
@@ -1004,7 +1045,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             return ""
         with self._cv:
             self._checkin_last[owner] = (ck.ids, ck.step)
-        if owner == "main":
+        if owner == "main" or is_turn_owner(owner):
             self._push_reply(
                 {
                     "kind": "checkin",
@@ -1013,7 +1054,8 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                     "output": text,
                     "author": "main",
                     "expects_reply": False,
-                }
+                },
+                origin_turn=turn_of(owner),
             )
         elif owner.startswith("agent:"):
             self.request(
@@ -1108,6 +1150,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                     "mark": mark,
                 },
                 settles=d.id,
+                origin_turn="",
             )
         else:
             self._deliver_peer_reply(
@@ -1712,10 +1755,14 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
 
         main 은 메일함에 ``mail``(구조)을, 에이전트는 받은편지함에 ``text``(평문)를, private 주소는
         private 메일함에 ``mail`` 을 받는다. 통지라 받는 쪽은 회신을 빚지지 않는다(``expects_reply=False``).
+        main 의 턴(``t-N`` — 그 턴의 런이 띄운 작업·모니터, C8)은 main 메일함에 그 턴 앞으로 — 그 턴이 열려 있으면 그
+        턴이, 닫혔지만 창구가 아직 기억하면(그 턴이 적힌 장부 줄·줄 선 봉투가 남아 있다) 그 소유자의 다음 턴이, 잊었으면
+        시스템 턴이 받는다(D2-b). 닫힌 턴은 그것을 가리키는 것이 없어지는 대로 잊으므로(`PostOffice.close_turn`) 턴보다
+        오래 산 작업·모니터의 보고는 보통 시스템 턴을 연다.
         """
         try:
-            if addr == "main":
-                self._push_reply(mail)
+            if addr == "main" or is_turn_owner(addr):
+                self._push_reply(mail, origin_turn=turn_of(addr))
                 return ""
             if addr.startswith("agent:"):
                 # 종류·장부 표지를 봉투 재료로 넘긴다 (v10.84.0) — 종전엔 떨어뜨려
@@ -1749,10 +1796,15 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         settles: str = "",
         closes_as: str = "user_answered",
         lines=(),
+        origin_turn: str,
     ) -> None:
         with self._cv:
             idle_at_delivery = self._push_reply_in_section(
-                reply, settles=settles, closes_as=closes_as, lines=lines
+                reply,
+                settles=settles,
+                closes_as=closes_as,
+                lines=lines,
+                origin_turn=origin_turn,
             )
         self._push_reply_after(reply, lines, idle_at_delivery)
 
@@ -1763,11 +1815,16 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         settles: str = "",
         closes_as: str = "user_answered",
         lines=(),
+        origin_turn: str,
     ) -> bool:
         """main 메일 한 통을 넣는다 — ``_cv`` 를 쥔 채로 부른다. 배달 순간 main 이 한가했는가를 돌려준다(배달 구간에서
-        읽는다 — 락을 놓으면 펌프가 이 메일로 런을 열 수 있다). 구간 뒤의 일은 `_push_reply_after`."""
+        읽는다 — 락을 놓으면 펌프가 이 메일로 런을 열 수 있다). 구간 뒤의 일은 `_push_reply_after`. ``origin_turn`` 은
+        그 메일이 갈 main 의 턴(그 턴이 띄운 작업·모니터의 보고와 그 턴의 체크인 — C8), 정한 턴이 없으면 "" — 회신·답은
+        그래도 창구가 그 줄의 턴을 단다(`PostOffice._with_origin_turn`)."""
         self._stamp_mail(reply)
         env = envelope_of_main_mail(reply)
+        if origin_turn:
+            env = replace(env, origin_turn=origin_turn)
         self._post_deliver(env, settles=settles, closes_as=closes_as)
         # 병렬 턴이면 그 메일을 받을 턴이 열려 있지 않은가(열려 있으면 그 턴이 흡수한다)
         idle_at_delivery = self._post.idle_for("main", env.id)
@@ -1887,7 +1944,10 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         # 회신을 기대하면 그 줄이 보낸 쪽의 기다리는 회신이다(넣는 것과 한 락 구간). ``settles`` 는 `request` 와 같다.
         # ★v7.11.1 (실사고): 메일함만 채우면 발신 에이전트의 🤝 창·conversation.jsonl 에 흔적이 없다 — out 으로 남긴다.
         self._push_reply(
-            rec, settles=settles, lines=self._outbound_line(from_key, text, to="main")
+            rec,
+            settles=settles,
+            lines=self._outbound_line(from_key, text, to="main"),
+            origin_turn="",
         )
         return str(rec.get("item_id") or "")
 
@@ -2117,7 +2177,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
     # ── status / kill / 종료 ────────────────────
 
     def format_status(self, key: str = "", *, viewer: str = "") -> str:
-        """`agent` `status` 의 글 — ``viewer`` 는 묻는 루프의 주소(대기 넛지를 붙일지)."""
+        """`agent` `status` 의 글 — ``viewer`` 는 묻는 런의 소유자(`constants.run_owner` — 대기 넛지를 붙일지)."""
         agents = list(self._agents.values())
         if key:
             tm = self._agents.get(key)
@@ -2389,7 +2449,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             }
             lines = self._outbound_line(tm.key, text, to="main")
             idle = self._push_reply_in_section(
-                reply, settles=rid if settles else "", lines=lines
+                reply, settles=rid if settles else "", lines=lines, origin_turn=""
             )
             after = partial(self._push_reply_after, reply, lines, idle)
         elif to.startswith("agent:") and self._agent_alive(to):
@@ -2737,7 +2797,8 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                         "name": tm.instance_name,
                         "success": False,
                         "output": crash,
-                    }
+                    },
+                    origin_turn="",
                 )
             if tm.stop_cause:
                 # 사람·모델이 끝냈다(✕·run 의 ■) — 빚진 상대 모두에게 알리고 띄운 run 을 멈춘다
