@@ -23,6 +23,7 @@ from agent_cli.post.envelope import words as post_words
 from agent_cli.resource_loader import ResourceLoader
 from agent_cli.runtime import session_has_live_work
 from agent_cli.session.records import is_format_intervention
+from agent_cli.subagent import conversation_log
 from agent_cli.subagent.agent_mail import build_reply_record, run_error_line
 from agent_cli.subagent.agent_modes import tool_agent
 from agent_cli.subagent.agents_live import (
@@ -2443,12 +2444,12 @@ class TestPeerMessaging:
         assert out == "" and "no words" in err and "nothing sent" in err
         assert not wait_until(lambda: reg.get(b).handled >= 1, timeout=0.4)
         me = f"agent:{a}"
-        reg.note_owes(me, f"agent:{b}", "do it", id="1")
+        reg.note_owes(me, f"agent:{b}", "do it", id="1", origin_turn="")
         port = reg.question_port(a)
-        err = port.reply("...", id="1")
+        err = port.reply("...", id="1", origin_turn="")
         assert "no words" in err
-        assert reg.reply_debts(me)  # 빚은 그대로
-        assert port.reply("done", id="1") == ""
+        assert reg.reply_debts(me, origin_turn="")  # 빚은 그대로
+        assert port.reply("done", id="1", origin_turn="") == ""
         reg.shutdown_all()
 
     def test_notice_to_peer_creates_no_debt(self, tmp_path, renderer):
@@ -2464,7 +2465,7 @@ class TestPeerMessaging:
         q = next(q for q in runner.queries() if "fyi: I am done" in q)
         assert q == f"── notice [n-1] from {a} (alpha) ──\nfyi: I am done"
         # B 는 A 에게 빚지지 않았다 — 런 요약의 폴백 배달도 없어 A 는 깨지 않는다
-        assert reg.reply_debt(f"agent:{b}", f"agent:{a}") is None
+        assert reg.reply_debt(f"agent:{b}", f"agent:{a}", origin_turn="") is None
         assert not wait_until(lambda: reg.get(a).handled >= 1, timeout=0.4)
         # 대조: 기본(요청)은 빚을 만들고, 그 답(폴백)이 A 를 깨운다
         handler(b, "need your move")
@@ -2493,11 +2494,11 @@ class TestPeerMessaging:
         runner = _RecordingRunner()
         reg, a, b = self._reg_two(tmp_path, runner)
         me = f"agent:{a}"
-        reg.note_owes(me, f"agent:{b}", "do it", id="1")
-        assert reg.reply_debts(me)
+        reg.note_owes(me, f"agent:{b}", "do it", id="1", origin_turn="")
+        assert reg.reply_debts(me, origin_turn="")
         handler = reg.message_handler(f"agent:{a}")
         handler(b, "done, no answer needed", expects_reply=False)
-        assert [d.id for d in reg.reply_debts(me)] == ["1"]
+        assert [d.id for d in reg.reply_debts(me, origin_turn="")] == ["1"]
         reg.shutdown_all()
 
     def test_resolve_key_accepts_prefix_and_name(self, tmp_path, renderer):
@@ -4445,13 +4446,36 @@ class TestReplyTurnAttribution:
         assert _main_mail_turns(reg) == {rid: "t-42"}
         reg.shutdown_all()
 
+    def test_a_turns_request_still_gets_the_agents_no_reply_line(
+        self, tmp_path, renderer
+    ):
+        """main 의 턴이 보낸 요청이라도 그 빚은 받은 에이전트(턴 없는 주체)의 것이다 — 답하지 않고 끝난 런은 그 요청
+        앞으로 🤝 창의 ⚠ 줄(``fallback``)을 남긴다. 그 줄은 main 에게 가는 답 없음 회신(런 끝 정리)보다 먼저 적힌다."""
+        reg = make_registry(tmp_path)
+        try:
+            key, _ = reg.spawn()
+            rid = item_ids.next_id(item_ids.REPLY)
+            assert reg.request(key, "job", item_id=rid, origin_turn="t-5") == ""
+            assert _until(reg, lambda: rid in _main_mail_turns(reg))
+            outs = [
+                r
+                for r in conversation_log.read(reg.get(key).home_dir)
+                if r["direction"] == "out"
+            ]
+            assert [(r["item"], r["to"], r["fallback"]) for r in outs] == [
+                (rid, "main", True)
+            ]
+            assert _is_no_reply(outs[0]["text"], key, "job")
+        finally:
+            reg.shutdown_all()
+
     def test_explicit_reply_goes_to_the_requesting_turn(self, tmp_path):
         """모델의 `reply` (빚 갚기 — `PostOffice.pay`) 도 같은 턴으로 — 런 끝의 답 없음 회신만이 아니다."""
         holder = {}
 
         def replying_runner(kind, start, ctx):
             reg = holder["reg"]
-            for d in reg.reply_debts(kind.owner):
+            for d in reg.reply_debts(kind.owner, origin_turn=""):
                 assert reg.pay_debt(kind.owner, d, "the answer") == ""
             return _FakeLoopResult(output="x"), 0.01
 

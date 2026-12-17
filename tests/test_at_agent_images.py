@@ -89,8 +89,11 @@ def _item(text, media=(REF,)):
 class TestThreeWays:
     def test_pump_opened_turn(self, live):
         item = _item(f"@{live.key} look at this")
-        start = MainLoop.start({"message": item}, threading.Event())
-        assert live.surface.route(start.query, item=item) is True
+        start = MainLoop.start({"message": item}, threading.Event(), "")
+        assert (
+            live.surface.route(start.query, item=item, stop=None, origin_turn="")
+            is True
+        )
         assert wait_until(lambda: live.seen)
         assert live.seen[-1] == ("[user]: look at this", [REF])
 
@@ -115,7 +118,9 @@ class TestThreeWays:
             ports=make_ports(
                 inbox=queue_inbox(lambda: pending.pop(0) if pending else None),
                 # runtime 의 배선과 같이 — 포트는 (글, 그 말의 항목) 을 표면의 route 로
-                route_message=lambda text, item: live.surface.route(text, item=item),
+                route_message=lambda text, item, origin_turn: live.surface.route(
+                    text, item=item, stop=None, origin_turn=origin_turn
+                ),
             ),
             provider=provider,
             capabilities=ModelCapabilities(32768, 4096, False),
@@ -139,7 +144,10 @@ def test_same_start_shape_as_the_agent_channel(live):
     assert wait_until(lambda: live.seen)
     channel = live.seen[-1]
     live.surface.route(
-        f"@{live.key} look at this", item=_item(f"@{live.key} look at this")
+        f"@{live.key} look at this",
+        item=_item(f"@{live.key} look at this"),
+        stop=None,
+        origin_turn="",
     )
     assert wait_until(lambda: len(live.seen) == 2)
     assert live.seen[-1] == channel
@@ -172,7 +180,12 @@ def test_spawn_with_a_task_carries_the_images(tmp_path, monkeypatch):
     )
     try:
         assert (
-            surface.route("@helper-spawn look", item=_item("@helper-spawn look"))
+            surface.route(
+                "@helper-spawn look",
+                item=_item("@helper-spawn look"),
+                stop=None,
+                origin_turn="",
+            )
             is True
         )
         assert wait_until(lambda: seen)
@@ -303,7 +316,10 @@ class TestCommandsThatTakeNoImages:
     def test_web_runs_the_command_and_says_the_attachment_was_not_sent(
         self, live, text
     ):
-        assert live.surface.route(text, item=_item(text)) is True
+        assert (
+            live.surface.route(text, item=_item(text), stop=None, origin_turn="")
+            is True
+        )
         notes = [
             c
             for c in live.renderer.observation.call_args_list
@@ -313,14 +329,21 @@ class TestCommandsThatTakeNoImages:
 
     def test_status_of_an_agent_with_only_an_image(self, live):
         text = f"@{live.key}"
-        assert live.surface.route(text, item=_item(text)) is True
+        assert (
+            live.surface.route(text, item=_item(text), stop=None, origin_turn="")
+            is True
+        )
         texts = [c.args[0] for c in live.renderer.observation.call_args_list]
         assert texts == [IMAGES_NOT_TAKEN]  # 상태는 디스패치 출력으로, 알림은 한 줄
         assert live.seen == []  # 상태만 — 요청은 가지 않았다
 
     def test_no_notice_without_images_or_when_the_command_takes_them(self, live):
-        live.surface.route("@agents", item=_item("@agents", media=()))
-        live.surface.route(f"@{live.key} hi", item=_item(f"@{live.key} hi"))
+        live.surface.route(
+            "@agents", item=_item("@agents", media=()), stop=None, origin_turn=""
+        )
+        live.surface.route(
+            f"@{live.key} hi", item=_item(f"@{live.key} hi"), stop=None, origin_turn=""
+        )
         texts = [c.args[0] for c in live.renderer.observation.call_args_list]
         assert IMAGES_NOT_TAKEN not in texts
 
@@ -332,9 +355,14 @@ class TestCommandsThatTakeNoImages:
         )
         routed: list = []
         surface = _ConsoleSurface(
-            result_file="", dispatch=lambda text, stop, item=None: True
+            result_file="", dispatch=lambda text, stop, item, origin_turn: True
         )
         surface.routed = lambda answer, ok: routed.append(ok)
-        assert surface.route("/stop agt-1", item=_item("/stop agt-1")) is True
+        assert (
+            surface.route(
+                "/stop agt-1", item=_item("/stop agt-1"), stop=None, origin_turn=""
+            )
+            is True
+        )
         assert printed == [IMAGES_NOT_TAKEN]
         assert routed == []  # 알림은 판정·결과 파일에 들지 않는다

@@ -72,7 +72,7 @@ def _cli_surface():
 @pytest.mark.parametrize("text", ["", "   ", "\n", " \t "])
 @pytest.mark.parametrize("make", [_web_surface, _cli_surface], ids=["web", "cli"])
 def test_blank_text_is_not_a_command(make, text):
-    assert make().route(text) is False
+    assert make().route(text, stop=None, origin_turn="") is False
 
 
 def test_image_only_message_opens_a_run_on_the_web_pump():
@@ -117,7 +117,9 @@ def test_image_only_message_injected_mid_run_reaches_the_model(tmp_path):
         query_author="dj",
         ports=make_ports(
             inbox=queue_inbox(lambda: pending.pop(0) if pending else None),
-            route_message=lambda text, item: surface.route(text, item=item),
+            route_message=lambda text, item, origin_turn: surface.route(
+                text, item=item, stop=None, origin_turn=origin_turn
+            ),
         ),
         provider=provider,
         capabilities=ModelCapabilities(32768, 4096, False),

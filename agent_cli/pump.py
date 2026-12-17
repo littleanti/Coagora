@@ -13,6 +13,10 @@ main 상자에서 런을 열 것을 꺼내(줄 선 첫 깨우는 봉투 하나 �
 두 벌이었고, 수명 정책이 run 에만 있어 ``--result-file`` 이 펌프 뒤에 써지는
 구멍(v10.31.2)과 모니터·예약이 붙을 때마다 두 곳을 고치는 비대칭(v10.32.1)이
 여기서 나왔다. 스레드는 호스트가 정한다 — run 은 메인 스레드, web 은 워커.
+
+액터는 둘이다: :class:`MainActor` 는 한 번에 런 하나(직렬 — 기본), :class:`TurnsActor` 는 main 상자의 턴을 상한까지
+함께 연다(병렬 턴, docs/parallel-turns/PORT_DESIGN.md F7). 턴마다 스레드 하나가 그 턴의 런을 돌리고 끝 정리를 한다 —
+런을 여는 판정·런·끝 정리는 같은 코드이고, 다른 것은 런의 턴(``origin_turn``)과 정지 플래그와 감사 시점뿐이다.
 """
 
 from __future__ import annotations
@@ -23,9 +27,11 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from agent_cli.actor import RunEnd, run_actor
-from agent_cli.main_input import MainInput
+from agent_cli.context.manager import origin_turn_scope
+from agent_cli.main_input import MAIN, MainInput
 from agent_cli.subagent import agent_stop
 from agent_cli.tools.result import ToolResult
+from agent_cli.turns import TurnRegistry
 
 
 class LifetimePolicy(Protocol):
@@ -130,14 +136,25 @@ class PumpSurface(Protocol):
         """사람의 말로 연 차례를 화면에 — web 은 말풍선. 메일이 연 런은 부르지 않는다(관찰 줄이 말한다)."""
 
     def bind_stop(self, event: threading.Event | None) -> None:
-        """이 런의 중단 핸들을 표면에 건다(None = 해제)."""
+        """■·Ctrl+C 가 세울 중단 핸들을 표면에 건다(None = 해제) — 직렬은 그 런의 것, 병렬 턴은 방의 것."""
 
-    def route(self, text: str, *, item: dict | None = None) -> bool:
+    def bound_stop(self) -> threading.Event | None:
+        """지금 건 중단 핸들(없으면 None) — 읽기만 한다."""
+
+    def route(
+        self,
+        text: str,
+        *,
+        item: dict | None = None,
+        stop: threading.Event | None,
+        origin_turn: str,
+    ) -> bool:
         """명령을 처리하고 True — 런을 열지 않는다. 들어올 때 명령으로 표시된 말(`MainInput` 항목의 ``command``)만
         온다. 거짓이면 실행이 받지 않았다(문과 실행 사이에 같은 이름의 경로가 생겼다 — `looks_like_slash_command` 의
         규칙 2) — 부르는 쪽은 그 말을 사람의 말로 다룬다. ``item`` 은 그
         글을 실어 온 사람의 말 항목(``{text, nickname, media, …}``, 없으면 None — 터미널 줄) — 그 말에 딸린 것(이미지)은
-        그 말이 가는 곳으로 간다 (v10.149.3)."""
+        그 말이 가는 곳으로 간다 (v10.149.3). ``stop``·``origin_turn`` 은 그 명령을 받은 런의 정지 플래그와 턴(턴 없는
+        런은 "") — 명령이 띄우는 런(`/skill`·`@agent`)이 그것으로 멈추고 그 턴에 속한다."""
 
     def run_starting(self, start: Any) -> None:
         """런을 열기 직전 — 런 바로 앞, 같은 try 안이라 예외는 ``run_failed`` 로 간다. web 은 못 보는 모델에 이미지가
@@ -178,16 +195,24 @@ class MainActor:
 
     def __init__(self, deps: PumpDeps):
         self.deps = deps
+        #: 지금 런의 정지 플래그(한가하면 None) — 런 도중 라우팅한 명령이 같은 것으로 멈춘다
+        self._stop: threading.Event | None = None
+        #: 지금 런이 시작할 때의 다음 서수 — 그 런이 기록한 레코드를 가른다(`ended`)
+        self._run_from = 0
 
     def _bind_stop(self, event: threading.Event | None) -> None:
         """이 런의 정지 플래그를 건다(None = 해제) — 표면(■·Ctrl+C 가 세운다)과 main 상자(닫기가 세운다,
         `MainInput.close`) 둘에. 정지를 세우는 쪽이 어느 것이든 같은 플래그다."""
+        self._stop = event
         self.deps.surface.bind_stop(event)
         self.deps.main_input.bind_stop(event)
 
-    def route(self, text: str, item: dict | None = None) -> bool:
-        """런 **도중** 주입된 아이템의 라우팅(``LoopPorts.route_message``) — 표면의 명령 라우팅 그대로."""
-        return self.deps.surface.route(text, item=item)
+    def route(self, text: str, item: dict | None, origin_turn: str) -> bool:
+        """런 **도중** 주입된 아이템의 라우팅(``LoopPorts.route_message``) — 표면의 명령 라우팅 그대로, 그 런의 정지
+        플래그로. 직렬의 런은 턴이 없다."""
+        return self.deps.surface.route(
+            text, item=item, stop=self._stop, origin_turn=origin_turn
+        )
 
     def run(self) -> None:
         """``KeyboardInterrupt`` 는 잡지 않는다 — 호출자 정책(run 은 중단 안내,
@@ -229,12 +254,14 @@ class MainActor:
         # "Stop everything" 의 조용함은 그 정지 하나의 것 — 새 런은 깨우는 정지 회신으로 시작한다
         d.agent_registry.main_stop_wakes = True
         self._bind_stop(stop_event)
-        start = d.main.start(got, stop_event)
+        start = d.main.start(got, stop_event, "")
         if item is None or not item.get("command"):
             return start
         # 명령의 라우팅도 런과 같은 보호 안 — 그 예외도 `run_failed` 로 간다(web 은 알리고 계속)
         try:
-            routed = d.surface.route(start.query, item=item)
+            routed = d.surface.route(
+                start.query, item=item, stop=stop_event, origin_turn=""
+            )
         except Exception as exc:
             try:
                 if not d.surface.run_failed(exc):
@@ -251,39 +278,69 @@ class MainActor:
         """런 하나 — 그 끝의 사실(`RunEnd`). 런의 예외는 표면이 정한다(`run_failed`): web 은 삼켜 ``crashed`` 로
         돌려주고(끝 정리는 `ended` 가 한다), run 은 전파한다 — 전파하는 길은 여기서 중단 핸들을 푼다(프로세스가 끝난다,
         정리 없이 — 세션 종료 길)."""
+        self._run_from = _next_ordinal(self.deps.main)
+        try:
+            return self._run(start)
+        except Exception:
+            self._bind_stop(None)
+            raise
+
+    def _run(self, start) -> RunEnd:
+        """런 하나 — 그 끝의 사실. 표면이 삼킨 예외는 ``crashed``, 삼키지 않은 것은 전파한다."""
         d = self.deps
-        ctx = getattr(d.main, "ctx", None)
-        self._run_from = ctx.next_ordinal if ctx is not None else 0
         try:
             d.surface.run_starting(start)
             result = d.main.run(start)
         except Exception as exc:
-            swallowed = False
-            try:
-                swallowed = bool(d.surface.run_failed(exc))
-                if not swallowed:
-                    raise
-            finally:
-                if not swallowed:
-                    self._bind_stop(None)
+            if not d.surface.run_failed(exc):
+                raise
             return RunEnd.crashed(exc)
         stop = getattr(start, "stop_event", None)
         return RunEnd.of(result, stopped=bool(stop is not None and stop.is_set()))
 
-    def _run_records(self) -> list[dict]:
-        """이 런이 기록한 레코드 — 정지·답 없음 회신이 그 런의 마지막 호출(·생각)을 뜬다."""
-        ctx = getattr(self.deps.main, "ctx", None)
-        return (
-            ctx.records_since(getattr(self, "_run_from", 0)) if ctx is not None else []
-        )
+    def _settle(
+        self, end: RunEnd, *, records: list[dict], origin_turn: str, audit
+    ) -> None:
+        """런 끝 정리 — 빚 정리·감사(``audit(결과)``)·표면의 런 끝, 한 보호 안(예외는 `run_failed`). ``records`` 는 그
+        런이 기록한 레코드(정지·답 없음 회신이 마지막 호출·생각을 뜬다), ``origin_turn`` 은 그 런의 턴 — 그 턴이 든 빚만
+        정리한다."""
+        d = self.deps
+        result = end.result
+        if end.outcome == "crashed":
+            exc = end.error
+            result = ToolResult(
+                False, error=f"internal error: {type(exc).__name__}: {exc}"
+            )
+        try:
+            from agent_cli.runtime import main_run_ended
 
-    def _run_activity(self) -> list[str]:
-        """이 런의 마지막 호출 — 답 없음 회신의 `Last activity:` 줄(`agent_stop.run_activity`)."""
-        return agent_stop.run_activity(self._run_records())
-
-    def _answer_stopped(self) -> None:
-        """멈춘 런의 빚에 정지 회신 — 그 런이 기록한 레코드에서 마지막 호출·생각을 뜬다(레지스트리가)."""
-        self.deps.agent_registry.answer_main_debts_as_stopped(self._run_records())
+            stopped = end.outcome == "stopped"
+            if stopped:
+                # 멈춘 런의 빚에 정지 회신 — 그 런의 마지막 호출·생각을 싣는다(레지스트리가)
+                d.agent_registry.answer_main_debts_as_stopped(
+                    records, origin_turn=origin_turn
+                )
+            # 실패한 런(턴 상한·LLM 오류)은 그 사유를 — 답 없음 회신의 머리에 원인 한 줄
+            failed = (
+                {
+                    "success": False,
+                    "error": str(getattr(result, "error", "") or ""),
+                }
+                if end.outcome in ("failed", "crashed")
+                else {}
+            )
+            main_run_ended(
+                d.agent_registry,
+                agent_stop.run_activity(records),
+                stopped=stopped,
+                origin_turn=origin_turn,
+                **failed,
+            )
+            audit(result)
+            d.surface.run_ended(result)
+        except Exception as exc:
+            if not d.surface.run_failed(exc):
+                raise
 
     def ended(self, start, end: RunEnd) -> bool:
         """런 끝 정리 — 빚 정리·감사·표면의 런 끝, 같은 보호 안(예외는 `run_failed`). 끝나면 중단 핸들을 푼다.
@@ -300,41 +357,204 @@ class MainActor:
         if end.outcome == "session_end":
             self._bind_stop(None)
             return False
-        result = end.result
-        if end.outcome == "crashed":
-            exc = end.error
-            result = ToolResult(
-                False, error=f"internal error: {type(exc).__name__}: {exc}"
-            )
+        ctx = getattr(d.main, "ctx", None)
+        records = ctx.records_since(self._run_from) if ctx is not None else []
         try:
-            try:
-                from agent_cli.runtime import main_run_ended
-
-                stopped = end.outcome == "stopped"
-                if stopped:
-                    self._answer_stopped()
-                # 실패한 런(턴 상한·LLM 오류)은 그 사유를 — 답 없음 회신의 머리에 원인 한 줄
-                failed = (
-                    {
-                        "success": False,
-                        "error": str(getattr(result, "error", "") or ""),
-                    }
-                    if end.outcome in ("failed", "crashed")
-                    else {}
-                )
-                main_run_ended(
-                    d.agent_registry,
-                    self._run_activity(),
-                    stopped=stopped,
-                    **failed,
-                )
-                if d.auditor is not None:
-                    # 감사 커서는 모든 런이 앞당긴다 — 예외 런의 레코드가 다음 감사 구간에 섞이지 않게
-                    d.auditor.run_ended(result)
-                d.surface.run_ended(result)
-            except Exception as exc:
-                if not d.surface.run_failed(exc):
-                    raise
+            # 감사 커서는 모든 런이 앞당긴다 — 예외 런의 레코드가 다음 감사 구간에 섞이지 않게
+            self._settle(
+                end,
+                records=records,
+                origin_turn="",
+                audit=d.auditor.run_ended if d.auditor is not None else _no_audit,
+            )
         finally:
             self._bind_stop(None)
         return False
+
+
+class TurnsActor(MainActor):
+    """병렬 턴의 main 액터 (F7) — main 상자의 턴(`turns.TurnRegistry`)을 ``max_concurrent`` 개까지 함께 연다. 펌프
+    스레드는 턴을 열기만 하고(어느 열린 턴에도 가지 않는 첫 깨우는 봉투 — 그 소유자의 턴), 턴마다 스레드 하나가 그 턴의
+    일을 한다: 명령이면 그 턴 안에서 라우팅하고, 아니면 런(`Start.origin_turn` = 턴 id)을 돌리고 끝 정리를 한 뒤, 어떻게
+    끝나든 턴을 닫는다. 그 스레드의 기록은 그 턴의 것이다(`origin_turn_scope` — 레코드의 턴, 컨텍스트의 턴 칸).
+
+    정지: 턴마다 자기 플래그가 있고(엔진이 스스로 세우는 정지 — StaleGuard 의 Stop — 는 그 턴만 멈춘다), 그 플래그는
+    방의 플래그를 함께 본다(`agent_stop.LinkedStop`). 방의 플래그는 표면(■·Ctrl+C)과 main 상자(닫기)에 걸린다 — 방 전체의
+    정지다. 이미 선 방의 플래그는 새로 여는 턴에 물려주지 않는다(새 플래그를 건다). 턴 하나만의 정지는 아직 없다.
+
+    감사: 턴들의 기록이 서로 끼어 쌓이므로 열린 턴이 하나도 없을 때(방이 조용해질 때) 그동안 끝난 런들을 한 구간으로
+    감사한다(`SessionAuditor.runs_ended`). 런을 연 턴이 없었으면(명령만) 감사 커서를 움직이지 않는다 — 직렬과 같다.
+
+    예외: 표면이 삼키지 않은 턴의 예외(턴의 일·턴 닫기)는 main 상자를 닫아 다른 턴과 펌프를 끝내고, 턴이 모두 끝난 뒤
+    펌프가 다시 던진다(처음 것). 펌프 자신의 예외(턴 열기의 실패·Ctrl+C)도 main 상자를 닫고 — 열다 만 턴은 닫는다 —
+    돌던 턴이 모두 끝나기를 기다린 뒤 다시 던진다. 어느 쪽이든 남는 턴 스레드는 없다."""
+
+    def __init__(self, deps: PumpDeps, *, max_concurrent: int):
+        super().__init__(deps)
+        self._turns = TurnRegistry(
+            deps.main_input.post, MAIN, max_concurrent=max_concurrent
+        )
+        #: 재진입 — 턴을 닫는 구간(락 안)의 실패도 `_fail` 이 같은 락으로 적는다
+        self._lock = threading.RLock()
+        #: 턴 id → 그 턴의 정지 플래그 — 돌고 있는(스레드가 있는) 턴만
+        self._stops: dict[str, threading.Event] = {}
+        #: 띄운 턴 스레드 — 펌프 스레드만 만진다
+        self._threads: list[threading.Thread] = []
+        #: 방이 마지막으로 조용했던 뒤 끝난 런들의 결과 — 다음 조용함이 감사한다
+        self._ended: list = []
+        self._failure: BaseException | None = None
+
+    def route(self, text: str, item: dict | None, origin_turn: str) -> bool:
+        """턴 경계에 흡수한 명령의 라우팅 — 그 턴의 정지 플래그와 턴으로."""
+        with self._lock:
+            stop = self._stops.get(origin_turn, self._stop)
+        return self.deps.surface.route(
+            text, item=item, stop=stop, origin_turn=origin_turn
+        )
+
+    def run(self) -> None:
+        """턴을 여는 루프를 돈다. 어떻게 끝나든 돌던 턴이 모두 끝나기를 기다린다 — 펌프 자신의 예외는 main 상자를
+        닫아(방의 정지) 턴들을 끝낸 뒤 다시 던지고, 턴의 예외는 그 뒤에 다시 던진다."""
+        try:
+            run_actor(self)
+        except BaseException:
+            self.deps.main_input.close()
+            raise
+        finally:
+            for thread in self._threads:
+                thread.join()
+        if self._failure is not None:
+            raise self._failure
+
+    # ── `actor.Actor` ───────────────────────────────
+
+    def should_stop(self) -> bool:
+        with self._lock:
+            if self._stops:
+                return False  # 돌고 있는 턴이 있다 — 일이다
+        return self.deps.policy.should_stop()
+
+    def idle(self) -> None:
+        with self._lock:
+            quiet = not self._stops
+        if quiet:
+            self.deps.surface.idle()
+
+    def take(self, timeout: float | None):
+        """다음 턴 — ``(Turn, 흡수 항목)``(`MainInput.wait_to_open_turn`), `CLOSED`, 또는 None(시한). 터미널을 읽는
+        표면이면 시한의 반은 터미널이다(직렬과 같다)."""
+        read = self.deps.read_terminal
+        if read is not None and timeout is not None and read(timeout / 2) is not None:
+            timeout = timeout / 2
+        return self.deps.main_input.wait_to_open_turn(self._turns, timeout=timeout)
+
+    def open(self, got):
+        """턴 하나를 연다 — 바쁨을 알리고, 그 턴의 정지 플래그를 짓고, 말풍선을 내고, 그 턴의 스레드를 띄운다. 런은 그
+        스레드가 돌린다(펌프에는 런을 돌려주지 않는다). 스레드를 띄우기 전에 실패하면 그 턴을 닫고 다시 던진다 —
+        `run` 이 main 상자를 닫고 돌던 턴들을 기다린다."""
+        turn, opened = got
+        d = self.deps
+        d.agent_registry.main_stop_wakes = True
+        try:
+            with self._lock:
+                # 바쁨은 락 안 — 마지막 턴이 닫히며 알리는 한가함(`_turn_closed`)과 순서가 뒤집히지 않게
+                d.surface.busy()
+                if self._stop is None or self._stop.is_set():
+                    self._bind_stop(threading.Event())
+                stop = agent_stop.LinkedStop(self._stop, d.main_input.closed)
+                self._stops[turn.id] = stop
+            item = opened.get("message")
+            if item is not None:
+                d.surface.echo(item)
+            thread = threading.Thread(
+                target=self._turn,
+                args=(turn.id, opened, stop),
+                name=f"main-{turn.id}",
+                daemon=True,
+            )
+            thread.start()
+        except BaseException:
+            self._close_turn(turn.id)
+            raise
+        self._threads = [t for t in self._threads if t.is_alive()] + [thread]
+
+    # ── 턴 하나 (그 턴의 스레드) ─────────────────────
+
+    def _turn(self, turn_id: str, opened: dict, stop: threading.Event) -> None:
+        d = self.deps
+        ctx = getattr(d.main, "ctx", None)
+        try:
+            with origin_turn_scope(ctx, turn_id):
+                start = d.main.start(opened, stop, turn_id)
+                item = opened.get("message")
+                if item is not None and item.get("command"):
+                    try:
+                        routed = d.surface.route(
+                            start.query, item=item, stop=stop, origin_turn=turn_id
+                        )
+                    except Exception as exc:
+                        if not d.surface.run_failed(exc):
+                            raise
+                        return
+                    if routed:
+                        return
+                run_from = _next_ordinal(d.main)
+                end = self._run(start)
+                if end.outcome == "session_end":
+                    return
+                self._settle(
+                    end,
+                    records=ctx.records_since(run_from) if ctx is not None else [],
+                    origin_turn=turn_id,
+                    audit=self._ended.append,
+                )
+        except BaseException as exc:
+            self._fail(exc)
+        finally:
+            self._close_turn(turn_id)
+
+    def _fail(self, exc: BaseException) -> None:
+        """턴의 실패 — 처음 것을 적고 main 상자를 닫는다(다른 턴과 펌프를 끝낸다 — `run` 이 다시 던진다)."""
+        with self._lock:
+            if self._failure is None:
+                self._failure = exc
+        self.deps.main_input.close()
+
+    def _close_turn(self, turn_id: str) -> None:
+        """턴을 닫는다 — 창구의 턴과 이 액터의 정지 칸 둘 다(한쪽이 던져도 다른 쪽은 한다). 그 예외는 턴의 실패다."""
+        try:
+            try:
+                self._turns.close(turn_id)
+            finally:
+                self._turn_closed(turn_id)
+        except BaseException as exc:
+            self._fail(exc)
+
+    def _turn_closed(self, turn_id: str) -> None:
+        """턴이 닫혔다 — 마지막 턴이면 방이 조용하다: 방의 정지 플래그를 풀고, 그동안 끝난 런들을 감사하고(예외는 끝
+        정리와 같이 `run_failed`), 표면에 한가함을 알린다. 모두 락 안이다 — 펌프가 다음 턴을 열어 그 기록이 감사 구간에
+        섞이거나 그 턴의 바쁨이 이 한가함보다 먼저 가지 않게. 정지 칸을 짓기 전에 실패한 턴도 온다(칸이 없다)."""
+        d = self.deps
+        with self._lock:
+            self._stops.pop(turn_id, None)
+            if self._stops:
+                return
+            self._bind_stop(None)
+            ended, self._ended = self._ended, []
+            if ended and d.auditor is not None:
+                try:
+                    d.auditor.runs_ended(ended)
+                except Exception as exc:
+                    if not d.surface.run_failed(exc):
+                        self._fail(exc)
+            d.surface.idle()
+
+
+def _no_audit(result) -> None:
+    """감사자가 없는 세션의 감사 자리."""
+
+
+def _next_ordinal(main) -> int:
+    """main 컨텍스트에 다음으로 붙을 레코드의 서수 — 런이 기록한 것을 가르는 기준(컨텍스트가 없으면 0)."""
+    ctx = getattr(main, "ctx", None)
+    return ctx.next_ordinal if ctx is not None else 0

@@ -34,8 +34,8 @@ def two(tmp_path):
     b, _ = reg.spawn(name="b")
     assert wait_until(lambda: all(reg.get(k).state == "idle" for k in (a, b)))
     me, them = f"agent:{b}", f"agent:{a}"
-    d1 = reg.note_owes(me, them, "first")
-    d2 = reg.note_owes(me, them, "second")
+    d1 = reg.note_owes(me, them, "first", origin_turn="")
+    d2 = reg.note_owes(me, them, "second", origin_turn="")
     try:
         yield reg, a, b, me, d1, d2
     finally:
@@ -44,7 +44,7 @@ def two(tmp_path):
 
 
 def _owed(reg, me):
-    return [d.id for d in reg.reply_debts(me)]
+    return [d.id for d in reg.reply_debts(me, origin_turn="")]
 
 
 def test_the_same_envelope_without_settles_closes_nothing(two):
@@ -74,7 +74,7 @@ def test_settles_closes_that_row_only(two):
     )
     assert err == ""
     assert _owed(reg, me) == [d1.id]
-    assert reg.debt_by_id(me, d2.id).settled
+    assert reg.debt_by_id(me, d2.id, origin_turn="").settled
 
 
 def test_settles_is_not_written_into_the_item_or_the_state_file(two, tmp_path):
@@ -90,10 +90,10 @@ def test_unknown_and_already_closed_ids_keep_todays_wording(two):
     """없는 rid·이미 닫힌 rid — 거절 문구는 지금 그대로(`QuestionPort.reply`)."""
     reg, a, b, me, _d1, d2 = two
     port = reg.question_port(b)
-    assert port.reply("answer two", id=d2.id) == ""
-    again = port.reply("answer two again", id=d2.id)
+    assert port.reply("answer two", id=d2.id, origin_turn="") == ""
+    again = port.reply("answer two again", id=d2.id, origin_turn="")
     assert again.startswith(f"already replied to [{d2.id}] ({d2.to}) in this run")
-    unknown = port.reply("hm", id="r-999")
+    unknown = port.reply("hm", id="r-999", origin_turn="")
     assert unknown.startswith('no unpaid request "r-999" — you owe: ')
     with pytest.raises(RowError):  # 갚는 자리가 없는 줄을 대면 배달 전에 거절된다
         reg.request(a, "x", author=me, kind="reply", re="r-999", settles="r-999")

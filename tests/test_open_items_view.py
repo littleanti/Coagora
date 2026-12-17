@@ -37,7 +37,7 @@ class _Port:
         self.list = list(debts)
         self.key = "agt-fake"  # 에이전트의 포트
 
-    def debts(self):
+    def debts(self, *, origin_turn):
         return list(self.list)
 
 
@@ -105,7 +105,7 @@ class TestSnapshot:
 
     def test_debts_come_first_like_the_tail(self):
         lg = Ledger()
-        lg.bind_questions(_Port([_REPLY]))
+        lg.bind_questions(_Port([_REPLY]), origin_turn="")
         lg.add_request("u-1", "dj", "A")
         items = lg.snapshot(1)["items"]
         assert [i["id"] for i in items] == ["r-4", "u-1"]

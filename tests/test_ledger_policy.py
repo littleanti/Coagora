@@ -42,7 +42,7 @@ class _Port:
         self.list = list(debts)
         self.key = "agt-fake"  # 에이전트의 포트
 
-    def debts(self):
+    def debts(self, *, origin_turn):
         return list(self.list)
 
 
@@ -190,7 +190,7 @@ class TestIdsAreOneFormat:
         assert MainInput().enqueue("c", "hi")["id"] == "u-1"
         reg = AgentRegistry(tmp_path)
         # 번호 공간 하나를 모든 접두가 함께 쓴다 (v10.77.0)
-        assert reg.note_owes("main", "agent:agt-a", "t").id == "r-2"
+        assert reg.note_owes("main", "agent:agt-a", "t", origin_turn="").id == "r-2"
         to_main(reg, {"kind": "job", "output": "🧵 job #1 finished"})
         assert reg.pending_mail()[0]["id"] == "n-3"
 
@@ -233,11 +233,13 @@ class TestMainRepliesById:
         monkeypatch.setattr(
             reg, "request", lambda k, text, **kw: sent.append((k, text, kw)) or ""
         )
-        d1 = reg.note_owes("main", f"agent:{key}", "첫 질문")
-        d2 = reg.note_owes("main", f"agent:{key}", "둘째 질문")
+        d1 = reg.note_owes("main", f"agent:{key}", "첫 질문", origin_turn="")
+        d2 = reg.note_owes("main", f"agent:{key}", "둘째 질문", origin_turn="")
         port = reg.question_port(None)
-        assert port.reply("둘째 답", id=d2.id) == ""
-        assert [d.id for d in reg.reply_debts("main")] == [d1.id]  # 그 빚만
+        assert port.reply("둘째 답", id=d2.id, origin_turn="") == ""
+        assert [d.id for d in reg.reply_debts("main", origin_turn="")] == [
+            d1.id
+        ]  # 그 빚만
         # main 의 회신도 봉투(reply re [r-…])로 간다 (v10.77.0). settles — 이 배달이 그 빚을 닫는다(v10.145.0)
         assert sent == [
             (
@@ -257,15 +259,15 @@ class TestMainRepliesById:
         from tests.test_agents_live import make_registry
 
         reg = make_registry(tmp_path)
-        reg.note_owes("main", "agent:agt-a", "질문")
-        err = reg.question_port(None).reply("답")
+        reg.note_owes("main", "agent:agt-a", "질문", origin_turn="")
+        err = reg.question_port(None).reply("답", origin_turn="")
         assert err.startswith("reply needs `id`") and "[r-1]" in err
 
     def test_nothing_owed_points_to_message(self, tmp_path):
         from tests.test_agents_live import make_registry
 
         reg = make_registry(tmp_path)
-        err = reg.question_port(None).reply("답", id="r-1")
+        err = reg.question_port(None).reply("답", id="r-1", origin_turn="")
         assert err.startswith("nothing to reply to") and "use `message`" in err
 
 
@@ -288,7 +290,8 @@ def test_multi_line_bodies_are_folded_to_one_item_line():
     """여러 줄 본문도 항목은 한 줄 — 닫는 도구가 그 줄 끝에 붙는다."""
     led = Ledger()
     led.bind_questions(
-        _Port([{**_REPLY, "text": "AUDIT findings\n[1] unmet\n  — 다시"}])
+        _Port([{**_REPLY, "text": "AUDIT findings\n[1] unmet\n  — 다시"}]),
+        origin_turn="",
     )
     led.add_request("u-1", "dj", "첫 줄\n둘째 줄")
     block = led.block()
@@ -309,5 +312,5 @@ def test_result_shape_line_sits_under_the_complete_clause_only():
     assert lines[i + 1] == RESULT_SHAPE_LINE
     assert "`Checked:`" in RESULT_SHAPE_LINE and "`Not checked:`" in RESULT_SHAPE_LINE
     led2 = Ledger()
-    led2.bind_questions(_Port([_REPLY]))
+    led2.bind_questions(_Port([_REPLY]), origin_turn="")
     assert RESULT_SHAPE_LINE not in led2.block()  # 행동으로 닫는 빚뿐이면 없음

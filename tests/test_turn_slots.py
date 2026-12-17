@@ -207,6 +207,105 @@ class TestCompactionHooks:
         b.close()
 
 
+class TestWiringOutlivesItsTurn:
+    """루프가 없는 일(턴을 연 `/compact`)은 직렬처럼 마지막으로 끝난 루프의 배선을 쓴다 — 돌고 있는 다른 턴의 것은
+    빌리지 않는다(F7 `+pt.13`)."""
+
+    def test_a_new_turn_inherits_the_last_finished_loops_wiring(self, ctx):
+        def attach(who: str):
+            summary = lambda msgs, **_kw: who
+            ctx.set_compactor(summary, boundary_room=lambda: 1)
+            ctx.set_describer(lambda refs: {})
+            ctx.set_recorder(who)
+            return summary
+
+        command = _Turn(ctx, "t-1")  # 끝난 루프가 아직 없다 — 물려받을 것이 없다
+        assert command.do(lambda: ctx._turn_slot().compactor) is None
+        a = _Turn(ctx, "t-2")
+        mine = a.do(lambda: attach("a"))
+        assert ctx._slot.compactor is None  # 돌고 있는 턴의 배선은 컨텍스트의 칸에 없다
+        a.close()
+        assert ctx._slot.compactor is mine and ctx._slot.recorder == "a"
+        later = _Turn(ctx, "t-3")
+        assert later.do(lambda: ctx._turn_slot().compactor) is mine
+        assert later.do(lambda: ctx._turn_slot().boundary_room()) == 1
+        # 물려받기만 한 칸은 거둘 때 배선을 남기지 않는다 — 그보다 나중에 끝난 루프의 것을 덮지 않는다
+        b = _Turn(ctx, "t-4")
+        theirs = b.do(lambda: attach("b"))
+        b.close()
+        command.close()
+        later.close()
+        assert ctx._slot.compactor is theirs and ctx._slot.recorder == "b"
+
+    def test_pins_are_not_inherited(self, ctx):
+        ctx.set_open_requests(lambda: ["u-0"])
+        t = _Turn(ctx, "t-1")
+        assert t.do(lambda: ctx._turn_slot().open_requests) is None
+        t.close()
+
+
+class TestReconcileWhileOthersWrite:
+    """호출하는 동안 다른 턴이 캐시를 바꿨다 — 서버의 수는 요청을 지을 때의 캐시를 센 것이니 그 뒤의 변화를 얹는다."""
+
+    def test_records_added_during_the_call_stay_counted(self, ctx):
+        ctx.add({"role": "user", "content": "q " * 50})
+        _messages, at_request = ctx.messages_with_tokens()
+        ctx.add({"role": "user", "content": "another turn " * 40})  # 호출 도중
+        added = ctx.get_estimated_tokens() - at_request
+        assert added > 0
+        ctx.reconcile_actual_tokens(
+            5000, outside_bytes=400, cache_tokens_at_request=at_request
+        )
+        assert (
+            ctx.get_estimated_tokens() == 5000 - 100 + added
+        )  # 비율이 없으면 바깥은 바이트 / 4
+
+    def test_without_a_mark_the_server_number_stands(self, ctx):
+        ctx.add({"role": "user", "content": "q " * 50})
+        ctx.reconcile_actual_tokens(5000, outside_bytes=400)
+        assert ctx.get_estimated_tokens() == 4900
+
+    def test_the_loop_marks_the_cache_it_sent(self, ctx):
+        """루프는 요청 메시지와 함께 읽은 캐시 토큰을 실측 맞춤에 넘긴다 — 호출 도중 다른 턴이 쓴 기록은 그 뒤의 변화다."""
+        from agent_cli.providers.base import (
+            LLMResponse,
+            ModelCapabilities,
+            TokenUsage,
+        )
+        from tests.loopkit import run_loop
+        from tests.test_loop import TEST_PORTS, _complete
+
+        seen: dict = {}
+        real = ctx.reconcile_actual_tokens
+
+        def reconcile(actual, **kw):
+            seen["mark"] = kw.get("cache_tokens_at_request")
+            return real(actual, **kw)
+
+        def call(*_a, **_kw):
+            seen["sent"] = ctx.get_estimated_tokens()
+            ctx.add({"role": "user", "content": "another turn " * 40})  # 호출 도중
+            return LLMResponse(
+                content=_complete("done"),
+                usage=TokenUsage(input_tokens=5000, output_tokens=10),
+            )
+
+        ctx.reconcile_actual_tokens = reconcile
+        result = run_loop(
+            ports=TEST_PORTS,
+            query="q",
+            provider=type("P", (), {"call": staticmethod(call)})(),
+            capabilities=ModelCapabilities(
+                context_window=32768, max_output_tokens=4096, supports_thinking=False
+            ),
+            model="m",
+            ctx=ctx,
+        )
+        assert result.output == "done"
+        assert seen["mark"] == seen["sent"]
+        assert ctx.get_estimated_tokens() > seen["sent"]
+
+
 class TestPins:
     def test_a_turns_compaction_keeps_every_open_turns_requests(self, ctx):
         """캐시는 함께 쓴다 — 한 턴의 압축이 다른 턴의 미답 요청 원문을 자르면 안 된다."""
@@ -566,7 +665,9 @@ class TestLoopAttachesInItsTurn:
             d == {"context_slot": False, "turn_slot": True, "turns": ["t-3"]}
             for d in during
         )
-        assert ctx._turn_slots == {} and ctx._slot.compactor is None
+        # 턴이 끝나면 그 배선이 컨텍스트의 칸에 남는다 — 루프 없는 다음 일(`/compact`)이 쓰는 "마지막으로 끝난 루프의 것"
+        assert ctx._turn_slots == {}
+        assert ctx._slot.compactor == loop._llm_compact_summarize
 
     def test_a_turnless_loop_attaches_at_construction(self, tmp_path):
         during: list = []

@@ -266,7 +266,7 @@ class TestKindsStateTheirPolicy:
             agent_registry=reg,
             mcp_manager=None,
             enqueue_user_message=lambda text, nickname: {},
-            route_message=lambda t, i: False,
+            route_message=lambda t, i, o: False,
             max_turns=0,
             max_depth=2,
             verbose=False,

@@ -40,11 +40,17 @@ class SessionAuditor:
         런이 앞당긴다 — 실패한 런·사람의 요청이 없는 런의 레코드가 다음 감사 구간에 섞이지 않게.
 
         돌려주는 값: 띄운 요청 본문(빈 문자열 = 안 띄웠다)."""
+        return self.runs_ended([result])
+
+    def runs_ended(self, results) -> str:
+        """main 의 런들이 끝났고 지금 도는 런이 없다 — 커서 뒤의 기록은 전부 그 런들의 것이다(병렬 턴은 기록이 서로
+        끼어 쌓이므로 방이 조용해질 때 한 번에 — `pump.TurnsActor`). 하나라도 성공했고 사람의 요청을 들었으면 그 구간을
+        감사한다. 커서는 언제나 앞당긴다(`run_ended` 와 같은 규칙)."""
         a, b = self._cursor + 1, self.ctx.next_ordinal  # seq 는 1 기준 줄 번호
         self._cursor = b
         if not self.active or b < a:
             return ""
-        if not result.success or not result.human_requests:
+        if not any(r.success and r.human_requests for r in results):
             return ""
         text = AUDIT_REQUEST.format(
             a=a,

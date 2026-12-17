@@ -180,7 +180,7 @@ def _reply_to_peer(world):
     _, err = reg.message_handler(f"agent:{asker}")(debtor, "what is 2+2?")
     assert err == ""
     assert wait_until(lambda: reg.get(debtor).state == "busy")
-    (d,) = reg.reply_debts(f"agent:{debtor}")
+    (d,) = reg.reply_debts(f"agent:{debtor}", origin_turn="")
     world.once_landed(
         f"agent:{asker}",
         lambda: reg.message_handler(f"agent:{asker}")(debtor, "thanks, one more"),

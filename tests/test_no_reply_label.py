@@ -53,8 +53,10 @@ def test_a_run_opened_by_a_checkin_labels_its_note_with_the_debt(helper):
     """앞선 런이 `wait` 로 남긴 main 의 요청 — 체크인(``n-77``)이 연 런이 회신 없이 끝나면 답 없음 회신은 그 요청에
     대한 것."""
     reg, key = helper
-    debt = reg.note_owes(f"agent:{key}", "main", "TASK from main")
-    assert reg.end_run(f"agent:{key}", [], run="n-77", success=True) == 1
+    debt = reg.note_owes(f"agent:{key}", "main", "TASK from main", origin_turn="")
+    assert (
+        reg.end_run(f"agent:{key}", [], run="n-77", success=True, origin_turn="") == 1
+    )
     (head,) = _heads(reg)
     assert head.endswith(f"re [{debt.id}] · no reply ──") and "n-77" not in head
 
@@ -62,9 +64,11 @@ def test_a_run_opened_by_a_checkin_labels_its_note_with_the_debt(helper):
 def test_a_second_request_absorbed_mid_run_gets_its_own_label(helper):
     """런을 연 요청과 런 도중 흡수한 둘째 요청 — 답 없음 회신 둘이 각자 자기 요청의 id 를 단다."""
     reg, key = helper
-    first = reg.note_owes(f"agent:{key}", "main", "first")
-    second = reg.note_owes(f"agent:{key}", "main", "second")
-    assert reg.end_run(f"agent:{key}", [], run=first.id, success=True) == 2
+    first = reg.note_owes(f"agent:{key}", "main", "first", origin_turn="")
+    second = reg.note_owes(f"agent:{key}", "main", "second", origin_turn="")
+    assert (
+        reg.end_run(f"agent:{key}", [], run=first.id, success=True, origin_turn="") == 2
+    )
     heads = _heads(reg)
     assert [h.rsplit("re [", 1)[1] for h in heads] == [
         f"{first.id}] · no reply ──",
@@ -97,7 +101,9 @@ def _run_with_two_requests(reg, key, door, *, first_author="main") -> tuple[str,
     first = tm.current_item
     assert reg.request(key, "second") == ""
     reg.absorb_pending(tm)
-    (second,) = [d.id for d in reg.reply_debts(f"agent:{key}") if d.id != first]
+    (second,) = [
+        d.id for d in reg.reply_debts(f"agent:{key}", origin_turn="") if d.id != first
+    ]
     door.set()
     assert wait_until(lambda: tm.state == "idle")
     return first, second

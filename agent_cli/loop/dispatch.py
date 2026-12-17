@@ -1644,7 +1644,11 @@ class TurnDispatcher:
             tool_input=json.dumps(args, ensure_ascii=False),
         )
         try:
-            err = port.reply(text, id=str(args.get("id", "") or ""))
+            err = port.reply(
+                text,
+                id=str(args.get("id", "") or ""),
+                origin_turn=self.cfg.origin_turn,
+            )
         except Exception as e:
             err = f"reply failed: {type(e).__name__}: {e}"
         if err:

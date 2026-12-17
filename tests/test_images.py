@@ -439,7 +439,7 @@ class TestQueueAndRequest:
         assert q.enqueue(None, "plain")["media"] == []
         import threading
 
-        start = MainLoop.start({"message": item}, threading.Event())
+        start = MainLoop.start({"message": item}, threading.Event(), "")
         assert start.media == [ref] and start.query == "look"
 
 

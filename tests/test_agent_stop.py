@@ -555,7 +555,7 @@ class TestDiedWorkerDebts:
         assert agent_wake_lines(reg, me) == []
         assert reg.checkin_agent_lines(me, {}) == ([], False, False)
         assert reg.awaited_replies(me) == []
-        assert reg.reply_debts(f"agent:{tm.key}") == []
+        assert reg.reply_debts(f"agent:{tm.key}", origin_turn="") == []
 
     def test_the_current_and_the_absorbed_request_get_the_same_notice(self, reg, stage):
         p6 = peer(reg)
@@ -606,7 +606,7 @@ class TestDiedWorkerDebts:
         assert until(lambda: gone(tm))
         assert peer_replies(p6) == []
         assert reg._post.row("r-53") is None
-        assert reg.reply_debts(f"agent:{tm.key}") == []
+        assert reg.reply_debts(f"agent:{tm.key}", origin_turn="") == []
 
     def test_a_late_kill_sends_no_second_notice(self, reg, stage):
         p6 = peer(reg)
@@ -646,7 +646,7 @@ class TestRepliesAreNotItems:
         assert mail_item(m) is None  # 장부 항목이 아니다 — 기다리던 r-5 를 닫을 뿐
         (it,) = peer_replies(p6)
         assert it["expects_reply"] is False  # 빚이 아니다
-        assert reg.reply_debts(f"agent:{p6.key}") == []
+        assert reg.reply_debts(f"agent:{p6.key}", origin_turn="") == []
 
 
 class TestPersistence:
@@ -1039,7 +1039,7 @@ class TestAwaitedWhileStopping:
         on = mailbox.accept_wait()
         mailbox.clear_waiting()
         ledger = Ledger()
-        ledger.bind_questions(reg.question_port(None))
+        ledger.bind_questions(reg.question_port(None), origin_turn="")
         seen = {
             "main": [r["id"] for r in reg.awaited_replies("main")],
             "peer": [r["id"] for r in reg.awaited_replies(f"agent:{p6.key}")],

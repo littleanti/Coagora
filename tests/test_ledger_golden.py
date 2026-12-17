@@ -52,7 +52,7 @@ class _Port:
         self._debts = list(debts)
         self.key = "agt-fake" if resident else None
 
-    def debts(self):
+    def debts(self, *, origin_turn):
         return list(self._debts)
 
 

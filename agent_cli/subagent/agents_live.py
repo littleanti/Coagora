@@ -751,10 +751,12 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         text: str,
         *,
         id: str = "",
+        origin_turn: str,
     ) -> ReplyDebt:
         """``debtor`` 가 ``to`` 에게 회신을 빚진다 — 요청마다 새 빚(v9.25.0).
         같은 상대의 요청이 여럿이면 각각 갚아야 한다. ``id`` 를 안 주면 새
-        `r-` id 를 받는다(main 에 배달된 `message` — 갚는 도구가 상대만 고른다)."""
+        `r-` id 를 받는다(main 에 배달된 `message` — 갚는 도구가 상대만 고른다). ``origin_turn`` 은 빚을 진 런의 턴 —
+        봉투 없이 적는 빚이면 그 턴이 든다(봉투가 이미 연 줄은 그것을 집은 턴이 들고 있다)."""
         with self._cv:
             if not id:
                 id = item_ids.next_id(item_ids.REPLY)
@@ -764,9 +766,11 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                 row is None
             ):  # 봉투 없이 적는 빚 — 봉투가 이미 줄을 열었으면(런 시작·흡수가 집었다) 그 줄이다
                 if is_human_addr(to):
-                    row = self._post.open_human(rid, to, debtor, text)
+                    row = self._post.open_human(
+                        rid, to, debtor, text, held_by=origin_turn
+                    )
                 else:
-                    row = self._post.owe(rid, debtor, to, text)
+                    row = self._post.owe(rid, debtor, to, text, held_by=origin_turn)
             return _debt_view(row)
 
     def pay_debt(self, debtor: str, d: ReplyDebt, text: str) -> str:
@@ -809,9 +813,10 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             requester, key, text, re=d.id, settles=d.id, lines=out
         )
 
-    def reply_facts(self, debtor: str, id: str) -> ReplyFacts:
+    def reply_facts(self, debtor: str, id: str, *, origin_turn: str) -> ReplyFacts:
         """`reply` 판정의 재료(`question_port.ReplyFacts`) — ``_cv`` 를 한 번 쥐고 뜬다. 런을 연 주소는 에이전트만
-        안다(지금 런의 첫 항목 author); main 의 런은 펌프가 연다 — None. 읽기만 한다."""
+        안다(지금 런의 첫 항목 author); main 의 런은 펌프가 연다 — None. 빚은 ``origin_turn`` 턴의 런이 든 것만(다른 턴의
+        빚은 이 런의 것이 아니다). 읽기만 한다."""
         with self._cv:
             opener = None
             if debtor.startswith("agent:"):
@@ -821,40 +826,56 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                 ):  # 빈 author 도 "아는" 것이다 — 그 주소에게 진 줄이 없을 뿐
                     opener = str(tm.current_author or "")
             return ReplyFacts(
-                owed=tuple(self.reply_debts(debtor)),
+                owed=tuple(self.reply_debts(debtor, origin_turn=origin_turn)),
                 opener=opener,
-                opener_row=None if opener is None else self.reply_debt(debtor, opener),
-                by_id=self.debt_by_id(debtor, id) if id else None,
+                opener_row=None
+                if opener is None
+                else self.reply_debt(debtor, opener, origin_turn=origin_turn),
+                by_id=self.debt_by_id(debtor, id, origin_turn=origin_turn)
+                if id
+                else None,
             )
 
-    def reply_debt(self, debtor: str, to: str) -> ReplyDebt | None:
+    def reply_debt(self, debtor: str, to: str, *, origin_turn: str) -> ReplyDebt | None:
         """``to`` 에게 진 빚 중 **가장 최근** 것 — 갚았든 아니든 (거부 사유용)."""
         with self._cv:
             for row in reversed(self._post.rows()):
-                if self._is_debt_of(row, debtor) and row.src == to:
+                if self._is_debt_of(row, debtor, origin_turn) and row.src == to:
                     return _debt_view(row)
             return None
 
-    def debt_by_id(self, debtor: str, id: str) -> ReplyDebt | None:
+    def debt_by_id(self, debtor: str, id: str, *, origin_turn: str) -> ReplyDebt | None:
         with self._cv:
             row = self._post.row(str(id))
-            return _debt_view(row) if row and self._is_debt_of(row, debtor) else None
+            return (
+                _debt_view(row)
+                if row and self._is_debt_of(row, debtor, origin_turn)
+                else None
+            )
 
     @staticmethod
-    def _is_debt_of(row, debtor: str) -> bool:
-        """``debtor`` 가 진 빚의 줄인가 — 집었거나(빚) 런 안에서 닫힌(갚은) r 줄, 그리고 사람 말(u — 창이 곧
-        배달이라 갚을 것이 없지만 거부 사유가 읽는다). 줄 선 것은 아직 빚이 아니다."""
-        return row.dst == debtor and row.kind in ("r", "u") and row.state != "queued"
+    def _is_debt_of(row, debtor: str, origin_turn: str) -> bool:
+        """``debtor`` 의 ``origin_turn`` 턴이 진 빚의 줄인가 — 그 턴이 집었거나(빚) 런 안에서 닫은(갚은) r 줄, 그리고 사람
+        말(u — 창이 곧 배달이라 갚을 것이 없지만 거부 사유가 읽는다). 줄 선 것은 아직 빚이 아니다."""
+        return (
+            row.dst == debtor
+            and row.kind in ("r", "u")
+            and row.state != "queued"
+            and row.held_by == origin_turn
+        )
 
-    def reply_debts(self, debtor: str) -> list[ReplyDebt]:
+    def reply_debts(self, debtor: str, *, origin_turn: str) -> list[ReplyDebt]:
         """아직 안 갚은 빚 — 사람 주소 제외(창이 곧 배달).
 
         v10.77.0: 종전 §3.7 억제(이 런이 질문을 건 주소의 빚을 감춤)는 지웠다
         — 에이전트는 이제 질문 대신 `message` 요청을 보내고, 그 회신을 `wait`
         로 기다린 뒤 자기 빚을 `reply` 로 갚는다. 감추던 빚이 열린 채 남으니
-        오히려 더 엄밀하다."""
+        오히려 더 엄밀하다. ``origin_turn`` 은 빚을 든 런의 턴 — 턴 없는 런은 빈 값."""
         with self._cv:
-            return [_debt_view(r) for r in self._post.owed_by(debtor)]
+            return [
+                _debt_view(r)
+                for r in self._post.owed_by(debtor, origin_turn=origin_turn)
+            ]
 
     def run_ended(
         self,
@@ -862,10 +883,12 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         activity: list[str],
         *,
         stopped: bool = False,
+        origin_turn: str,
         **meta,
     ) -> int:
         """런 끝의 **유일한** 정리 (v10.77.0) — 에이전트의 런과 main 펌프가
         모두 여기로 온다. 처리한 빚 수를 돌려준다. 받아들여진 `wait` 는 런을 끝내지 않는다(5c-1) — 여기 오지 않는다.
+        ``origin_turn`` 은 끝난 런의 턴 — 그 턴이 든 빚·줄만 정리한다(main 의 병렬 턴).
 
         - ``stopped`` (정지로 끊김): 남은 빚을 버린다. 사람·모델의 정지(■·✕)는 런의 정리가
           먼저 빚진 상대 모두에게 회신했다(`answer_debts_as_stopped` — 여기 남는 것은 사람 주소의
@@ -876,9 +899,14 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         종전엔 이 판정(``not stop_event``)이 호출부 셋에 흩어져 있었다. 체크인 타이머는 여기서 풀 것이 없다 — 거는 곳은 제자리 대기 하나이고 깨면 그 ``finally`` 가 푼다."""
         if stopped:
             # 버린 빚 — 요청자는 더 기다리지 않는다(dropped).
-            self._post.end_run(debtor, run_id=self._run_of(debtor), outcome="stopped")
+            self._post.end_run(
+                debtor,
+                run_id=self._run_of(debtor),
+                outcome="stopped",
+                origin_turn=origin_turn,
+            )
             return 0
-        return self.end_run(debtor, activity, **meta)
+        return self.end_run(debtor, activity, origin_turn=origin_turn, **meta)
 
     # ── `wait` 중간 깨우기 (v10.79.0, docs/wait/DESIGN.md §6) ──────────────
     #
@@ -1010,20 +1038,29 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             )
         return text
 
-    def end_run(self, debtor: str, activity: list[str], **meta) -> int:
+    def end_run(
+        self, debtor: str, activity: list[str], *, origin_turn: str, **meta
+    ) -> int:
         """``debtor`` 의 런이 끝났다 — 남은 회신 빚마다 "답하지 않았다" 는 사실 문장으로 회신하고 그 배달로
         빚을 닫는다. 건수를 돌려준다. 요청의 답은 `reply` 하나다 — 런의 결과는 싣지 않는다.
 
         배관만 갈린다: main → peer 는 `_deliver_peer_reply`(받은편지함), 상주 → peer 도 같고, 상주 → main 은
         mailbox `kind:"reply"`. ``meta`` 는 그 런의 ``success``·``error``(엔진의 사유) — 실패한 런의 회신은 머리에 원인
         한 줄(`agent_mail.run_error_line`)을 여기서 단다(요청자가 main 이든 에이전트든). main 의 런 끝(``meta`` 없음)은
-        성공으로 본다. 회신의 성공 표시는 런과 무관하게 거짓이다 — `_send_no_reply`.
+        성공으로 본다. 회신의 성공 표시는 런과 무관하게 거짓이다 — `_send_no_reply`. ``origin_turn`` 은 끝난 런의 턴
+        (`run_ended`).
         """
         n = 0
-        for d in self.reply_debts(debtor):  # 회신의 배달이 곧 갚음(``settles``)
+        # 회신의 배달이 곧 갚음(``settles``)
+        for d in self.reply_debts(debtor, origin_turn=origin_turn):
             n += self._send_no_reply(debtor, d, activity, meta)
         # 남은 줄(배달 못 한 빚 — dropped, 사람 말 — run_ended)을 닫는다
-        self._post.end_run(debtor, run_id=self._run_of(debtor), outcome="done")
+        self._post.end_run(
+            debtor,
+            run_id=self._run_of(debtor),
+            outcome="done",
+            origin_turn=origin_turn,
+        )
         return n
 
     def no_reply_text(self, debtor: str, d: ReplyDebt, activity: list[str]) -> str:
@@ -1603,7 +1640,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             if is_human_request(item):
                 # 빚은 아니지만 `reply` 거부 사유가 이걸 본다
                 uid = iid
-                self.note_owes(me, author, text, id=uid)
+                self.note_owes(me, author, text, id=uid, origin_turn="")
                 out.append(
                     {
                         "user_request": {
@@ -1617,12 +1654,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                 continue
             if item.get("expects_reply", True):
                 rid = iid
-                self.note_owes(
-                    me,
-                    author,
-                    text,
-                    id=rid,
-                )
+                self.note_owes(me, author, text, id=rid, origin_turn="")
                 rec = {
                     "role": "user",
                     "tool": "agent",
@@ -1735,10 +1767,10 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         """main 메일 한 통을 넣는다 — ``_cv`` 를 쥔 채로 부른다. 배달 순간 main 이 한가했는가를 돌려준다(배달 구간에서
         읽는다 — 락을 놓으면 펌프가 이 메일로 런을 열 수 있다). 구간 뒤의 일은 `_push_reply_after`."""
         self._stamp_mail(reply)
-        self._post_deliver(
-            envelope_of_main_mail(reply), settles=settles, closes_as=closes_as
-        )
-        idle_at_delivery = self._post.idle("main")
+        env = envelope_of_main_mail(reply)
+        self._post_deliver(env, settles=settles, closes_as=closes_as)
+        # 병렬 턴이면 그 메일을 받을 턴이 열려 있지 않은가(열려 있으면 그 턴이 흡수한다)
+        idle_at_delivery = self._post.idle_for("main", env.id)
         self._lines_in_section(lines)
         return idle_at_delivery
 
@@ -2243,8 +2275,10 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             stopped=True,
         )
 
-    def answer_main_debts_as_stopped(self, records: list[dict]) -> int:
-        return agent_stop.answer_main_debts(self, records)
+    def answer_main_debts_as_stopped(
+        self, records: list[dict], *, origin_turn: str
+    ) -> int:
+        return agent_stop.answer_main_debts(self, records, origin_turn=origin_turn)
 
     def _answer_debts(
         self,
@@ -2256,7 +2290,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
     ) -> None:
         """갚지 않은 빚(사람 주소 제외)마다 회신(본문 ``reply_of(key, rid, text)``, 머리 표지 ``mark``)을 보내고 그
         배달로 빚을 갚는다 — 정지(■·✕)의 stopped 와 죽은 워커의 died 가 같은 길. ``stopped``: 정지의 회신인가."""
-        for d in self.reply_debts(f"agent:{tm.key}"):
+        for d in self.reply_debts(f"agent:{tm.key}", origin_turn=""):
             text = reply_of(tm.key, d.id, d.text)
             self._send_stop_reply(  # 회신의 배달이 곧 갚음
                 tm, d.to, d.id, text, mark, settles=True, stopped=stopped
@@ -2718,7 +2752,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                         agent_stop.died_working_reply,
                         stopped=False,
                     )
-                    self.run_ended(f"agent:{tm.key}", [], stopped=True)
+                    self.run_ended(f"agent:{tm.key}", [], stopped=True, origin_turn="")
                 # 스스로 내려갔다(run 의 과제 끝·워커 죽음) — 더는 상자를 읽지 않으니 줄 선 요청에 알리고,
                 # 회신이 든 같은 구간에서 "dead" 가 된다(`_come_down`, v10.179.1). 사망 통지·집어 든 빚의 회신은
                 # 그 앞에서 — 아직 살아 있는 동안 — 이미 갔다.

@@ -311,15 +311,18 @@ def died_working_reply(agent: str, rid: str, request: str) -> str:
     )
 
 
-def answer_main_debts(registry, records: list[dict], *, by: str = "user") -> int:
+def answer_main_debts(
+    registry, records: list[dict], *, by: str = "user", origin_turn: str
+) -> int:
     """멈춘 main 의 갚지 않은 빚 모두에 stopped 회신을 보내고 그 배달로 갚는다 — 에이전트의 ■ 와 같은 문장·표지
     (`stopped_reply`, ``stopped by user``). ``records`` 는 그 런이 기록한 레코드(마지막 호출·생각, `run_activity`·
     `partial_notes`). "Stop everything" 이면 받는 쪽의 런을 열지 않는다 — 레지스트리의 ``main_stop_wakes``: 서버가 main 을
-    멈추기 **앞에** 내리고 main 의 런이 열릴 때 다시 세운다(`pump.MainActor.open`). 보낸 수를 돌려준다."""
+    멈추기 **앞에** 내리고 main 의 런이 열릴 때 다시 세운다(`pump.MainActor.open`). ``origin_turn`` 은 멈춘 런의 턴 —
+    그 턴이 든 빚만. 보낸 수를 돌려준다."""
     activity, notes = run_activity(records), partial_notes(records)
     mark = stop_mark(STOPPED, by)
     sent = 0
-    for d in registry.reply_debts("main"):
+    for d in registry.reply_debts("main", origin_turn=origin_turn):
         if not d.to.startswith("agent:"):
             continue
         err = registry._deliver_peer_reply(

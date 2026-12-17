@@ -204,7 +204,7 @@ class TestJudgment:
         열려 있어 둘 다 말한다."""
         key, _ = reg.spawn()
         assert wait_until(lambda: reg.get(key).state == "idle")
-        reg.note_owes("main", f"agent:{key}", "which file?", id="r-7")
+        reg.note_owes("main", f"agent:{key}", "which file?", id="r-7", origin_turn="")
         p = _provider(
             WAIT,
             {"action": "reply", "id": "r-7", "text": "a.py"},
@@ -226,8 +226,8 @@ class TestJudgment:
     def test_every_unpaid_reply_is_named(self, reg):
         key, _ = reg.spawn()
         assert wait_until(lambda: reg.get(key).state == "idle")
-        reg.note_owes("main", f"agent:{key}", "one", id="r-7")
-        reg.note_owes("main", f"agent:{key}", "two", id="r-9")
+        reg.note_owes("main", f"agent:{key}", "one", id="r-7", origin_turn="")
+        reg.note_owes("main", f"agent:{key}", "two", id="r-9", origin_turn="")
         p = _provider(
             WAIT,
             {"action": "reply", "id": "r-7", "text": "a"},

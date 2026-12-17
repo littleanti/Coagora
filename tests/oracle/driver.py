@@ -306,11 +306,14 @@ class Surface:
     def bind_stop(self, event):
         self.stop = event
 
+    def bound_stop(self):
+        return self.stop
+
     def is_command(self, text):
         """들어오는 문(`MainInput`)이 묻는 판정 — 이 표면의 명령 표."""
         return text in self.commands
 
-    def route(self, text, *, item=None):
+    def route(self, text, *, item=None, stop, origin_turn):
         fn = self.commands.get(text)
         if fn is None:
             return False
@@ -3149,7 +3152,7 @@ def s40_close_while_main_is_in_a_call(root: Path) -> dict:
                 lambda m: (
                     until(
                         lambda: (
-                            len(box["s"].reg.reply_debts("main")) == 1
+                            len(box["s"].reg.reply_debts("main", origin_turn="")) == 1
                             and len(p.calls.get("MAIN", [])) >= 4
                         ),
                         "main owes aa and is in its next call",
@@ -3164,7 +3167,7 @@ def s40_close_while_main_is_in_a_call(root: Path) -> dict:
     s.say("MAIN go", nickname="dj")
     t = s.pump_in_thread()
     until(
-        lambda: inside.is_set() and len(s.reg.reply_debts("main")) == 1,
+        lambda: inside.is_set() and len(s.reg.reply_debts("main", origin_turn="")) == 1,
         "main in a call, owing aa",
     )
     # aa 가 그 런을 끝낸 뒤(한가함) — 닫힐 때 aa 가 하던 일이 이 장면에 섞이지 않게

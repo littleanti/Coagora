@@ -47,11 +47,15 @@ class TestReplyToAGoneRequester:
         reg, a, b, door = _two_idle_agents(tmp_path)
         try:
             me, them = f"agent:{b}", f"agent:{a}"
-            d = reg.note_owes(me, them, "please decide X")
+            d = reg.note_owes(me, them, "please decide X", origin_turn="")
             assert reg.kill(a) == ""
             assert wait_until(lambda: reg.get(a).state == "dead")
-            assert reg.question_port(b).reply("the answer", id=d.id) == _gone(a, d.id)
-            assert reg.reply_debts(me) == []  # 닫혔다 — 다시 갚게 하지 않는다
+            assert reg.question_port(b).reply(
+                "the answer", id=d.id, origin_turn=""
+            ) == _gone(a, d.id)
+            assert (
+                reg.reply_debts(me, origin_turn="") == []
+            )  # 닫혔다 — 다시 갚게 하지 않는다
             assert reg.queued_for(them) == ()  # 아무것도 가지 않았다
         finally:
             door.set()
@@ -61,11 +65,11 @@ class TestReplyToAGoneRequester:
         reg, _a, b, door = _two_idle_agents(tmp_path)
         try:
             me = f"agent:{b}"
-            d = reg.note_owes(me, "agent:agt-ghost00", "from nowhere")
-            assert reg.question_port(b).reply("hi", id=d.id) == _gone(
+            d = reg.note_owes(me, "agent:agt-ghost00", "from nowhere", origin_turn="")
+            assert reg.question_port(b).reply("hi", id=d.id, origin_turn="") == _gone(
                 "agt-ghost00", d.id
             )
-            assert reg.reply_debts(me) == []
+            assert reg.reply_debts(me, origin_turn="") == []
         finally:
             door.set()
             reg.shutdown_all()
@@ -73,11 +77,13 @@ class TestReplyToAGoneRequester:
     def test_main_replies_to_a_dead_agent_with_the_same_sentence(self, tmp_path):
         reg, a, _b, door = _two_idle_agents(tmp_path)
         try:
-            d = reg.note_owes("main", f"agent:{a}", "main owes a")
+            d = reg.note_owes("main", f"agent:{a}", "main owes a", origin_turn="")
             assert reg.kill(a) == ""
             assert wait_until(lambda: reg.get(a).state == "dead")
-            assert reg.question_port(None).reply("late", id=d.id) == _gone(a, d.id)
-            assert reg.reply_debts("main") == []
+            assert reg.question_port(None).reply(
+                "late", id=d.id, origin_turn=""
+            ) == _gone(a, d.id)
+            assert reg.reply_debts("main", origin_turn="") == []
         finally:
             door.set()
             reg.shutdown_all()
@@ -87,14 +93,16 @@ class TestReplyToAGoneRequester:
         reg, a, b, door = _two_idle_agents(tmp_path)
         try:
             me, them = f"agent:{b}", f"agent:{a}"
-            d = reg.note_owes(me, them, "please decide X")
-            other = reg.note_owes(me, "main", "keep this one open")
+            d = reg.note_owes(me, them, "please decide X", origin_turn="")
+            other = reg.note_owes(me, "main", "keep this one open", origin_turn="")
             assert reg.kill(a) == ""
             assert wait_until(lambda: reg.get(a).state == "dead")
             port = reg.question_port(b)
-            assert port.reply("the answer", id=d.id) == _gone(a, d.id)
-            assert port.reply("the answer, again", id=d.id) == _gone(a, d.id)
-            assert [x.id for x in reg.reply_debts(me)] == [other.id]
+            assert port.reply("the answer", id=d.id, origin_turn="") == _gone(a, d.id)
+            assert port.reply("the answer, again", id=d.id, origin_turn="") == _gone(
+                a, d.id
+            )
+            assert [x.id for x in reg.reply_debts(me, origin_turn="")] == [other.id]
         finally:
             door.set()
             reg.shutdown_all()
@@ -109,13 +117,15 @@ class TestReplyToAGoneRequester:
             assert wait_until(
                 lambda: reg.get(b).state == "busy"
             )  # b 의 런 — a 의 요청으로
-            (d,) = reg.reply_debts(me)
+            (d,) = reg.reply_debts(me, origin_turn="")
             assert reg.kill(a) == ""
             assert wait_until(lambda: reg.get(a).state == "dead")
             port = reg.question_port(b)
-            assert port.reply("the answer", id=d.id) == _gone(a, d.id)
-            assert reg.reply_debts(me) == []
-            assert port.reply("the answer, again", id=d.id) == _gone(a, d.id)
+            assert port.reply("the answer", id=d.id, origin_turn="") == _gone(a, d.id)
+            assert reg.reply_debts(me, origin_turn="") == []
+            assert port.reply("the answer, again", id=d.id, origin_turn="") == _gone(
+                a, d.id
+            )
         finally:
             door.set()
             reg.shutdown_all()
@@ -132,7 +142,7 @@ class TestReplyToAGoneRequester:
         reg, a, b, door = _two_idle_agents(tmp_path)
         try:
             me, them = f"agent:{b}", f"agent:{a}"
-            d = reg.note_owes(me, them, "please decide X")
+            d = reg.note_owes(me, them, "please decide X", origin_turn="")
             assert reg.kill(a) == ""
             assert wait_until(lambda: reg.get(a).state == "dead")
             script = [

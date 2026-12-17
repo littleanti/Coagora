@@ -201,7 +201,7 @@ def test_main_reads_the_answer_and_the_close_as_envelopes(reg):
 def test_mains_open_question_rides_mains_tail_and_wakes_main(reg):
     qid, _ = reg.question_port(None).ask("which directory?", origin_turn="")
     led = Ledger()
-    led.bind_questions(reg.question_port(None))
+    led.bind_questions(reg.question_port(None), origin_turn="")
     assert led.questions_block(can_wait=True) == (
         f'{OPEN_QUESTIONS_HEAD}\n- "{qid}" · "which directory?"'
     )

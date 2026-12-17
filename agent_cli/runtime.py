@@ -267,7 +267,13 @@ def route_or_requeue(main_input, surface, item: dict) -> bool:
     이름의 경로가 생겼다) 사람의 말로 다시 넣는다: 문이 다시 판정해(이제 경로) 말로 선다. 상자 맨 앞에 되돌릴 길이 우편에
     없어 끝에 선다. 받았으면 참. main 의 제자리 대기와 스킬의 대기(`commands_during_nested_wait`)가 같이 쓴다."""
     surface.echo(item)
-    if surface.route(str(item.get("text") or ""), item=item):
+    # 제자리 대기의 명령은 지금 건 중단 핸들(직렬은 그 런의 것)로, 턴 없이 — 소유자별 대기 입력은 아직 없다
+    if surface.route(
+        str(item.get("text") or ""),
+        item=item,
+        stop=surface.bound_stop(),
+        origin_turn="",
+    ):
         return True
     main_input.enqueue(
         item.get("conn_id") or None,
@@ -310,6 +316,7 @@ def main_run_ended(
     activity: list[str],
     *,
     stopped: bool = False,
+    origin_turn: str,
     **meta,
 ) -> int:
     """main 의 런이 끝났다 — 남은 빚을 정리한다 (v9.22.0).
@@ -330,8 +337,11 @@ def main_run_ended(
     ``stopped`` (v10.156.0): 사람이 main 을 멈췄다(■·Stop everything) — 정지 회신은 부르는 쪽이 먼저 보냈다
     (`AgentRegistry.answer_main_debts_as_stopped`), 여기는 남은 줄을 버린다(에이전트의 ■ 와 같다). ``meta``
     (v10.156.0): 실패한 런이면 ``success=False``·``error`` — 회신 머리에 원인 한 줄(에이전트의 실패 런과 같다).
+    ``origin_turn`` 은 끝난 런의 턴(병렬 턴, F7) — 그 턴이 든 빚만 정리한다. 턴 없는 런은 "".
     """
-    return agent_registry.run_ended("main", activity, stopped=stopped, **meta)
+    return agent_registry.run_ended(
+        "main", activity, stopped=stopped, origin_turn=origin_turn, **meta
+    )
 
 
 def teardown_session(
@@ -455,6 +465,9 @@ class SessionSpec:
     max_depth: int
     verbose: bool
     record_turns: bool
+    #: main 상자의 턴을 함께 여는 상한 — 0 이면 직렬(`pump.MainActor`), N 이면 병렬 턴(`pump.TurnsActor`, F7).
+    #: 부트가 정하는 값이 아직 없다(사용자 플래그 없음) — 조립을 부르는 쪽이 직접 넣는다.
+    parallel_turns: int = 0
 
     @classmethod
     def for_session(
@@ -627,13 +640,13 @@ def wire_session(
     on_wait_input=None,
     on_idle_input=None,
 ) -> WiredSession:
-    """메일 복원·자동 스폰(`wire_agent_mail`) → `MainLoop` → `MainActor` → 예약 스레드.
+    """메일 복원·자동 스폰(`wire_agent_mail`) → `MainLoop` → 펌프 액터 → 예약 스레드.
     **소비자를 다 세운 뒤에 생산자를 켠다** 가 이 함수 하나에서 보장된다 — 도중에
     죽으면 예약은 켜지지 않는다. ``surface``·``policy`` 는 호스트의 것(펌프 표면·수명),
     ``on_mail_notice`` 는 main 이 바쁠 때의 메일 알림(run 만 — web 은 대기열이 그 자리),
     ``on_wait_input`` 은 제자리 대기를 깨울 사람 입력을 기다리는 법(없으면 main 앞 사람의 말 — run 은
-    터미널 줄도). 사람의 말은 ``stores.main_input`` 이다."""
-    from agent_cli.pump import MainActor, PumpDeps
+    터미널 줄도). 사람의 말은 ``stores.main_input`` 이다. 펌프 액터는 ``spec.parallel_turns`` 가 고른다."""
+    from agent_cli.pump import MainActor, PumpDeps, TurnsActor
 
     registry = owners.agent_registry
     main_input = stores.main_input
@@ -662,7 +675,9 @@ def wire_session(
         enqueue_user_message=lambda text, nickname: main_input.enqueue(
             None, text, nickname=nickname
         ),
-        route_message=lambda text, item: pump.route(text, item),
+        route_message=lambda text, item, origin_turn: pump.route(
+            text, item, origin_turn
+        ),
         wait_for_user_input=on_wait_input or wait_for_human_words(main_input, surface),
         session_closed=main_input.closed,
         max_turns=spec.max_turns,
@@ -672,16 +687,19 @@ def wire_session(
         hooks_config=spec.hooks_config,
         graceful_interrupt=surface.graceful_interrupt,
     )
-    pump = MainActor(
-        PumpDeps(
-            main_input=main_input,
-            agent_registry=registry,
-            main=main_kind,
-            surface=surface,
-            auditor=owners.auditor,
-            policy=policy,
-            read_terminal=on_idle_input,
-        )
+    deps = PumpDeps(
+        main_input=main_input,
+        agent_registry=registry,
+        main=main_kind,
+        surface=surface,
+        auditor=owners.auditor,
+        policy=policy,
+        read_terminal=on_idle_input,
+    )
+    pump = (
+        TurnsActor(deps, max_concurrent=spec.parallel_turns)
+        if spec.parallel_turns
+        else MainActor(deps)
     )
     # 스킬 런의 제자리 대기가 사람의 명령을 받는 길 (6b) — 펌프와 같은 표면으로 라우팅한다
     set_nested_wait_input(
@@ -889,14 +907,18 @@ class MainLoop(LoopKind):
         return True
 
     @staticmethod
-    def start(opened: dict, stop_event) -> Start:
+    def start(opened: dict, stop_event, origin_turn: str) -> Start:
         """펌프가 꺼낸 봉투(`MainInput.wait_to_open` 의 모양) → 시작. 사람의 말이면 그 말이 시작 메시지(작성자 =
         닉네임, 없으면 run 의 argv 질의). 메일이면 시작 메시지가 없고 사람의 요청이 아니다 — 그 메일이 런의 첫
-        입력이다(엔진이 턴 경계의 흡수와 같은 길로 넣는다)."""
+        입력이다(엔진이 턴 경계의 흡수와 같은 길로 넣는다). ``origin_turn`` 은 그 런의 턴(병렬 턴, F7 — 직렬은 "")."""
         item = opened.get("message")
         if item is None:
             return Start(
-                query="", author_is_user=False, opening=opened, stop_event=stop_event
+                query="",
+                author_is_user=False,
+                opening=opened,
+                stop_event=stop_event,
+                origin_turn=origin_turn,
             )
         return Start(
             query=str(item.get("text") or ""),
@@ -905,4 +927,5 @@ class MainLoop(LoopKind):
             author_is_user=True,
             request_id=str(item.get("id") or ""),
             stop_event=stop_event,
+            origin_turn=origin_turn,
         )

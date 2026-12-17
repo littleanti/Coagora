@@ -149,7 +149,9 @@ class TestReplyInTheMessageToMainGap:
         def main_answers_at_once(mail, **_):
             # main 의 턴 경계가 하는 일 — 꺼내고(빚이 적힌다), 바로 그 id 로 갚는다
             (got,) = absorbed_mail(reg)
-            debt = reg.note_owes("main", f"agent:{key}", "q", id=got["item_id"])
+            debt = reg.note_owes(
+                "main", f"agent:{key}", "q", id=got["item_id"], origin_turn=""
+            )
             assert reg.pay_debt("main", debt, "use main") == ""
 
         reg.on_reply = main_answers_at_once

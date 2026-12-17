@@ -386,17 +386,18 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 - **완료**: 스크립트 provider 로 사용자 둘을 시뮬레이션했을 때 B 의 첫 토큰 시각이 A 턴의 길이와 무관하다(연구 분기 `e2_hol` 을 축소해 테스트로 만든 것). 브라우저로 수동 확인한다.
 - **분할 판단**: renderer scope 만으로는 화면을 도저히 쓸 수 없다고 확인되면 F8 과 합친다(착수할 때 결정).
 
-- **나눔 (2026-12-17)**: 한 커밋으로 내지 않고 넷으로 나눈다. 커밋마다 직렬 기본값은 앞 커밋과 바이트가 같고, 따로 검증한다.
+- **나눔 (2026-12-17)**: 한 커밋으로 내지 않고 다섯으로 나눈다(처음엔 넷 — `+pt.13` 을 구현하며 둘로 더 나눴다) — 나중 둘의 번호가 하나씩 밀려 턴 소유가 `+pt.14`, 웹 연결이 `+pt.15` 다. `+pt.13b` 같은 라벨은 쓰지 않는다: 업데이트 확인의 버전 비교(`main._parse_version`)가 숫자 아닌 local 라벨 조각을 버려 `+pt.13` 보다 낮게 본다. 커밋마다 직렬 기본값은 앞 커밋과 바이트가 같고, 따로 검증한다.
   | 커밋 | 내용 | 위험 |
   | --- | --- | --- |
   | `+pt.11` 선행 작업 | 세션 하나에서 턴 둘이 돌 때 깨지는 공유 상태: 턴마다의 칸(`_TurnSlot` — 턴·세션 상태·마지막 서수·압축기·설명기·기록기·미답 요청, 참조 수), `own_last_ordinal`, `records_since` 의 턴 필터, 턴 기준 개입 접기, 핀 합집합, 장부 복사 읽기, `Seen.fork`/`join`, 스냅샷 `restore` 의 저장소 락(R15) | 낮음 — 턴을 여는 쪽이 아직 없다 |
   | `+pt.12` 턴 장부와 라우팅 | `TurnRegistry`(열기·닫기·목록, id 배정, 재개 재시드), 턴별 우편(D2·D2-b, 흡수의 턴, 누가 턴을 여나, `wait`/`arrivals_for`, `answer`·confirm 의 턴, 요청 줄이 사라진 회신, 이름 정리). 라이브러리만, 연결 안 함 | 중저 |
-  | `+pt.13` 펌프의 병렬 actor | 턴별 종료·감사 구간·StaleGuard·`_run_from`, C8 owner = 턴 id(모니터 라우팅·confirm owner·계측 owner), `reconcile_actual_tokens` 재고정, 명령(`/compact` 등)을 턴 안으로 | 높음 — 핵심 경로 |
-  | `+pt.14` 웹 연결 | `--concurrency-contract parallel`, `/api/stop` 전체 정지, `worker_state` `{busy, active_turns, pending_turns}`, `open_items` 합집합, confirm 라벨, 렌더러 범위 턴별, C7 undo 거절, parallel 에서 lock-scope 기본 conflict, REFERENCE | 중 — UI |
+  | `+pt.13` 펌프의 병렬 actor | 턴 열기·턴마다 스레드·`finally` 닫기, 턴별 끝정리(`_run_from`·`records_since`·`end_run`)와 감사 구간, 꺼낸 봉투·요청 줄의 `held_by`, 병렬에서 `idle` 의 뜻, 명령(`/compact` 등)을 턴 안으로, 방 전체 정지, `reconcile_actual_tokens` 재고정. 내부 필드로만 켠다 | 높음 — 핵심 경로 |
+  | `+pt.14` 턴 소유(C8) | C8 owner = 턴 id(`RunContext`·도구 확인 `shell`/`_confine`·confirm owner·모니터 라우팅·계측 owner), 하네스 깨움(`accept_wait`·`wake_sources`·`WakeFacts`·체크인)과 `Mailbox.debts_to` 턴별, 소유자별 `wait_input`, StaleGuard 턴별, 장부의 기다리는 회신·열린 질문 턴별 | 높음 — `+pt.15` 전에 반드시 |
+  | `+pt.15` 웹 연결 | `--concurrency-contract parallel`, `/api/stop` 전체 정지, `worker_state` `{busy, active_turns, pending_turns}`, `open_items` 합집합, confirm 라벨, 렌더러 범위 턴별, C7 undo 거절, parallel 에서 lock-scope 기본 conflict, REFERENCE | 중 — UI |
 - **`+pt.11` 에서 정한 것** (권고안):
   - 기록의 `origin_turn` 은 캐시 레코드에도 붙는다(F6 은 history 에만이었다) — 그래야 살아 있는 세션과 재개한 세션의 접기 뷰가 같다. 모델 메시지에는 싣지 않는다.
   - 개입 접기: 아직 열린 다른 턴의 개입은 남기고, 부른 턴과 끝난 턴의 것은 접는다. 재개에는 열린 턴이 없으니 모두 끝난 턴의 것이다. 함께 접는 직전 실패 assistant 는 같은 턴일 때만. 재개 뷰는 열린 턴이 모두 닫히고 **다음 접기가 돈 뒤의** 살아 있는 뷰와 같다 — 그 사이 살아 있는 세션은 끝난 턴이 남긴 실패·넛지 쌍을 더 든다(검증에서 재현, 코드는 두고 문구를 맞춤).
-  - 덮어쓰기 거절의 "본 판본" 은 턴마다 갈라 쓰고(`fork`) 턴이 끝날 때 합친다(`join`). 앞 턴이 `write_file` 로 쓴 경로는 합친 판본으로 통과하지만, 앞 턴이 셸(X)을 돌린 뒤 이 턴의 기록에 판본이 없는(이어받지도 읽지도 않은) 기존 파일의 첫 덮어쓰기는 한 번 거절된다(병렬에서만, 안전한 쪽). 턴이 차례로 돌아도 병렬 모드면 생기고, 거절 문구의 "another agent" 가 같은 대화의 다른 턴에게는 어색하다 — `+pt.13`/`+pt.14` 에서 다룬다.
+  - 덮어쓰기 거절의 "본 판본" 은 턴마다 갈라 쓰고(`fork`) 턴이 끝날 때 합친다(`join`). 앞 턴이 `write_file` 로 쓴 경로는 합친 판본으로 통과하지만, 앞 턴이 셸(X)을 돌린 뒤 이 턴의 기록에 판본이 없는(이어받지도 읽지도 않은) 기존 파일의 첫 덮어쓰기는 한 번 거절된다(병렬에서만, 안전한 쪽). 턴이 차례로 돌아도 병렬 모드면 생기고, 거절 문구의 "another agent" 가 같은 대화의 다른 턴에게는 어색하다 — `+pt.13`/`+pt.14` 에서 다룬다(지금 번호로 `+pt.15`).
   - `set_media_viewers` 는 컨텍스트에 하나 — 병렬 턴이 같은 도구 목록을 쓴다는 전제.
   - 목록에서 뺀 것: 접기와 커밋이 한 단위가 아니라는 항목(행동·관찰은 F4 부터 `commit_atomic`; 실제 위험은 남의 턴 레코드를 접는 것이었고 턴 기준 접기로 고쳤다), `record_restart` 의 틈(부팅 때와 상주 에이전트를 되살릴 때, 컨텍스트를 만든 직후 루프 전에만 돈다 — 동시에 쓰는 쪽이 없다).
   - 미룬 것: 계측 owner = 턴 id 와 C8(`+pt.13`), F6 의 남은 라우팅(`+pt.12`), `reconcile_actual_tokens`·감사 구간·`_run_from`(`+pt.13`), 병렬일 때 턴 밖 `/compact` 의 요약기(`+pt.13` 에서 명령을 턴 안으로), 레코드 앞에 그리는 카드의 `next_ordinal`(F8).
@@ -409,6 +410,22 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
   - 이름: `Envelope.turn`·`Row.turn` → `origin_turn`, `_to_turn` → `_with_origin_turn`(F6 항목의 옛 이름).
   - 기록 없는 턴의 번호는 재개 뒤 다시 나올 수 있다 — 봉투·장부 줄은 저장되지 않아 가리키는 것이 없다(테스트로 고정). 턴 id 를 다른 파일(예: `concurrency.jsonl`)에 적게 되면 다시 정한다.
 - **`+pt.13` 이 연결할 것** (`+pt.12` 구현 담당이 정리): 펌프가 `TurnRegistry` 로 턴을 열고 런에 `Start.origin_turn` 을 넣고 `finally` 에서 닫기, 꺼낸 봉투를 런에, 대기열 갱신 알림; `post.idle("main")` 을 읽는 곳의 턴별 의미; `end_run("main")` 이 그 턴의 줄만 닫기; `accept_wait`·`wake_sources`·`WakeFacts`·체크인(C8 owner = 턴 id), 소유자별 `wait_input`, 명령을 턴 안으로, 정지 이벤트; 도구 확인과 `RunContext` 가 턴을 들기(C8).
+- **`+pt.13` 에서 정한 것** (권고안):
+  - 나눔: 위 목록 가운데 턴 열기·실행·끝정리·명령·방 정지·재고정만 이 커밋에 두고, 턴 소유(C8)·하네스 깨움·소유자별 `wait_input`·StaleGuard·장부의 기다리는 회신과 열린 질문은 `+pt.14` 로 넘겼다. 하네스 job 의 소유를 지나는 별개 경로라 한 커밋이면 검토가 어렵고, 병렬 모드를 아직 아무도 고를 수 없어 앞 절반만 내도 사용자에게 닿는 틈이 없다. 지금 병렬을 켜면 생기는 틈은 이렇다 — 제자리 대기(`wait_for_human_words`)가 아무 소유자의 말에 깨고, 다른 소유자의 줄 선 명령을 턴 `""` 로 보내고, 하네스 owner 와 StaleGuard 가 주소 단위다. 그래서 `+pt.15` 앞에 `+pt.14` 가 반드시 온다.
+  - 고르는 곳은 `SessionSpec.parallel_turns`(0 = 직렬, 기본) 필드다. `wire_session` 의 매개변수로 두지 않은 것은 조립이 호스트를 모른다는 가드(`test_assembly_does_not_know_its_host`) 때문이다. 플래그는 `+pt.15`.
+  - 펌프의 `TurnsActor` 가 `MainInput.wait_to_open_turn`(턴 열기·꺼낸 봉투로 intake 항목 만들기·대기열 갱신 알림)으로 턴을 열고, 턴마다 스레드(`origin_turn_scope` 안, `Start.origin_turn`)에서 런을 돌리고 `finally` 에서 닫는다. 직렬 `MainActor` 는 `_run`/`_settle` 로 나눴을 뿐 동작이 같다.
+  - **`held_by`**(설계에 없던 개념): 꺼낸 봉투와 요청 줄을 "어느 턴이 들고 있나" 라는 한 사실로 우편국 락 아래에 둔다. 턴별 `end_run(origin_turn=)` 이 줄과 봉투 둘 다에 필요하다. I6 검사가 둘의 어긋남을 잡는다.
+  - 병렬에서 `post.idle("main")` 은 "열린 턴 없이 `next_turn` 이 기다리는 중" 이다. 회신 배달은 `idle_for(턴)` 을 본다. 빚·회신 사실·`run_ended`·`note_owes` 는 턴별이고, `QuestionPort.debts`/`reply`·`Ledger.bind_questions`·`open_debts` 의 `origin_turn` 은 필수 인자다.
+  - 감사는 방이 조용해질 때 한 번, 그 사이 끝난 런 전부를 한 구간으로 본다(`runs_ended`). 설계의 "턴별 감사 구간" 과 다르다 — 턴들이 레코드를 섞어 쓰니 커서 하나로 턴마다의 구간을 낼 수 없다. 직렬에서 `runs_ended([r])` 는 옛 `run_ended` 와 같다.
+  - 명령은 소유자의 턴을 열고 그 턴의 정지·턴 id 로 보낸다. 런 도중 흡수한 명령도 그 턴의 정지를 받는다. 턴 밖 `/compact` 는 마지막으로 끝난 루프의 요약기를 쓴다(병렬의 "요약기 없음" 틈이 닫혔다).
+  - 정지: 방 전체 정지(■)가 모든 턴을 멈춘다. 턴마다 방 정지·세션 닫기에 묶인 `LinkedStop` 을 두고, 이미 선 방 정지는 새 턴에 넘기지 않는다. 턴 단위 정지는 F8.
+  - 턴이 삼키지 않은 예외는 main 입력을 닫고, 펌프가 모든 턴 스레드를 join 한 뒤 다시 던진다 — 남는 스레드가 없다.
+  - `reconcile_actual_tokens(cache_tokens_at_request=)` 는 LLM 호출 동안 다른 턴이 바꾼 만큼 다시 고정한다. `llm` 이 메시지와 캐시 토큰을 한 락 구간에서 읽는다(`messages_with_tokens`).
+  - 턴 칸은 압축 배선을 이어받고, 루프가 실제로 배선한 칸만 되돌려 쓴다(`wired`). 루프 없는 턴은 마지막으로 끝난 루프의 배선을 쓰고, 아직 도는 턴의 것은 빌리지 않는다. 이 규칙으로 `+pt.11` 의 단정 하나(`test_a_turns_loop_attaches_to_its_turn_slot_for_the_run`)를 "칸이 거둬지고 배선이 컨텍스트 자기 칸에 남는다" 로 바꿨다.
+  - 턴 id 를 새 파일에 적는 일은 이 커밋에 없다. `concurrency.jsonl` 에 턴 id 를 적게 될 `+pt.14` 의 권고: 재사용을 받아들인다 — 턴은 도구가 돌기 전에 query 레코드를 history 에 적으므로 `concurrency.jsonl` 의 턴 id 는 모두 history 에도 있고, history 재시드가 덮는다.
+  - 거절 문구 "another agent" 가 같은 대화의 다른 턴에게 어색한 것(위 `+pt.11` 항목)은 `+pt.15` 로 넘겼다.
+  - 레지스트리 API(`agents_live`·`agent_stop`·`office`)의 `origin_turn` 도 필수 인자로 했다(`QuestionPort`·`Ledger` 와 같은 이유 — 빠뜨린 호출이 시그니처로 드러난다). `origin_turn=""` 를 명시하는 곳은 셋이다 — main 밖의 호출(에이전트), 직렬 main, 아직 턴별이 아닌 main 경로(제자리 대기 중에 친 명령, 도구 확인 `shell`/`_confine`, main 의 `wait` 거절 문장을 만드는 `Mailbox.debts_to` — 모두 `+pt.14`).
+  - 알고 둔 것(병렬에서만): 두 턴의 호출이 겹치면 둘째 턴의 "요청 뒤 변화" 에 첫 턴의 재고정 보정이 섞여 추정치가 그만큼 어긋나고, 겹치지 않는 다음 호출에서 바로잡힌다(한정된 오차). 턴이 열릴 때마다 `main_stop_wakes=True` 가 다시 서서 "모두 정지" 뒤에 열린 턴이 회신 깨움을 되살린다 — F8 의 정지 의미론에서 다룬다. 병렬에서 턴 `""` 가 든 줄(제자리 대기 중에 보낸 명령의 빚 등)은 어느 턴의 `end_run` 도 닫지 않는다 — `+pt.14` 의 소유자별 `wait_input` 이 없앤다. 턴 스레드의 `start()` 가 기다리는 동안 Ctrl+C 가 들면 이미 도는 스레드가 join 목록에 들지 않는 좁은 창이 있다(읽기로만 찾음) — `+pt.14` 에서 펌프를 다시 만질 때 닫는다.
 
 ### F8 — 턴 화면·턴 단위 정지
 

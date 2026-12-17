@@ -73,7 +73,8 @@ class Session:
         self.auditor = SessionAuditor(self.jobs, self.ctx, enabled=True)
         self.out = tmp_path / "result.txt"
         self.surface = _ConsoleSurface(
-            result_file=str(self.out), dispatch=lambda text, stop, item=None: False
+            result_file=str(self.out),
+            dispatch=lambda text, stop, item, origin_turn: False,
         )
         self.surface.query_id = QUERY
 
@@ -195,7 +196,7 @@ class TestScenes:
         답이 결과 파일·종료 0 이다(그 말의 번호로 안다). 그 작업 구간 자체는 통지만 들어 판정을 덮지 않는다."""
         s = Session(tmp_path)
 
-        def dispatch(text, stop, item=None):
+        def dispatch(text, stop, item, origin_turn):
             _ConsoleDispatchOutput(report=s.surface.routed).skill_result(
                 "review", f"did {text}"
             )
@@ -222,7 +223,9 @@ class TestScenes:
                     ]
                     + [[]] * 20
                 ).__next__,
-                route_message=lambda text, item: s.surface.route(text, item=item),
+                route_message=lambda text, item, origin_turn: s.surface.route(
+                    text, item=item, stop=None, origin_turn=origin_turn
+                ),
             ),
             query="",
             query_author_is_user=False,
@@ -300,7 +303,7 @@ class TestRunSurface:
         jobs = LeftAJob()
         s = _ConsoleSurface(
             result_file=str(out),
-            dispatch=lambda text, stop, item=None: False,
+            dispatch=lambda text, stop, item, origin_turn: False,
             jobs=jobs,
         )
         s.query_id = QUERY
@@ -349,16 +352,18 @@ class TestRunSurface:
         """argv 질의가 명령(`run "/skill"`)이면 라우팅이 답한다 — 그 말의 번호가 질의의 번호일 때만."""
         out = tmp_path / "result.txt"
 
-        def dispatch(text, stop, item=None):
+        def dispatch(text, stop, item, origin_turn):
             _ConsoleDispatchOutput(report=s.routed).skill_result("x", f"did {text}")
             return True
 
         s = _ConsoleSurface(result_file=str(out), dispatch=dispatch)
         s.query_id = QUERY
-        s.route("/other", item={"id": "u-7", "text": "/other"})
-        s.route("/bare")
+        s.route(
+            "/other", item={"id": "u-7", "text": "/other"}, stop=None, origin_turn=""
+        )
+        s.route("/bare", stop=None, origin_turn="")
         assert not out.exists() and s.exit_code == 1
-        s.route("/x", item={"id": QUERY, "text": "/x"})
+        s.route("/x", item={"id": QUERY, "text": "/x"}, stop=None, origin_turn="")
         assert out.read_text(encoding="utf-8") == "did /x" and s.exit_code == 0
 
     def test_a_command_routed_while_the_query_skill_waits_does_not_take_its_verdict(
@@ -368,10 +373,15 @@ class TestRunSurface:
         스킬이 끝나며 낸 결과가 질의의 판정이다."""
         out = tmp_path / "result.txt"
 
-        def dispatch(text, stop, item=None):
+        def dispatch(text, stop, item, origin_turn):
             report = _ConsoleDispatchOutput(report=s.routed)
             if text == "/demo":
-                s.route("/answer q-1 x", item={"id": "u-9", "text": "/answer q-1 x"})
+                s.route(
+                    "/answer q-1 x",
+                    item={"id": "u-9", "text": "/answer q-1 x"},
+                    stop=None,
+                    origin_turn="",
+                )
                 report.skill_result("demo", "GOT x")
             else:
                 report.agent_dispatch_result("answered q-1", True)
@@ -379,7 +389,7 @@ class TestRunSurface:
 
         s = _ConsoleSurface(result_file=str(out), dispatch=dispatch)
         s.query_id = QUERY
-        s.route("/demo", item={"id": QUERY, "text": "/demo"})
+        s.route("/demo", item={"id": QUERY, "text": "/demo"}, stop=None, origin_turn="")
         assert out.read_text(encoding="utf-8") == "GOT x" and s.exit_code == 0
 
 

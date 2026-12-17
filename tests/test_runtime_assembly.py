@@ -734,8 +734,10 @@ class _ItemsPump:
                 if wake
                 else {"message": item}
             )
-            start = self.deps.main.start(opened, threading.Event())
-            if not wake and self.deps.surface.route(text, item=item):
+            start = self.deps.main.start(opened, threading.Event(), "")
+            if not wake and self.deps.surface.route(
+                text, item=item, stop=start.stop_event, origin_turn=""
+            ):
                 continue
             res = self.deps.main.run(start)
             # 엔진 대역(`run_loop` 모의)은 칸을 싣지 않는다 — 엔진이 싣는 값을 여기서
@@ -747,9 +749,11 @@ class _ItemsPump:
         pass
 
     def route(
-        self, text, item=None
+        self, text, item, origin_turn
     ):  # run_main 의 ports 가 참조한다 (런 도중 주입 라우팅)
-        return self.deps.surface.route(text, item=item)
+        return self.deps.surface.route(
+            text, item=item, stop=None, origin_turn=origin_turn
+        )
 
 
 @pytest.fixture

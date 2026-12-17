@@ -7,8 +7,9 @@
 상태: ``queued``(봉투가 받는 쪽 상자에 줄 섰다) → ``picked``(빚으로 적혔다 — 런이 집었다) → 닫힘. 닫힌 줄은
 쌓지 않는다: 런 안에서 닫힌 것(:data:`IN_RUN` — 명시 회신·갚음·답 없음 회신·정지·런 끝)만 그 빚진 쪽의 런이 끝날 때까지 남고
 (:meth:`RequestBook.purge_closed` — "이미 갚았다" 거부 문구가 읽는 구간), 런 밖에서 닫힌 것(removed·dropped·질문의 답 등)은 바로 지운다. 런이
-어떻게 끝나든(`wait` 로 끝나도) 그 런에서 닫힌 줄은 버린다 — 열린 빚(잠든 빚)만 다음 런으로 간다. 락이 없다 —
-`PostOffice` 의 조건변수 아래서만 바꾼다.
+어떻게 끝나든(`wait` 로 끝나도) 그 런에서 닫힌 줄은 버린다 — 열린 빚(잠든 빚)만 다음 런으로 간다. 집힌 줄에는 그것을 든
+턴(``held_by`` — 빚진 쪽의 턴, 빈 값 = 턴 없는 런)이 적힌다: 한 주소의 런이 여럿(main 의 병렬 턴)이면 런 하나의 끝은 자기
+턴이 든 줄만 닫는다. 락이 없다 — `PostOffice` 의 조건변수 아래서만 바꾼다.
 """
 
 from __future__ import annotations
@@ -78,6 +79,8 @@ class Row:
     #: 줄을 연 턴 — 요청은 봉투의 ``origin_turn`` (F6), 질문·확인은 묻는 턴. 그 줄에 대한 회신·답이 이 턴 앞으로 간다
     #: (`PostOffice`). 비면 턴 없이 연 줄이다(직렬)
     origin_turn: str = ""
+    #: 줄을 든 턴 — 빚진 쪽에서 이 줄을 집은 런의 턴(F7). 그 런의 끝(`PostOffice.end_run`)이 닫는다. 비면 턴 없는 런
+    held_by: str = ""
     #: 부르는 쪽의 것 — 장부는 읽지도 비교하지도 않고 그대로 돌려준다(질문의 물은 때·런 등, D3)
     meta: Any = field(default=None, compare=False)
 
@@ -99,9 +102,12 @@ class RequestBook:
             Row(env.id, env.src, env.dst, kind, env.text, origin_turn=env.origin_turn)
         )
 
-    def open_human(self, rid: str, src: str, dst: str, text: str) -> Row:
-        """봉투 없이 곧바로 집힌 사람의 말(u-) — main 의 입력은 입력 큐를 지나 상자에 들지 않는다."""
-        return self._add(Row(rid, src, dst, "u", text, state="picked"))
+    def open_human(
+        self, rid: str, src: str, dst: str, text: str, *, held_by: str = ""
+    ) -> Row:
+        """봉투 없이 곧바로 집힌 사람의 말(u-) — main 의 입력은 입력 큐를 지나 상자에 들지 않는다. ``held_by`` 는 그것을
+        읽은 런의 턴."""
+        return self._add(Row(rid, src, dst, "u", text, state="picked", held_by=held_by))
 
     def owe(
         self,
@@ -109,10 +115,15 @@ class RequestBook:
         debtor: str,
         creditor: str,
         text: str,
+        *,
+        held_by: str = "",
     ) -> Row:
         """봉투 없이 곧바로 집힌 r 줄 — ``debtor`` 가 ``creditor`` 에게 `reply` 를 빚진다(봉투가 상자를 지나지
-        않은 빚: main 이 관찰로 읽은 요청, 테스트가 세운 빚). 같은 id 의 줄이 있으면 `RowError`."""
-        return self._add(Row(rid, creditor, debtor, "r", text, state="picked"))
+        않은 빚: main 이 관찰로 읽은 요청, 테스트가 세운 빚). 같은 id 의 줄이 있으면 `RowError`. ``held_by`` 는 그 빚을
+        진 런의 턴."""
+        return self._add(
+            Row(rid, creditor, debtor, "r", text, state="picked", held_by=held_by)
+        )
 
     def open_question(
         self,
@@ -162,12 +173,12 @@ class RequestBook:
             )
         )
 
-    def pick(self, rid: str) -> Row:
-        """런이 집었다 — queued → picked."""
+    def pick(self, rid: str, *, held_by: str = "") -> Row:
+        """런이 집었다 — queued → picked. ``held_by`` 는 집은 런의 턴."""
         row = self._need(rid)
         if row.state != "queued":
             raise RowError(f"{rid}: cannot pick a {row.state} row")
-        return self._put(replace(row, state="picked"))
+        return self._put(replace(row, state="picked", held_by=held_by))
 
     def close(self, rid: str, how: How, *, in_run: str = "") -> Row:
         """닫는다 — 표(:data:`CLOSES`)의 칸만. 런 안에서 닫힌 것(:data:`RETAINED`)만 남기고 나머지는 지운다."""
@@ -184,12 +195,12 @@ class RequestBook:
             del self._rows[rid]
         return closed
 
-    def purge_closed(self, debtor: str) -> tuple[str, ...]:
-        """``debtor`` 의 런이 끝났다 — 그 런 안에서 닫혀 남겨 둔 줄을 버린다. 버린 id."""
+    def purge_closed(self, debtor: str, *, held_by: str = "") -> tuple[str, ...]:
+        """``debtor`` 의 ``held_by`` 턴의 런이 끝났다 — 그 런 안에서 닫혀 남겨 둔 줄을 버린다. 버린 id."""
         gone = tuple(
             r.rid
             for r in self._rows.values()
-            if r.state == "closed" and r.dst == debtor
+            if r.state == "closed" and r.dst == debtor and r.held_by == held_by
         )
         for rid in gone:
             del self._rows[rid]
@@ -200,12 +211,16 @@ class RequestBook:
     def get(self, rid: str) -> Row | None:
         return self._rows.get(rid)
 
-    def owed_by(self, debtor: str) -> tuple[Row, ...]:
-        """``debtor`` 가 `reply` 를 빚진 집힌 r 줄 — 연 순서(장부의 Owed Replies·런 끝 답 없음 회신 대상)."""
+    def owed_by(self, debtor: str, *, held_by: str = "") -> tuple[Row, ...]:
+        """``debtor`` 의 ``held_by`` 턴이 `reply` 를 빚진 집힌 r 줄 — 연 순서(장부의 Owed Replies·런 끝 답 없음 회신
+        대상)."""
         return tuple(
             r
             for r in self._rows.values()
-            if r.kind == "r" and r.state == "picked" and r.dst == debtor
+            if r.kind == "r"
+            and r.state == "picked"
+            and r.dst == debtor
+            and r.held_by == held_by
         )
 
     def awaited_by(self, requester: str) -> tuple[Row, ...]:
@@ -217,12 +232,15 @@ class RequestBook:
             if r.kind == "r" and r.state != "closed" and r.src == requester
         )
 
-    def open_requests(self, addr: str) -> tuple[Row, ...]:
-        """``addr`` 앞의 집힌 u 줄 — 연 순서. 그 런의 끝(`PostOffice.end_run`)이 run_ended 로 닫는다."""
+    def open_requests(self, addr: str, *, held_by: str = "") -> tuple[Row, ...]:
+        """``addr`` 의 ``held_by`` 턴이 집은 u 줄 — 연 순서. 그 런의 끝(`PostOffice.end_run`)이 run_ended 로 닫는다."""
         return tuple(
             r
             for r in self._rows.values()
-            if r.kind == "u" and r.state == "picked" and r.dst == addr
+            if r.kind == "u"
+            and r.state == "picked"
+            and r.dst == addr
+            and r.held_by == held_by
         )
 
     def open_questions(self) -> tuple[Row, ...]:

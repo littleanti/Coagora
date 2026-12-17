@@ -111,7 +111,7 @@ class _ConsoleSurface:
         #: 지금 라우팅하는 명령이 argv 질의였는가 — `route` 가 그 호출 동안만 세운다(`routed` 가 읽는다)
         self._routing_query = False
         self._run_started = 0.0
-        self._dispatch = dispatch  # (text, stop_event) -> bool
+        self._dispatch = dispatch  # (text, stop_event, item, origin_turn) -> bool
         self._stop: threading.Event | None = None
 
     def idle(self) -> None:
@@ -130,7 +130,14 @@ class _ConsoleSurface:
         """지금 런의 stop Event(한가하면 None) — Ctrl+C 처리기가 본다. 읽기만 한다."""
         return self._stop
 
-    def route(self, text: str, *, item: dict | None = None) -> bool:
+    def route(
+        self,
+        text: str,
+        *,
+        item: dict | None = None,
+        stop: threading.Event | None,
+        origin_turn: str,
+    ) -> bool:
         if text.startswith("/sh"):
             return False
         # argv 질의였던 명령만 판정·결과 파일이 된다 — 그 말의 번호로 안다. 라우팅은 겹칠 수 있다: 질의였던 스킬이
@@ -140,7 +147,7 @@ class _ConsoleSurface:
             bool(self.query_id) and (item or {}).get("id") == self.query_id
         )
         try:
-            handled = self._dispatch(text, self._stop, item)
+            handled = self._dispatch(text, stop, item, origin_turn)
         finally:
             self._routing_query = outer
         if handled and (item or {}).get("media") and not command_takes_images(text):
@@ -661,14 +668,15 @@ def _dispatch_question(
 
 
 def _command_dispatch(spec, owners, output, *, graceful_interrupt: bool):
-    """펌프 표면의 명령 라우팅 — ``(text, stop_event) -> bool`` (run·web 공용, v10.131.0).
+    """펌프 표면의 명령 라우팅 — ``(text, stop_event, item, origin_turn) -> bool`` (run·web 공용, v10.131.0).
 
     두 호스트가 같은 키워드로 `try_dispatch_agent_or_skill` 을 부른다; 다른 것은 결과를
     받을 표면(``output()`` — 부를 때마다 하나를 돌려주는 콜러블: run 은 표면의 판정에
     잇는 새 `_ConsoleDispatchOutput`, web 은 렌더러의 `WebDispatchOutput` 하나)과 중단
-    방식(``graceful_interrupt`` — 표면의 것)뿐이다."""
+    방식(``graceful_interrupt`` — 표면의 것)뿐이다. ``stop_event``·``origin_turn`` 은 명령을 받은 런의 것(펌프가
+    넘긴다 — 턴 없는 런은 "")."""
 
-    def dispatch(text: str, stop_event, item: dict | None = None) -> bool:
+    def dispatch(text: str, stop_event, item: dict | None, origin_turn: str) -> bool:
         return try_dispatch_agent_or_skill(
             text,
             output(),
@@ -684,6 +692,7 @@ def _command_dispatch(spec, owners, output, *, graceful_interrupt: bool):
             agent_registry=owners.agent_registry,
             media=(item or {}).get("media") or (),
             author=human_addr((item or {}).get("nickname")),
+            origin_turn=origin_turn,
         )
 
     return dispatch

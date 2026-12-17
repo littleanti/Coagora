@@ -34,8 +34,8 @@ class WebSurface:
         self._server = server
         self._ctx = ctx
         self._binding = binding  # 런 시작 알림의 능력 조회 (세션의 ModelBinding)
-        self._dispatch = dispatch  # (text, stop_event) -> bool
-        # 이 런의 중단 핸들 — 워커는 하나라 두 런이 겹치지 않는다. 종전엔
+        self._dispatch = dispatch  # (text, stop_event, item, origin_turn) -> bool
+        # Stop 버튼이 세울 중단 핸들 — 직렬이면 그 런의 것, 병렬 턴이면 방의 것(모든 턴이 본다). 종전엔
         # 반복마다 클로저가 잡았다(``noqa: B023``).
         self._stop: threading.Event | None = None
 
@@ -65,13 +65,24 @@ class WebSurface:
         self._stop = event
         self._server.set_stop_handle(event)
 
-    def route(self, text: str, *, item: dict | None = None) -> bool:
+    def bound_stop(self) -> threading.Event | None:
+        """지금 건 중단 핸들(없으면 None) — 읽기만 한다."""
+        return self._stop
+
+    def route(
+        self,
+        text: str,
+        *,
+        item: dict | None = None,
+        stop: threading.Event | None,
+        origin_turn: str,
+    ) -> bool:
         from agent_cli.command_table import IMAGES_NOT_TAKEN, command_takes_images
         from agent_cli.web.slash import WebDispatchOutput, handle_slash_command
 
         handled = handle_slash_command(
             text, self._renderer, ctx=self._ctx
-        ) or self._dispatch(text, self._stop, item)
+        ) or self._dispatch(text, stop, item, origin_turn)
         if handled and (item or {}).get("media") and not command_takes_images(text):
             WebDispatchOutput(self._renderer).agent_dispatch_result(
                 IMAGES_NOT_TAKEN, False

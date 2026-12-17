@@ -91,6 +91,7 @@ class Twin:
                 run_id=args["run_id"],
                 outcome=args["outcome"],
                 replies=args["replies"],
+                origin_turn="",
             )
         elif op == "remove_queued":
             o.remove_queued(args["addr"])

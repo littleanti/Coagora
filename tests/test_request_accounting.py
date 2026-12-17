@@ -119,7 +119,7 @@ class TestRequestsReachTheRun:
         """라우팅 명령은 **이미 처리된 것**이다 — 미답으로 남으면 안 된다."""
         loop = _drain(
             [{"id": "r1", "nickname": "Bob", "text": "/skill x", "command": True}],
-            route=lambda text, item: True,
+            route=lambda text, item, origin_turn: True,
         )
         assert _ids(loop) == []
 
@@ -922,7 +922,7 @@ class TestRequestIdOnUserRecords:
         """라우팅 명령은 요청이 아니다 — 회계와 같은 문."""
         loop = _drain(
             [{"id": "7", "nickname": "Bob", "text": "/sh ls", "command": True}],
-            route=lambda _t, _i: True,
+            route=lambda _t, _i, _o: True,
         )
         assert _ids(loop) == []
 

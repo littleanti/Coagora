@@ -94,13 +94,14 @@ RESTART_NOTICE = (
 )
 
 
-def open_debts(port) -> list[dict]:
+def open_debts(port, *, origin_turn: str) -> list[dict]:
     """The run's unpaid reply debts (r-) through its question port — ``[]``
     without a port (v9.22.0 ledger; one reader for the ``complete`` refusal
-    and the per-turn tail)."""
+    and the per-turn tail). ``origin_turn`` is the run's turn ("" without one) —
+    only the debts that turn holds."""
     fn = getattr(port, "debts", None) if port is not None else None
     try:
-        return list(fn()) if callable(fn) else []
+        return list(fn(origin_turn=origin_turn)) if callable(fn) else []
     except Exception:
         return []
 

@@ -148,6 +148,7 @@ _LOCKED_CALLS = {
         [{"role": "user", "content": "x"}, {"role": "user", "content": "y"}]
     ),
     "get_messages": lambda c, d: c.get_messages(),
+    "messages_with_tokens": lambda c, d: c.messages_with_tokens(),
     "get_raw_messages": lambda c, d: c.get_raw_messages(),
     "records_since": lambda c, d: c.records_since(0),
     "cache_ordinals": lambda c, d: c.cache_ordinals(),

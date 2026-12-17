@@ -80,8 +80,10 @@ class TestRuns:
         office.next_run(A, timeout=0)
         office.pay_unsent(A, "r-1", run_id="r-1")
         assert _rows(office) == [("r-1", "closed", "unsent")]
-        assert office.queued("agent:b") == () and office.owed_by(A) == ()
-        office.end_run(A, run_id="r-1", outcome="done")
+        assert (
+            office.queued("agent:b") == () and office.owed_by(A, origin_turn="") == ()
+        )
+        office.end_run(A, run_id="r-1", outcome="done", origin_turn="")
         assert _rows(office) == []
 
     def test_pay_refuses_a_reply_that_answers_something_else(self, office):
@@ -124,6 +126,7 @@ class TestEndRun:
             run_id="r-1",
             outcome=outcome,
             replies={"r-1": E.reply("n-4", A, "main", "summary", re="r-1")},
+            origin_turn="",
         )
         assert (
             office.rows() == ()
@@ -135,7 +138,9 @@ class TestEndRun:
         """main/에이전트 분기가 없다 — main 정지(회신 없이 버림)는 빈 replies 다."""
         office.deliver(E.request("r-1", A, "main", "q"))
         office.absorb("main")
-        office.end_run("main", run_id="u-0", outcome="stopped", replies={})
+        office.end_run(
+            "main", run_id="u-0", outcome="stopped", replies={}, origin_turn=""
+        )
         assert office.rows() == () and office.queued(A) == ()
 
     def test_a_duplicate_reply_id_changes_nothing(self, office):
@@ -144,7 +149,7 @@ class TestEndRun:
         with pytest.raises(BoxError):
             office.end_run(
                 A, run_id="r-1", outcome="done",
-                replies={"r-1": E.reply("n-4", A, "main", "x", re="r-1")},
+                replies={"r-1": E.reply("n-4", A, "main", "x", re="r-1")}, origin_turn=""
             )  # fmt: skip
         assert [r.state for r in office.rows()] == ["picked"] * 3
 
@@ -154,7 +159,7 @@ class TestOweAndTake:
         office.owe("r-1", "main", A, "decide")
         office.end_run(
             "main", run_id="u-0", outcome="done",
-            replies={"r-1": E.reply("n-2", "main", A, "summary", re="r-1")},
+            replies={"r-1": E.reply("n-2", "main", A, "summary", re="r-1")}, origin_turn=""
         )  # fmt: skip
         assert office.rows() == () and [e.re for e in office.queued(A)] == ["r-1"]
 
@@ -186,7 +191,7 @@ class TestUnusedReplies:
                 replies={
                     "r-1": E.reply("n-2", A, "main", "fb", re="r-1"),
                     "r-9": E.reply("n-3", A, "main", "stray", re="r-9"),
-                },
+                }, origin_turn=""
             )  # fmt: skip
         assert (_rows(office), office.taken(A)) == before and office.queued(
             "main"
@@ -278,9 +283,9 @@ class TestConfirms:
 
     def test_open_close_and_list(self, office):
         token = object()
-        row = office.open_confirm("c-1", "main", "rm?", meta=token)
+        row = office.open_confirm("c-1", "main", "rm?", meta=token, origin_turn="")
         assert (row.kind, row.state, row.dst) == ("c", "picked", "user")
-        office.open_confirm("c-2", A, "write?")
+        office.open_confirm("c-2", A, "write?", origin_turn="")
         (first, second) = office.open_confirms()
         assert first.meta is token and second.rid == "c-2"
         assert office.close_confirm("c-1", "user_answered") is True
@@ -295,7 +300,7 @@ class TestConfirms:
         assert [r.rid for r in office.open_questions()] == ["q-1"]
 
     def test_closing_wakes_a_waiter(self, office):
-        office.open_confirm("c-1", "main", "rm?")
+        office.open_confirm("c-1", "main", "rm?", origin_turn="")
         woke = threading.Event()
 
         def waiter():
@@ -345,7 +350,7 @@ class TestOneLockSection:
             with o.cv:
                 ready.set()
                 o.cv.wait_for(lambda: o.queued("main") != ())
-                seen.append([r.rid for r in o.owed_by(A)])
+                seen.append([r.rid for r in o.owed_by(A, origin_turn="")])
 
         t = threading.Thread(target=watcher)
         t.start()

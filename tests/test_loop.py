@@ -4193,7 +4193,7 @@ class TestMessageInjection:
 
         routed = []
 
-        def route(text, item=None):
+        def route(text, item, origin_turn):
             routed.append(text)
             return text.startswith(("/", "@"))  # command → handled here
 
@@ -4231,7 +4231,7 @@ class TestMessageInjection:
             query="do Y",
             query_author="Pen",
             ports=make_ports(
-                inbox=queue_inbox(dq), route_message=lambda _text, _item: False
+                inbox=queue_inbox(dq), route_message=lambda _text, _item, _turn: False
             ),
             # never a command
             provider=provider,
@@ -4271,7 +4271,7 @@ class TestMessageInjection:
             query="starter",
             query_author="Pen",
             ports=make_ports(
-                inbox=queue_inbox(dq), route_message=lambda _text, _item: False
+                inbox=queue_inbox(dq), route_message=lambda _text, _item, _turn: False
             ),
             # all plain chat
             provider=provider,
@@ -4313,7 +4313,7 @@ class TestMessageInjection:
 
         routed = []
 
-        def route(text, item=None):
+        def route(text, item, origin_turn):
             routed.append(text)
             return text.startswith(("/", "@"))
 
@@ -4697,7 +4697,7 @@ class TestUserMessageRecords:
             loop = self._loop(
                 caps,
                 inbox=queue_inbox(lambda: items.pop() if items else None),
-                route_message=lambda text, item: True,
+                route_message=lambda text, item, origin_turn: True,
             )
             loop._intake()
             assert not any("/compact" in str(m.get("content")) for m in loop.messages)

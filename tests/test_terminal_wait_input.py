@@ -32,7 +32,10 @@ def _setup(monkeypatch, *, tty: bool, typed: str = "", door=_default_door):
         def echo(self, item):  # run 의 표면은 말풍선이 없다
             pass
 
-        def route(self, text, *, item=None):
+        def bound_stop(self):
+            return None
+
+        def route(self, text, *, item=None, stop, origin_turn):
             routed.append(text)
             return True
 

@@ -268,6 +268,15 @@ class _TurnSlot:
     open_requests: Callable[[], Iterable[str]] | None = None
     #: 이 칸을 쓰는 열린 턴 구간 수 — 0 이 되면 칸을 거둔다
     holders: int = 0
+    #: 이 칸에서 루프가 압축의 배선을 붙였는가 — 물려받기만 한 칸(루프 없는 턴)은 거둘 때 배선을 남기지 않는다
+    wired: bool = False
+
+    def pass_wiring(self, to: _TurnSlot) -> None:
+        """압축의 배선(요약기·경계 요청의 방·설명기·기록기)을 ``to`` 에 넘긴다 — 핀·턴 번호·세션 상태는 칸마다다."""
+        to.compactor = self.compactor
+        to.boundary_room = self.boundary_room
+        to.describer = self.describer
+        to.recorder = self.recorder
 
 
 class ContextManager:
@@ -452,7 +461,9 @@ class ContextManager:
         """압축이 내보낼 매체의 설명을 만드는 콜백 — ``callback(refs)`` 는 `MediaRef` 목록을 받아 설명을 만들고
         기록에 적는다(`LLMCaller.describe_media`). AgentLoop 가 `set_compactor` 와 함께 붙인다. 없으면(테스트·옛 호출자)
         압축은 설명 호출을 하지 않는다."""
-        self._turn_slot().describer = callback
+        slot = self._turn_slot()
+        slot.describer = callback
+        slot.wired = True
 
     def set_compactor(
         self,
@@ -471,6 +482,7 @@ class ContextManager:
         slot = self._turn_slot()
         slot.compactor = callback
         slot.boundary_room = boundary_room if callback is not None else None
+        slot.wired = True
 
     def set_media_viewers(self, tools: list[str]) -> None:
         """매체를 다시 보는 도구 이름들(`view_image`·`view_video` 가운데 그 루프에 있는 것) — 루프가 시작할 때
@@ -483,7 +495,9 @@ class ContextManager:
     def set_recorder(self, recorder) -> None:
         """Register a TurnRecorder instance for compaction event logging
         (NFR-CC-6). May be ``None`` (headless / no session)."""
-        self._turn_slot().recorder = recorder
+        slot = self._turn_slot()
+        slot.recorder = recorder
+        slot.wired = True
 
     def set_open_requests(self, callback: Callable[[], Iterable[str]]) -> None:
         """미답 사용자 요청 id 를 돌려주는 콜백 등록 (v10.41.0). 압축·FIFO 는
@@ -649,12 +663,19 @@ class ContextManager:
 
         구간이 열려 있는 동안 그 턴의 칸(`_TurnSlot`)이 선다 — 이 스레드의 `set_turn`·`set_session_state`·콜백 등록과
         기록이 그 칸을 쓴다. 같은 턴의 구간이 여럿 열리면(다른 스레드) 칸 하나를 같이 쓰고 마지막 구간이 닫힐 때
-        거둔다. 같은 턴을 겹쳐 연 안쪽 구간은 바깥의 칸을 그대로 쓴다."""
+        거둔다. 같은 턴을 겹쳐 연 안쪽 구간은 바깥의 칸을 그대로 쓴다.
+
+        압축의 배선은 직렬과 같은 규칙이다 — 루프가 없는 일(턴을 연 `/compact`)은 마지막으로 끝난 루프의 것을 쓴다: 새 칸은
+        컨텍스트의 칸에서 배선을 물려받고(그 턴의 루프가 붙이면 덮는다, `AgentLoop._attach_ctx`), 루프가 배선을 붙인 칸은
+        거둘 때 그 배선을 컨텍스트의 칸에 남긴다. 돌고 있는 다른 턴의 루프 것은 빌리지 않는다."""
         previous = getattr(self._turn_local, "origin_turn", "")
         enters = bool(origin_turn) and origin_turn != previous
         if enters:
             with self._lock:
-                slot = self._turn_slots.setdefault(origin_turn, _TurnSlot())
+                slot = self._turn_slots.get(origin_turn)
+                if slot is None:
+                    slot = self._turn_slots[origin_turn] = _TurnSlot()
+                    self._slot.pass_wiring(slot)
                 slot.holders += 1
         self._turn_local.origin_turn = origin_turn
         try:
@@ -666,6 +687,8 @@ class ContextManager:
                     slot.holders -= 1
                     if not slot.holders:
                         del self._turn_slots[origin_turn]
+                        if slot.wired:
+                            slot.pass_wiring(self._slot)
 
     def _origin(self) -> str:
         """부른 스레드가 지금 든 턴(``t-N``) — 턴 구간 밖이면 빈 문자열."""
@@ -709,6 +732,7 @@ class ContextManager:
         request_bytes: int = 0,
         outside_bytes: int = 0,
         image_tokens: int = 0,
+        cache_tokens_at_request: int | None = None,
     ) -> None:
         """Re-anchor the cache token count to the server's actual input
         count, and refresh the tokens-per-byte ratio from it.
@@ -731,6 +755,10 @@ class ContextManager:
         prices what is added before the next call, and the whole cache after a
         resume. No-op when the provider reported no usage (cold start /
         provider without usage), leaving the running estimate in place.
+
+        병렬 턴 (F7): 호출하는 동안 다른 턴이 캐시를 바꿨을 수 있다(붙인 레코드, 압축). 서버의 수는 요청을 지을 때의
+        캐시를 센 것이므로 그 뒤의 변화를 얹는다 — ``cache_tokens_at_request`` 는 요청 메시지를 읽을 때의 캐시 토큰
+        (`messages_with_tokens`), 지금 값과의 차가 그 변화다. None 이면 호출 동안 바뀐 것이 없다(쓰는 쪽이 하나).
         """
         if actual_total_tokens <= 0:
             return
@@ -754,7 +782,18 @@ class ContextManager:
             if self._token_ratio is not None
             else outside_bytes // 4
         )
-        self._cache_tokens = max(actual_total_tokens - outside, 0)
+        changed = (
+            self._cache_tokens - cache_tokens_at_request
+            if cache_tokens_at_request is not None
+            else 0
+        )
+        self._cache_tokens = max(actual_total_tokens - outside + changed, 0)
+
+    @_locked
+    def messages_with_tokens(self) -> tuple[list[dict], int]:
+        """요청 메시지(`get_messages`)와 그때의 캐시 토큰 — 한 락 구간에서 읽는다(그 사이 다른 턴이 붙여도 둘이
+        어긋나지 않게). 호출 뒤 `reconcile_actual_tokens` 의 ``cache_tokens_at_request`` 가 이 값이다."""
+        return self.get_messages(), self._cache_tokens
 
     @_locked
     def get_messages(self) -> list[dict]:

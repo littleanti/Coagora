@@ -98,8 +98,13 @@ class TestMainReplySentences:
     def test_nothing_owed(self, tmp_path):
         reg, _keys, door = _agents(tmp_path)
         try:
-            assert reg.question_port(None).reply("x", id="r-1") == MAIN_NOTHING_OWED
-            assert reg.question_port(None).reply("x") == MAIN_NOTHING_OWED
+            assert (
+                reg.question_port(None).reply("x", id="r-1", origin_turn="")
+                == MAIN_NOTHING_OWED
+            )
+            assert (
+                reg.question_port(None).reply("x", origin_turn="") == MAIN_NOTHING_OWED
+            )
         finally:
             door.set()
             reg.shutdown_all()
@@ -107,11 +112,13 @@ class TestMainReplySentences:
     def test_needs_id_and_unknown_id(self, tmp_path):
         reg, (a, _b), door = _agents(tmp_path)
         try:
-            d = reg.note_owes("main", f"agent:{a}", "pick one")
+            d = reg.note_owes("main", f"agent:{a}", "pick one", origin_turn="")
             port = reg.question_port(None)
             listing = f'[{d.id}] {a}: "pick one"'
-            assert port.reply("x") == _needs_id(listing)
-            assert port.reply("x", id="r-999") == _no_unpaid("r-999", listing)
+            assert port.reply("x", origin_turn="") == _needs_id(listing)
+            assert port.reply("x", id="r-999", origin_turn="") == _no_unpaid(
+                "r-999", listing
+            )
         finally:
             door.set()
             reg.shutdown_all()
@@ -120,15 +127,15 @@ class TestMainReplySentences:
         """R-1 (1) — 에이전트와 같은 "already replied to [id]" (사용자 결정 2026-11-18)."""
         reg, (a, _b), door = _agents(tmp_path)
         try:
-            d1 = reg.note_owes("main", f"agent:{a}", "first")
-            d2 = reg.note_owes("main", f"agent:{a}", "second")
+            d1 = reg.note_owes("main", f"agent:{a}", "first", origin_turn="")
+            d2 = reg.note_owes("main", f"agent:{a}", "second", origin_turn="")
             port = reg.question_port(None)
-            assert port.reply("answer", id=d1.id) == ""
-            assert port.reply("again", id=d1.id) == _already_replied_id(
+            assert port.reply("answer", id=d1.id, origin_turn="") == ""
+            assert port.reply("again", id=d1.id, origin_turn="") == _already_replied_id(
                 d1.id, f"agent:{a}"
             )
-            assert port.reply("done", id=d2.id) == ""
-            assert port.reply("again", id=d2.id) == _already_replied_id(
+            assert port.reply("done", id=d2.id, origin_turn="") == ""
+            assert port.reply("again", id=d2.id, origin_turn="") == _already_replied_id(
                 d2.id, f"agent:{a}"
             )
         finally:
@@ -139,14 +146,14 @@ class TestMainReplySentences:
         """R-1 (2) — 에이전트와 같이 "not delivered" 를 다시 읽는다 (사용자 결정 2026-11-18)."""
         reg, (a, b), door = _agents(tmp_path)
         try:
-            d = reg.note_owes("main", f"agent:{a}", "late one")
-            other = reg.note_owes("main", f"agent:{b}", "keep open")
+            d = reg.note_owes("main", f"agent:{a}", "late one", origin_turn="")
+            other = reg.note_owes("main", f"agent:{b}", "keep open", origin_turn="")
             assert reg.kill(a) == ""
             assert wait_until(lambda: reg.get(a).state == "dead")
             port = reg.question_port(None)
-            assert port.reply("late", id=d.id) == _gone(a, d.id)
-            assert port.reply("late again", id=d.id) == _gone(a, d.id)
-            assert port.reply("x", id="r-999") == _no_unpaid(
+            assert port.reply("late", id=d.id, origin_turn="") == _gone(a, d.id)
+            assert port.reply("late again", id=d.id, origin_turn="") == _gone(a, d.id)
+            assert port.reply("x", id="r-999", origin_turn="") == _no_unpaid(
                 "r-999", f'[{other.id}] {b}: "keep open"'
             )
         finally:
@@ -158,13 +165,13 @@ class TestMainReplySentences:
         "nothing to reply to"."""
         reg, (a, _b), door = _agents(tmp_path)
         try:
-            d = reg.note_owes("main", f"agent:{a}", "late one")
+            d = reg.note_owes("main", f"agent:{a}", "late one", origin_turn="")
             assert reg.kill(a) == ""
             assert wait_until(lambda: reg.get(a).state == "dead")
             port = reg.question_port(None)
-            assert port.reply("late", id=d.id) == _gone(a, d.id)
-            assert port.reply("late again", id=d.id) == _gone(a, d.id)
-            assert port.reply("x", id="r-999") == MAIN_NOTHING_OWED
+            assert port.reply("late", id=d.id, origin_turn="") == _gone(a, d.id)
+            assert port.reply("late again", id=d.id, origin_turn="") == _gone(a, d.id)
+            assert port.reply("x", id="r-999", origin_turn="") == MAIN_NOTHING_OWED
         finally:
             door.set()
             reg.shutdown_all()
@@ -177,7 +184,10 @@ class TestAgentReplySentences:
     def test_nothing_owed_by_a_run_not_started_by_a_request(self, tmp_path):
         reg, (_a, b), door = _agents(tmp_path)
         try:
-            assert reg.question_port(b).reply("x", id="r-1") == AGENT_NOTHING_OWED
+            assert (
+                reg.question_port(b).reply("x", id="r-1", origin_turn="")
+                == AGENT_NOTHING_OWED
+            )
         finally:
             door.set()
             reg.shutdown_all()
@@ -186,9 +196,9 @@ class TestAgentReplySentences:
         reg, (_a, b), door = _agents(tmp_path)
         try:
             me = f"agent:{b}"
-            reg.note_owes(me, "user", "do it")
+            reg.note_owes(me, "user", "do it", origin_turn="")
             reg.get(b).current_author = "user"
-            assert reg.question_port(b).reply("x") == HUMAN_REQUESTER
+            assert reg.question_port(b).reply("x", origin_turn="") == HUMAN_REQUESTER
         finally:
             door.set()
             reg.shutdown_all()
@@ -197,11 +207,13 @@ class TestAgentReplySentences:
         reg, (_a, b), door = _agents(tmp_path)
         try:
             me = f"agent:{b}"
-            d = reg.note_owes(me, "main", "the task")
+            d = reg.note_owes(me, "main", "the task", origin_turn="")
             reg.get(b).current_author = "main"
             port = reg.question_port(b)
-            assert port.reply("done", id=d.id) == ""
-            assert port.reply("done again") == _already_replied_to("main")
+            assert port.reply("done", id=d.id, origin_turn="") == ""
+            assert port.reply("done again", origin_turn="") == _already_replied_to(
+                "main"
+            )
         finally:
             door.set()
             reg.shutdown_all()
@@ -210,13 +222,15 @@ class TestAgentReplySentences:
         reg, (a, b), door = _agents(tmp_path)
         try:
             me, them = f"agent:{b}", f"agent:{a}"
-            d1 = reg.note_owes(me, them, "first")
-            d2 = reg.note_owes(me, them, "second")
+            d1 = reg.note_owes(me, them, "first", origin_turn="")
+            d2 = reg.note_owes(me, them, "second", origin_turn="")
             port = reg.question_port(b)
             listing = f'[{d1.id}] {a}: "first"; [{d2.id}] {a}: "second"'
-            assert port.reply("x") == _needs_id(listing)
-            assert port.reply("one", id=d1.id) == ""
-            assert port.reply("again", id=d1.id) == _already_replied_id(d1.id, them)
+            assert port.reply("x", origin_turn="") == _needs_id(listing)
+            assert port.reply("one", id=d1.id, origin_turn="") == ""
+            assert port.reply("again", id=d1.id, origin_turn="") == _already_replied_id(
+                d1.id, them
+            )
         finally:
             door.set()
             reg.shutdown_all()
@@ -227,19 +241,19 @@ class TestAgentReplySentences:
         reg, (a, b), door = _agents(tmp_path)
         try:
             me = f"agent:{b}"
-            opened = reg.note_owes(me, "main", "the task")
-            absorbed = reg.note_owes(me, f"agent:{a}", "a side ask")
+            opened = reg.note_owes(me, "main", "the task", origin_turn="")
+            absorbed = reg.note_owes(me, f"agent:{a}", "a side ask", origin_turn="")
             reg.get(b).current_author = "main"
             port = reg.question_port(b)
-            assert port.reply("task done", id=opened.id) == ""
-            assert port.reply("side answer", id=absorbed.id) == ""
-            assert port.reply("side again", id=absorbed.id) == _already_replied_id(
-                absorbed.id, f"agent:{a}"
-            )
-            assert port.reply("task again", id=opened.id) == _already_replied_id(
-                opened.id, "main"
-            )
-            assert port.reply("again") == _already_replied_to("main")
+            assert port.reply("task done", id=opened.id, origin_turn="") == ""
+            assert port.reply("side answer", id=absorbed.id, origin_turn="") == ""
+            assert port.reply(
+                "side again", id=absorbed.id, origin_turn=""
+            ) == _already_replied_id(absorbed.id, f"agent:{a}")
+            assert port.reply(
+                "task again", id=opened.id, origin_turn=""
+            ) == _already_replied_id(opened.id, "main")
+            assert port.reply("again", origin_turn="") == _already_replied_to("main")
         finally:
             door.set()
             reg.shutdown_all()
@@ -250,15 +264,15 @@ class TestAgentReplySentences:
         reg, (a, b), door = _agents(tmp_path)
         try:
             me = f"agent:{b}"
-            reg.note_owes(me, "user", "do it")
-            absorbed = reg.note_owes(me, f"agent:{a}", "a side ask")
+            reg.note_owes(me, "user", "do it", origin_turn="")
+            absorbed = reg.note_owes(me, f"agent:{a}", "a side ask", origin_turn="")
             reg.get(b).current_author = "user"
             port = reg.question_port(b)
-            assert port.reply("side answer", id=absorbed.id) == ""
-            assert port.reply("side again", id=absorbed.id) == _already_replied_id(
-                absorbed.id, f"agent:{a}"
-            )
-            assert port.reply("again") == HUMAN_REQUESTER
+            assert port.reply("side answer", id=absorbed.id, origin_turn="") == ""
+            assert port.reply(
+                "side again", id=absorbed.id, origin_turn=""
+            ) == _already_replied_id(absorbed.id, f"agent:{a}")
+            assert port.reply("again", origin_turn="") == HUMAN_REQUESTER
         finally:
             door.set()
             reg.shutdown_all()

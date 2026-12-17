@@ -123,7 +123,7 @@ class AgentLoop:
         ports = kind.ports
         # Web multi-user intake. ``query_author`` = nickname of whoever sent the
         # run-STARTING message (None for CLI / single user). The kind's ``intake``
-        # takes the queued messages at each turn boundary; ``route_message(text)``
+        # takes the queued messages at each turn boundary; ``route_message(text, item, origin_turn)``
         # routes it through the SAME command path as a run-starter (``/sh``,
         # ``/compact``, ``@agent``, ``/skill``) and returns True when it handled
         # the message — so an injected command behaves identically to one typed
@@ -262,7 +262,9 @@ class AgentLoop:
             query_author=start.author,
             stop_event=stop_event if stop_event is not None else threading.Event(),
         )
-        self._state.ledger.bind_questions(ports.questions)
+        self._state.ledger.bind_questions(
+            ports.questions, origin_turn=start.origin_turn
+        )
         # 이 루프의 호출 합(입력·캐시·출력·호출 수·시간) — 턴 사용량 줄·웹 상단 줄의
         # 누적과 런 끝 합계 줄(main)이 읽는다. 루프 인스턴스 범위: main 은 런마다 새로.
         self._usage_totals = UsageTotals()
@@ -793,7 +795,7 @@ class AgentLoop:
         if (
             item.get("command")
             and self.route_message is not None
-            and self.route_message(text, item)
+            and self.route_message(text, item, self._config.origin_turn)
         ):
             # 명령으로 라우팅됐다 — 요청을 적고, ctx 가 바뀌었을 수 있다.
             self.task_log.append(labeled)
@@ -827,6 +829,7 @@ class AgentLoop:
                     "main",
                     f"agent:{reply['key']}",
                     reply.get("output") or "",
+                    origin_turn=self._config.origin_turn,
                     **kw,
                 )
                 reply = {**reply, "debt_id": str(getattr(debt, "id", "") or "")}

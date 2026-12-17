@@ -224,17 +224,18 @@ class QuestionPort:
             self.asker, text, name=self.name, origin_turn=origin_turn
         )
 
-    def debts(self) -> list[dict]:
+    def debts(self, *, origin_turn: str) -> list[dict]:
         """이 런이 아직 갚지 않은 회신 빚 (v9.22.0) — main·상주 **같은 코드**.
 
         ``{"kind": "reply", "to": addr, "id": rid, "text": …}`` — 이 런이 받은
         요청 중 안 갚은 것(우편 장부의 빚 줄). 상주는 시작·흡수 항목, main 은
         런에 배달된 `message`; 적는 쪽만 다르고 장부는 하나다. `complete`
-        직전에 루프가 물어 독촉한다.
+        직전에 루프가 물어 독촉한다. ``origin_turn`` 은 이 런의 턴(턴 없는 런은 "") — main 의 병렬 턴은 각자 자기가 든
+        빚만 본다(F7). 기본값이 없다 — 읽는 자리마다 턴을 정한다.
         """
         return [
             {"kind": "reply", "to": d.to, "id": d.id, "text": d.text}
-            for d in self._reg.reply_debts(self.me)
+            for d in self._reg.reply_debts(self.me, origin_turn=origin_turn)
         ]
 
     def open_questions(self) -> list[tuple[str, str]]:
@@ -250,7 +251,7 @@ class QuestionPort:
         main·에이전트 같은 코드(`AgentRegistry.awaited_replies`)."""
         return self._reg.awaited_replies(self.me)
 
-    def reply(self, text: str, *, id: str = "") -> str:
+    def reply(self, text: str, *, id: str = "", origin_turn: str) -> str:
         """빚진 회신을 갚는다 (v9.21.0) — 에러 메시지 또는 빈 문자열. main·에이전트 **같은 판정**(`judge_reply`,
         v10.146.0) — 갈리는 것은 사실 하나(이 런을 연 주소를 레지스트리가 아는가)이고 거절 글(`reply_refusal`)이
         그것으로 고른다. 요청자가 사라져 배달하지 못했으면 빚은 닫히고 그 사실이 에러로 온다(`AgentRegistry.pay_debt`,
@@ -265,10 +266,11 @@ class QuestionPort:
         **빚진 게 없으면 거부한다**(사용자 결정): 회신·통지로 시작한
         런엔 답할 상대가 없고, "확인했습니다" 류의 ack 가 정확히 여기서
         새어 나온다. 거부 문구가 `message` 로 안내한다.
+        ``origin_turn`` 은 갚는 런의 턴 — 그 턴이 든 빚만 갚는다(다른 턴의 빚 번호는 "없는 빚" 이다). 기본값이 없다.
         """
         text = (text or "").strip()
         id = str(id or "").strip()
-        facts = self._reg.reply_facts(self.me, id)
+        facts = self._reg.reply_facts(self.me, id, origin_turn=origin_turn)
         verdict, debt = judge_reply(text, id, facts)
         if verdict == "pay":
             return self._reg.pay_debt(self.me, debt, text)

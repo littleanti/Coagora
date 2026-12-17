@@ -379,7 +379,7 @@ class TestAgentLines:
     def test_parked_debtor_shows_what_it_waits_on(self, reg, jobs):
         _fake_agent(reg, "m", profile="coder")  # idle, 받은편지함 빔
         reg.mark_waiting("agent:m")  # 받아들여진 `wait` — 스스로 잠듦(기다림 표시)
-        reg.note_owes("agent:m", "main", "t", id="r-1")
+        reg.note_owes("agent:m", "main", "t", id="r-1", origin_turn="")
         jobs.start("pytest -x tests/", owner="agent:m")
         assert checkin_ids("main") == {"agent:m"}
         reg.arm_checkin("main", checkin_ids("main"))
@@ -395,7 +395,7 @@ class TestAgentLines:
     ):
         _fake_agent(reg, "n", profile="reviewer")
         reg.mark_waiting("agent:n")  # 받아들여진 `wait` — 스스로 잠듦(기다림 표시)
-        reg.note_owes("agent:n", "main", "t", id="r-2")
+        reg.note_owes("agent:n", "main", "t", id="r-2", origin_turn="")
         jobs.start("sleep 30", owner="agent:n")
         qid, err = reg.register_question("n", "?")  # 사람에게 건 질문 — 공개 길
         assert not err
@@ -417,7 +417,7 @@ class TestAgentLines:
         기다리는 이름이 없어 "itself waiting on" 구절이 빠지고, 질문 구절만 선다."""
         _fake_agent(reg, "n", profile="reviewer")
         reg.mark_waiting("agent:n")
-        reg.note_owes("agent:n", "main", "t", id="r-2")
+        reg.note_owes("agent:n", "main", "t", id="r-2", origin_turn="")
         qid, err = reg.register_question("n", "?")
         assert not err
         assert checkin_ids("main") == {"agent:n"}
@@ -440,7 +440,7 @@ class TestAgentLines:
         _fake_agent(
             reg, "p", state="busy", current_author="agent:q", last_at=time.time() - 5
         )
-        reg.note_owes("agent:p", "main", "t", id="r-3")
+        reg.note_owes("agent:p", "main", "t", id="r-3", origin_turn="")
         reg.arm_checkin("main", checkin_ids("main"))
         text = reg.fire_checkin("main")
         assert (
@@ -450,7 +450,7 @@ class TestAgentLines:
 
     def test_idle_debtor_line_says_idle(self, reg):
         """빚진 채 idle 이고 받은편지함엔 런을 열지 않는 항목뿐 — "busy on another request" 가 아니다."""
-        reg.note_owes("agent:p", "main", "t", id="r-903")
+        reg.note_owes("agent:p", "main", "t", id="r-903", origin_turn="")
         _fake_agent(reg, "p", state="idle")
         _fake_agent(reg, "q", state="idle")
         reg._deliver_peer_reply(
@@ -468,7 +468,7 @@ class TestAgentLines:
         your request")을 그대로 실어, main 이 읽는 글에 그 채무자 시점의 "your" 가 섰다."""
         _fake_agent(reg, "a", profile="coder")
         reg.mark_waiting("agent:a")
-        reg.note_owes("agent:a", "main", "t", id="r-900")
+        reg.note_owes("agent:a", "main", "t", id="r-900", origin_turn="")
         _fake_agent(reg, "b", state="busy", current_author="agent:a")
         (line,) = reg.checkin_agent_lines("main", {})[0]
         assert line == "agent:a (coder) · owes you a reply · itself waiting on b"
@@ -523,7 +523,7 @@ class TestAgentLines:
         _fake_agent(reg, "k", state="busy")
         _fake_agent(reg, "j", inbox=[{"author": "main"}])
         # 손으로 고른 id 는 할당기가 이 테스트에서 내지 않는 값 — 같은 id 의 봉투가 뒤에 오지 않게
-        reg.note_owes("agent:p", "main", "t", id="r-903")
+        reg.note_owes("agent:p", "main", "t", id="r-903", origin_turn="")
         _fake_agent(reg, "p", state="busy", current_author="agent:q")
         # 일하는 중인 k 는 집어 든 main 의 요청을 빚지기도 하지만 한 에이전트는 한 줄 — "working" 하나
         assert agent_wake_lines(reg, "main") == [

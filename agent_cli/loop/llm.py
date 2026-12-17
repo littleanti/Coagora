@@ -103,6 +103,8 @@ class LLMCaller:
         # compaction budget (see _call_llm).
         self._state_tokens = 0
         self._state_bytes = 0
+        #: 요청 메시지를 읽을 때의 캐시 토큰 — 호출 뒤 재고정이 그 사이 다른 턴이 바꾼 것을 얹는다
+        self._request_cache_tokens: int | None = None
         # 마지막 호출의 실측 입력을 칸으로 나눈 것 (``_input_split``) — 턴 통계가 싣는다.
         self.last_input_split: dict | None = None
         # 압축 안내 단계 중 아직 안 띄운 것 (v9.26.4) — 넘는 턴에 한 번씩
@@ -338,11 +340,14 @@ class LLMCaller:
             self._state_tokens = self.ctx.estimate_text_tokens(state)
             self._state_bytes = utf8_len(state)
             self.ctx.set_session_state(state)
-            self.state.messages = self.ctx.get_messages()
+            self.state.messages, self._request_cache_tokens = (
+                self.ctx.messages_with_tokens()
+            )
             if self._describe_pushed_out():
-                self.state.messages = (
-                    self.ctx.get_messages()
-                )  # 줄에 설명이 실린 모양으로
+                # 줄에 설명이 실린 모양으로
+                self.state.messages, self._request_cache_tokens = (
+                    self.ctx.messages_with_tokens()
+                )
             # 요청 max_tokens 를 남은 창에 맞춰 클램프 (모듈 상수 주석 참조)
             prompt_est = (
                 sys_tokens + self._state_tokens + self.ctx.get_estimated_tokens()
@@ -489,6 +494,7 @@ class LLMCaller:
                             self.state.messages, "blocked", self._leave_out
                         )
                     ),
+                    cache_tokens_at_request=self._request_cache_tokens,
                 )
                 self.last_input_split = self._input_split(
                     response.usage.total_input_tokens

@@ -129,12 +129,13 @@ class TestTheMailThatOpensARun:
         import threading
 
         opened = {"mail": dict(JOB)}
-        wake = MainLoop.start(opened, threading.Event())
+        wake = MainLoop.start(opened, threading.Event(), "")
         assert wake.query == "" and wake.author_is_user is False
         assert wake.opening == opened
         user = MainLoop.start(
             {"message": {"id": "u-3", "text": "hi", "nickname": "dj"}},
             threading.Event(),
+            "",
         )
         assert (user.query, user.author, user.request_id) == ("hi", "dj", "u-3")
         assert user.opening is None

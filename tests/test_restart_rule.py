@@ -115,7 +115,7 @@ def test_b_main_awaits_nothing_after_restart(tmp_path, renderer, regs):  # noqa:
     reg2, _rec = _restart(tmp_path, regs)
     assert wait_until(lambda: reg2.get(key).state == "idle")
     assert reg2.awaited_replies("main") == []
-    assert reg2.reply_debts(f"agent:{key}") == []
+    assert reg2.reply_debts(f"agent:{key}", origin_turn="") == []
 
 
 # ── (c) 끝난 회신을 main 이 읽기 전 종료 ──────────────────────────────────

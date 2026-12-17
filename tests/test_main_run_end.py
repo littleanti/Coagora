@@ -102,7 +102,7 @@ def test_a_main_run_that_raises_settles_its_debts_on_the_spot(tmp_path, monkeypa
         assert not err
         tm = s.reg.get(key)
         until(lambda: failed and tm.handled >= 1 and tm.state == "idle", "settled")
-        assert s.reg.reply_debts("main") == []
+        assert s.reg.reply_debts("main", origin_turn="") == []
         assert s.reg.awaited_replies(f"agent:{key}") == []
         assert {r.rid: r.state for r in s.reg._post.rows()} == {}
         assert s.reg._post.taken("main") == ()

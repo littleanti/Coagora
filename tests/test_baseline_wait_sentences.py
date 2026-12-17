@@ -209,7 +209,9 @@ class TestMainRefuses:
                     == [True]
                 )
             )
-            holder["owed"] = [d.id for d in reg.reply_debts("main") if not d.settled]
+            holder["owed"] = [
+                d.id for d in reg.reply_debts("main", origin_turn="") if not d.settled
+            ]
             return call("wait")
 
         p = Provider(

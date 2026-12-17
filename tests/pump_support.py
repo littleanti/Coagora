@@ -23,6 +23,8 @@ class FakeSurface:
         self.routed = set(routed)
         self.swallow_errors = swallow_errors
         self.stop_events: list = []
+        #: 라우팅마다 (글, 받은 정지 플래그, 턴)
+        self.routes: list[tuple] = []
 
     def idle(self):
         self.calls.append(("idle",))
@@ -37,8 +39,12 @@ class FakeSurface:
         self.calls.append(("bind_stop", event is not None))
         self.stop_events.append(event)
 
-    def route(self, text, *, item=None):
+    def bound_stop(self):
+        return self.stop_events[-1] if self.stop_events else None
+
+    def route(self, text, *, item=None, stop, origin_turn):
         self.calls.append(("route", text))
+        self.routes.append((text, stop, origin_turn))
         if text in self.fail_on_route:
             raise RuntimeError(f"route failed: {text}")
         return text in self.routed
@@ -68,7 +74,7 @@ class FakeRegistry:
     def open_human_questions(self):
         return []
 
-    def run_ended(self, owner, activity, **kw):
+    def run_ended(self, owner, activity, *, stopped=False, origin_turn, **meta):
         self.ended.append((owner, activity))
         return 0
 

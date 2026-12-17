@@ -92,7 +92,17 @@ def _answer(monkeypatch, *answers, auto=False) -> _Scripted:
     monkeypatch.setattr(render_mod, "get_renderer", lambda: r)
     action_of = {"y": confirm.APPROVE, "n": confirm.DENY, "a": confirm.ALLOW}
 
-    def ask_person(title, detail, choices, *, owner, stopped, **_kw):
+    def ask_person(
+        title,
+        detail,
+        choices,
+        *,
+        owner,
+        stopped,
+        origin_turn,
+        command=None,
+        danger_spans=None,
+    ):
         key, comment = r.answer(f"{title}\n{detail}")
         return "c-1", confirm.Decision(action_of[key], comment, "user")
 

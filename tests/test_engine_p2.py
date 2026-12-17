@@ -135,7 +135,7 @@ def session(tmp_path):
             agent_registry=reg,
             mcp_manager=None,
             enqueue_user_message=lambda text, nickname: queue.enqueue(None, text),
-            route_message=lambda text, item: False,
+            route_message=lambda text, item, origin_turn: False,
             max_turns=30,
             max_depth=max_depth,
             verbose=False,
@@ -784,7 +784,7 @@ class TestRepliesAndNoticesAreNotItems:
         assert result.success
         first_tail = str(p.calls["MAIN"][0][-1]["content"])
         assert "reply owed:" in first_tail and "T-QUESTION" in first_tail
-        assert reg.reply_debts("main") == []  # 갚았다
+        assert reg.reply_debts("main", origin_turn="") == []  # 갚았다
 
     def test_agent_runs_started_by_a_reply_or_notice_carry_no_items(self, tmp_path):
         """에이전트(run·spawn)도 같다 — 회신·통지로 시작한 런엔 장부 요청이 없다."""

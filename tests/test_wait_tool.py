@@ -475,7 +475,7 @@ class TestWaitStaysInTheRun:
         from tests.test_agents_live import make_registry
 
         reg = make_registry(tmp_path)
-        reg.note_owes("agent:a", "main", "do X")
+        reg.note_owes("agent:a", "main", "do X", origin_turn="")
         assert agent_wake_lines(reg, "main") == ["agent:a owes you a reply"]
         assert agent_wake_lines(reg, "agent:a") == []  # 자기 빚은 자기를 깨우지 않는다
         assert agent_wake_lines(reg, "agent:b") == []
@@ -737,7 +737,7 @@ class TestCircularWait:
 
     @staticmethod
     def _owes(r, debtor, to, rid):
-        r.note_owes(f"agent:{debtor}", f"agent:{to}", "t", id=rid)
+        r.note_owes(f"agent:{debtor}", f"agent:{to}", "t", id=rid, origin_turn="")
 
     def test_two_agents_waiting_on_each_other_refuse_the_second_wait(self, reg):
         from agent_cli.wake import Mailbox
@@ -783,16 +783,16 @@ class TestRunEnded:
     def test_stopped_drops_the_debt_without_a_summary(self, reg):
         """끊긴 요청은 재시작이 새 id 로 다시 적는다 — 남기면 빚이 둘이 되고, 죽은
         채무자의 빚이 요청자의 `wait` 를 붙잡는다."""
-        reg.note_owes("agent:a", "main", "일감", id="r-1")
-        assert reg.run_ended("agent:a", [], stopped=True) == 0
-        assert reg.reply_debts("agent:a") == []
+        reg.note_owes("agent:a", "main", "일감", id="r-1", origin_turn="")
+        assert reg.run_ended("agent:a", [], stopped=True, origin_turn="") == 0
+        assert reg.reply_debts("agent:a", origin_turn="") == []
         assert not reg.arrived_for("main", waking_only=False, words=False)
         assert agent_wake_lines(reg, "main") == []
 
     def test_a_normal_end_sends_the_no_reply_note_and_clears(self, reg):
-        reg.note_owes("agent:a", "main", "일감", id="r-1")
-        assert reg.run_ended("agent:a", [], success=True) == 1
-        assert reg.reply_debts("agent:a") == []
+        reg.note_owes("agent:a", "main", "일감", id="r-1", origin_turn="")
+        assert reg.run_ended("agent:a", [], success=True, origin_turn="") == 1
+        assert reg.reply_debts("agent:a", origin_turn="") == []
         (mail,) = absorbed_mail(reg)
         assert mail["output"] == (
             'a ended its run without a `reply` to your request [r-1] ("일감").\n'
@@ -803,8 +803,8 @@ class TestRunEnded:
     def test_main_run_ended_routes_through_the_same_place(self, reg):
         from agent_cli.runtime import main_run_ended
 
-        reg.note_owes("main", "agent:a", "결정해 줘", id="r-5")
+        reg.note_owes("main", "agent:a", "결정해 줘", id="r-5", origin_turn="")
         assert (
-            main_run_ended(reg, [], stopped=True) == 0
+            main_run_ended(reg, [], stopped=True, origin_turn="") == 0
         )  # 상주와 같은 자리 — 정지면 버린다
-        assert reg.reply_debts("main") == []
+        assert reg.reply_debts("main", origin_turn="") == []

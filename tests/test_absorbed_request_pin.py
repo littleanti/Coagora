@@ -163,7 +163,9 @@ def test_a_request_absorbed_mid_run_keeps_its_text_through_compaction(home):
         )
         assert rec.get("source") == "agent_request"
         # 그 레코드의 id 는 그 요청의 빚 id(r-…) — 압축이 읽는 핀 목록(`Ledger.pin_ids`)에 든다
-        assert rec.get("request_id") in {d.id for d in s.reg.reply_debts(f"agent:{aa}")}
+        assert rec.get("request_id") in {
+            d.id for d in s.reg.reply_debts(f"agent:{aa}", origin_turn="")
+        }
     finally:
         s.close()
         pump.join(20)

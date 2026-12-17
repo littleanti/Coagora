@@ -38,7 +38,7 @@ def ab(tmp_path):
     a, _ = reg.spawn(name="a")
     b, _ = reg.spawn(name="b")
     assert wait_until(lambda: all(reg.get(k).state == "idle" for k in (a, b)))
-    debt = reg.note_owes(f"agent:{b}", f"agent:{a}", "please decide X")
+    debt = reg.note_owes(f"agent:{b}", f"agent:{a}", "please decide X", origin_turn="")
     try:
         yield reg, a, b, debt
     finally:
@@ -52,10 +52,13 @@ def test_asking_back_leaves_the_request_open_and_reply_answers_it(ab):
     me, them = f"agent:{b}", f"agent:{a}"
     receipt, err = reg.message_handler(me)(a, "which branch do you mean?", True)
     assert err == "" and "delivered" in receipt
-    assert [d.id for d in reg.reply_debts(me)] == [debt.id]
+    assert [d.id for d in reg.reply_debts(me, origin_turn="")] == [debt.id]
     assert [r["id"] for r in reg.awaited_replies(them)] == [debt.id]
-    assert reg.question_port(b).reply("X is decided: use main", id=debt.id) == ""
-    assert reg.reply_debts(me) == [] and reg.awaited_replies(them) == []
+    assert (
+        reg.question_port(b).reply("X is decided: use main", id=debt.id, origin_turn="")
+        == ""
+    )
+    assert reg.reply_debts(me, origin_turn="") == [] and reg.awaited_replies(them) == []
     arrived = [*reg.queued_for(them), *reg.taken_by(them)]
     assert [m.re for m in arrived if m.text == "X is decided: use main"] == [debt.id]
 
@@ -64,7 +67,7 @@ def test_a_notice_to_the_requester_does_not_settle_either(ab):
     reg, a, b, debt = ab
     receipt, err = reg.message_handler(f"agent:{b}")(a, "fyi: started", False)
     assert err == "" and "delivered" in receipt
-    assert [d.id for d in reg.reply_debts(f"agent:{b}")] == [debt.id]
+    assert [d.id for d in reg.reply_debts(f"agent:{b}", origin_turn="")] == [debt.id]
 
 
 def test_complete_after_asking_back_names_the_debt(session):  # noqa: F811

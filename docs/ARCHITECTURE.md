@@ -60,7 +60,7 @@ agent_cli/
 ├── command_dispatch.py      `@agent`·`/skill` 명령 디스패치 — `try_dispatch_agent_or_skill` 와 `_dispatch_*` 보조들
 ├── runtime.py               run/web 세션 조립(`SessionSpec`→stores→owners→`wire_session`)·정리, `MainLoop`
 ├── wake.py                  한 주소를 무엇이 깨우나(`wake_items` — 에이전트 몫은 장부·명단 사본 `WakeFacts` 의 순수 함수, 고리 찾기 `parked_view`)·체크인 알림·메일 → 레코드·`release_owner`, 루프의 우편 창구 `Mailbox`(포트 `mailbox`)
-├── pump.py                  세션 펌프 — main 상자에서 런을 열 것(줄 선 첫 깨우는 봉투 하나, 도착 순서)을 꺼내 라우팅·런·정지 판정. 수명 정책과 표면만 호스트가 꽂는다 (docs/pump/DESIGN.md)
+├── pump.py                  세션 펌프 — main 상자에서 런을 열 것을 꺼내 라우팅·런·정지 판정. 직렬 `MainActor`, 병렬 턴 `TurnsActor`. 수명 정책과 표면만 호스트가 꽂는다 (docs/pump/DESIGN.md)
 ├── actor.py                 런을 여는 루프 하나 `run_actor` — 기다림·열기·런·끝 판정, main(`pump.MainActor`)과 에이전트 워커(`resident_loop.AgentActor`)가 같은 루프를 돈다
 ├── command_table.py         사용자 명령 표 하나 — 웹 `/help` 와 `run "/help"` 가 여기서 나온다
 ├── confirm.py               사람에게 건 확인 `c-N` — 항목(`Confirm`)·답의 어휘·도구가 여는 문(`ask_person`)·답하는 명령 하나(`answer_command`)
@@ -77,7 +77,7 @@ agent_cli/
 ├── token_estimator.py       토큰 추정(chars/4)과 `utf8_len` — import 없는 잎
 ├── instance_file.py         세션별 `web.json`·`status.json` 쓰기·읽기·지우기 — 서버와 렌더러가 같이 쓴다(`fsio` 만 import)
 ├── concurrency_metrics.py   동시성 계측 `--concurrency-metrics` — 프로세스 전역 `<session>/concurrency.jsonl` 기록(`emit`)과 계측 시계 `now_ms`(`fsio` 만 import)
-├── main_input.py            main 앞 사람의 입력 `MainInput` — 창구의 main 상자에 봉투로 넣기·보이기·취소·런을 열 것 기다리기
+├── main_input.py            main 앞 사람의 입력 `MainInput` — 창구의 main 상자에 봉투로 넣기·보이기·취소·런(병렬이면 턴)을 열 것 기다리기
 ├── turns.py                 턴 장부 `TurnRegistry` — 창구의 턴 칸 위에 `t-N` id·동시 턴 상한, 다음 턴 열기·닫기·목록 (PORT_DESIGN F7)
 ├── item_ids.py              열린 항목 id `<접두>-<토큰>` 의 할당·해석 — 접두가 닫는 법을 말한다 (docs/ledger/DESIGN.md)
 ├── images.py                그림 종류에 고유한 것 — 형식·크기 판정, 자리표시, 축소, 손상본 판정, 공급자 조각 모양, 능력 프로브 그림 (docs/vision/DESIGN.md)
@@ -166,8 +166,8 @@ agent_cli/
 │   ├── __init__.py          패키지 표식(docstring)
 │   ├── envelope.py          봉투 `Envelope`(머리 + 불투명 payload)와 종류별 만드는 함수 — 닫는 법(`closes_by`)은 여기서만 정한다
 │   ├── request_book.py      요청 장부 `RequestBook`·줄 `Row` — 줄 전이표(`CLOSES`)와 이름 있는 질문(빚·기다림·열린 요청·질문)
-│   ├── postbox.py           주소 하나의 상자 `Postbox` — 줄 선 것·런이 든 것, 꺼내는 순서와 이름 있는 수(락 없음)
-│   └── office.py            창구 `PostOffice` — 모든 변경이 이름 있는 메서드 하나(한 락 구간), 도착 조회 `arrived`·기다림 표시, 턴 칸(`next_turn`·`close_turn`), 불변식 `check_consistency`
+│   ├── postbox.py           주소 하나의 상자 `Postbox` — 줄 선 것·런이 든 것(든 턴과 함께), 꺼내는 순서와 이름 있는 수(락 없음)
+│   └── office.py            창구 `PostOffice` — 모든 변경이 이름 있는 메서드 하나(한 락 구간), 도착 조회·기다림 표시·한가함, 턴 칸(`next_turn`·`close_turn`), 불변식 `check_consistency`
 ├── prompts/                 모델이 읽는 글 — 시스템 프롬프트·꼬리·압축 지침 (docs/prompt-notation/DESIGN.md)
 │   ├── __init__.py          패키지 표식(docstring)
 │   ├── system_prompt.py     능력에 맞춘 시스템 프롬프트 섹션 조립, 지시사항 파일 읽기·쓰기, 도구 설명 교체
@@ -233,7 +233,7 @@ agent_cli/
 ├── harness/                 하니스가 자기 몫으로 돌리는 일회성 작업 — 팀원이 아니다 (docs/auditor/DESIGN.md)
 │   ├── __init__.py          패키지 표식(docstring)
 │   ├── jobs.py              `HarnessJobs` 실행기와 `HarnessLoop`(private 종류), 프로파일은 `agents/harness/`
-│   └── auditor.py           `SessionAuditor` — main 의 사용자 런마다 감사 작업 하나
+│   └── auditor.py           `SessionAuditor` — main 의 사용자 런마다 감사 작업 하나(병렬 턴은 방이 조용해질 때 끝난 런들을 한 구간으로)
 ├── hooks/                   Python·셸 라이프사이클 훅 (docs/hook-redesign/DESIGN.md)
 │   ├── __init__.py          셸 훅 API 재수출
 │   ├── events.py            이벤트 이름 상수와 이벤트 → 함수 이름 매핑
@@ -605,6 +605,8 @@ assistant 레코드를 읽는 곳은 `session/records.py::iter_record_ops` 하�
      결과는 `[system][summary][file_list][retained]` 로 다시 짜이고 `compaction.json` 에 원자 저장된다. 요약 호출 동안은 ctx 락을 놓는다(아래 "압축의 세 단계").
   3. 그래도 목표치를 넘거나 요약이 실패(`CompactionError`)하면 `_evict_fifo(target)`
   호출이 성공하면 `ctx.reconcile_actual_tokens(usage.total_input_tokens, …)` 가 캐시 추정을 서버 실측에 다시 맞춘다(바이트당 토큰 비율).
+  서버의 수는 요청을 지을 때의 캐시를 센 것이라, 호출하는 동안 다른 턴이 캐시를 바꿨으면 그 차를 얹는다 — 요청 메시지와 그때의 캐시
+  토큰은 한 락 구간에서 읽는다(`messages_with_tokens`).
 - **flow 0 (창에 닿은 절단)** — 출력이 요청 클램프(`max_tokens = min(등록 출력 상한, 창 − 프롬프트 추정 − 512)`, 하한 1024)에 닿아 `length` 로 끝났고 `classify_output_cap` 이
   `context_clamp` 라고 하면, `core._on_output_truncated` 가 `compact_now()` 로 그 자리에서 압축하고 재시도시킨다.
 - **flow 2 (반응)** — 서버가 컨텍스트 초과로 거절한 경우.
@@ -681,7 +683,7 @@ ContextManager 하나를 여러 스레드가 만진다 — 쓰는 쪽은 그 ctx
 (`get_estimated_tokens`·`last_ordinal`·`last_added_at`)다.
 
 - **락 하나**: 캐시·렌더 미러·history 서수·토큰 추정·압축 상태를 바꾸거나 여럿을 함께 읽는 메서드는 재진입 락 `_lock` 안에서 돈다(`_locked` —
-  `add`·`commit_atomic`·`get_messages`·`get_raw_messages`·`records_since`·`cache_ordinals`·`record_on_media`·`reconcile_actual_tokens`·
+  `add`·`commit_atomic`·`get_messages`·`messages_with_tokens`·`get_raw_messages`·`records_since`·`cache_ordinals`·`record_on_media`·`reconcile_actual_tokens`·
   `fold_resolved_interventions`·`context_view`·`evicted_records`·`fork_context_to`·`_mark_bulk_mutation`). 압축의 입구 셋(`ensure_within`·`compact_now`·`force_fit`)은
   단계마다 잡고 요약 호출 동안은 놓는다(위 "압축의 세 단계"). history.jsonl 쓰기도 락 안이라 캐시 순서가 곧 파일 순서다. 재진입이라 잠긴
   메서드끼리 부를 수 있다(`commit_atomic` → `add`).
@@ -700,7 +702,9 @@ ContextManager 하나를 여러 스레드가 만진다 — 쓰는 쪽은 그 ctx
   그 턴이 마지막으로 붙인 서수(`own_last_ordinal`), 루프가 붙이는 콜백(`set_compactor`·`set_describer`·`set_recorder`·`set_open_requests`) — 는
   부른 스레드의 칸에 있다. 턴 구간이 열려 있는 동안 그 턴의 칸이 서고(같은 턴의 구간이 여럿이면 하나를 같이 쓰고 마지막이 닫힐 때 거둔다),
   턴 밖의 일은 ctx 의 칸 하나(`_slot`)를 쓴다 — 직렬은 그것뿐이다. 턴에 속한 루프는 런이 그 턴 구간을 연 뒤에 붙는다(`AgentLoop._attach_ctx`,
-  턴 없는 루프는 세울 때). 그래서 한 턴의 압축은 그 턴 루프의 요약기·설명(그 루프의 호출별 상태와 정지)·기록기를 쓴다. 압축 핀만은 열린 칸
+  턴 없는 루프는 세울 때). 그래서 한 턴의 압축은 그 턴 루프의 요약기·설명(그 루프의 호출별 상태와 정지)·기록기를 쓴다. 루프가 없는 턴(턴을
+  연 `/compact`)은 직렬처럼 마지막으로 끝난 루프의 것을 쓴다 — 새 칸은 ctx 의 칸에서 그 배선을 물려받고, 루프가 배선을 붙인 칸은 거둘 때 그
+  배선을 ctx 의 칸에 남긴다(돌고 있는 다른 턴의 것은 빌리지 않는다). 압축 핀만은 열린 칸
   모두의 열린 요청이다(`_pinned_indices` — 캐시는 함께 쓰므로 다른 턴의 미답 요청 원문도 자르지 않는다. 다른 턴의 장부는 목록을 한 번에 복사해
   읽는다, `Ledger.request_ids`). 매체를 다시 보는 도구 이름(`set_media_viewers`)은 ctx 에 하나다.
 - **턴의 레코드만**: 레코드 뒤에 그리는 카드(관찰·중단 기록·받은 우편·장부 행)의 서수는 `own_last_ordinal` 이다(`last_ordinal` 은 누가 붙였든
@@ -832,8 +836,34 @@ id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌�
 전부다. 루프는 런의 턴으로 묻는다: 흡수 `kind.intake(origin_turn)` → `Mailbox.take(origin_turn)`(main 은 `AgentRegistry.absorb_main`),
 `wait` 의 도착 판정·제자리 대기 `Mailbox.arrivals`·`wait(origin_turn=)` → `AgentRegistry.arrivals_for`·`arrived_for`. 턴은 main 의
 상자만 가른다 — 에이전트·private·스킬 런의 상자는 런 하나의 것이라 턴을 받고 보지 않는다. 스킬 런은 호출자의 턴을 물려받는다
-(`SkillLoop.start`) — 스킬 런은 main 의 메일을 흡수하지 않지만 호출자의 주소로 요청하므로, 그 회신이 부른 턴으로 돌아간다. 턴을 여는
-쪽(펌프)은 아직 `TurnRegistry` 를 쓰지 않는다 — 펌프의 런과 main 의 턴 경계 흡수는 턴 없이 돈다(직렬).
+(`SkillLoop.start`) — 스킬 런은 main 의 메일을 흡수하지 않지만 호출자의 주소로 요청하므로, 그 회신이 부른 턴으로 돌아간다.
+
+턴이 든 것: 턴이 꺼낸 봉투와 집은 줄은 그 턴이 든다(`Postbox` 의 든 봉투와 `Row.held_by` — 턴을 연 봉투, 흡수한 봉투, 봉투 없이 적은 빚
+`AgentRegistry.note_owes(origin_turn=)`). 런 끝(`PostOffice.end_run(origin_turn=)` ← `AgentRegistry.run_ended`)은 그 턴이 든 줄만 닫고
+그 턴이 든 봉투만 비운다. 빚 목록(`reply_debts`·`QuestionPort.debts`·`Ledger.debts`)과 갚기(`QuestionPort.reply`)도 런의 턴이 든 빚만
+본다 — 레지스트리의 빚·런 끝 API(`note_owes`·`reply_debts`·`reply_facts`·`run_ended`·`end_run`·`answer_main_debts_as_stopped`),
+창구의 `end_run`·`owed_by`·`open_confirm`, 질문 포트의 `debts`·`reply`, `Ledger.bind_questions` 의 `origin_turn` 은 기본값이 없다. 턴이
+없는 쪽은 `""` 를 적어 넘긴다 — 에이전트, 직렬 main(`MainActor`), 아직 턴별이 아닌 main 의 길(제자리 대기 중에 친 명령
+`route_or_requeue`, 도구가 여는 확인 `shell`·`_confine`, `wait` 거절이 읽는 빚 `Mailbox.debts_to`). 한가함도 턴별이다: `next_turn` 이 열린 턴 없이 기다리는 동안 상자는 한가하고, 줄 선 봉투
+하나에 대해서는 열린 턴이 있으면 그것을 받을 턴이 열려 있지 않은가, 열린 턴이 없으면 상자의 한가함이다(`PostOffice.idle_for` — main 에게
+가는 메일을 레지스트리가 배달할 때마다 배달 구간에서 읽는다: 그 메일이 새 런·턴을 여는가). 턴 없는 런(직렬)은 빈 턴 `""` 으로 같은 길을 간다.
+
+턴을 여는 것은 펌프다(`pump.TurnsActor`, `SessionSpec.parallel_turns` 가 1 이상일 때 — 사용자 플래그는 아직 없고 기본은 직렬
+`MainActor`). 펌프 스레드는 `MainInput.wait_to_open_turn`(→ `TurnRegistry.open_next`)으로 턴과 그것을 연 봉투를 받아 바쁨을 알리고
+말풍선을 내고 그 턴의 스레드를 띄운다. 턴의 스레드는 `origin_turn_scope` 안에서 그 턴의 일을 한다 — 명령이면 그 턴의 정지와 턴으로 라우팅하고(표면
+`route(…, stop=, origin_turn=)`), 아니면 런(`Start.origin_turn` = 턴 id)을 돌리고 그 턴의 끝 정리(`_settle` — 정지 회신·답 없음 회신은
+그 턴이 든 빚만)를 한 뒤, 어떻게 끝나든 턴을 닫는다. 런 도중 턴 경계에서 흡수한 명령도 그 턴의 정지로 간다(`TurnsActor.route`). 정지는
+턴마다 자기 플래그(`agent_stop.LinkedStop` — 엔진이 스스로 세우는 정지는 그 턴만)이고 그 플래그는 방의 플래그와 main 상자의 닫힘을
+함께 본다. 방의 플래그는 표면(■·Ctrl+C)과 main 상자(닫기)에 걸린다 — 방 전체의 정지다. 이미 선 방의 플래그는 새 턴에 물려주지 않는다.
+열린 턴이 하나도 없을 때(방이 조용해질 때) 방의 플래그를 풀고, 그동안 끝난 런들을 한 구간으로 감사하고(`SessionAuditor.runs_ended`),
+표면에 한가함을 알린다. 표면이 삼키지 않은 턴의 예외(턴의 일, 턴 닫기)는 main 상자를 닫아 다른 턴과 펌프를 끝내고, 턴이 모두 끝난 뒤
+펌프가 처음 것을 다시 던진다. 펌프 자신의 예외(턴 열기의 실패·Ctrl+C)는 열다 만 턴을 닫고 main 상자를 닫은 뒤, 돌던 턴이 모두 끝나기를
+기다려 다시 던진다 — 남는 턴 스레드는 없다(턴 스레드의 `start()` 를 기다리는 동안 든 Ctrl+C 만은 이미 돌기
+시작한 스레드를 기다리지 못한다).
+아직 턴별이 아닌 것: 하니스 작업(잡·모니터)의 소유자와 그 깨움(`harness_work_running`·`accept_wait`·`wake_sources`·`WakeFacts`·체크인),
+동시성 계측(`concurrency.jsonl`)의 `owner`, 도구가 여는 확인과 `RunContext`, StaleGuard 의 작업 판정, 제자리 대기의 사람 입력
+(`wait_for_human_words` — 줄 선 명령을 방의 정지로 턴 없이 라우팅한다), `wait` 거절이 읽는 빚(`Mailbox.debts_to` — 턴 없는 빚만
+본다), 장부의 기다리는 회신·열린 질문은 main 주소 하나의 것이다.
 
 ### 6.3 run_skill 결과
 
@@ -1257,6 +1287,7 @@ hypothesis 는 예제 DB 를 끄고 홈을 수트 임시 디렉터리로 옮긴�
 ### 11.1 `run` — 단발 실행
 
 `run` 과 `web` 은 같은 세션 조립(`runtime.py`: `SessionSpec` → stores → owners → `wire_session`)과 같은 펌프(`pump.MainActor` — 에이전트 워커와 같은 루프 `actor.run_actor`)를 쓴다.
+병렬 턴의 펌프(`pump.TurnsActor`, §6 턴)는 `SessionSpec.parallel_turns` 로 고르고 아직 어느 호스트도 고르지 않는다.
 다른 것은 펌프 표면과 수명 정책뿐이다 — `run` 은 큐·에이전트·모니터·예약이 전부 조용하면 끝나고(`QuietPolicy`), `web` 은 종료 요청까지 산다(`ForeverPolicy`).
 세션은 `web --resume <id>` 로 이어 갈 수 있다.
 

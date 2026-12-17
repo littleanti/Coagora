@@ -322,7 +322,10 @@ def _steer(monkeypatch, typed: str):
         def echo(self, item):
             pass
 
-        def route(self, text, *, item=None):
+        def bound_stop(self):
+            return None
+
+        def route(self, text, *, item=None, stop, origin_turn):
             return True
 
     stdin = _Tty(typed)

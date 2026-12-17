@@ -438,21 +438,27 @@ class TestStopEverythingDoesNotWakeMain:
 class TestCommandsTypedDuringTheWait:
     """제자리 대기 중 친 명령은 그 자리에서 라우팅되고 main 을 깨우지 않는다(web 기본 — `wait_for_human_words`)."""
 
-    def _setup(self, handled=("/stop agt-5",), declines=()):
+    def _setup(self, handled=("/stop agt-5",), declines=(), stop=None):
         """``handled`` 는 들어올 때 명령으로 판정되는 글(5b-3 — 문의 판정), ``declines`` 는 그중 실행이 받지 않는 글
-        (문과 실행 사이에 같은 이름의 경로가 생긴 경우 — 그 뒤로는 문도 경로로 본다, ``paths``)."""
+        (문과 실행 사이에 같은 이름의 경로가 생긴 경우 — 그 뒤로는 문도 경로로 본다, ``paths``). ``stop`` 은 표면이 지금
+        걸어 둔 중단 핸들(기다리는 런의 정지) — 라우팅이 받은 정지·턴은 ``self.got``."""
         from agent_cli.main_input import MainInput
         from agent_cli.runtime import wait_for_human_words
 
         paths: set = set()
         q = MainInput(is_command=lambda text: text in handled and text not in paths)
         routed: list = []
+        self.got: list = []
 
         class _Surface:
             def echo(self, item):
                 routed.append(("echo", item["text"]))
 
-            def route(self, text, *, item=None):
+            def bound_stop(self):
+                return stop
+
+            def route(_self, text, *, item=None, stop, origin_turn):
+                self.got.append((stop, origin_turn))
                 routed.append(text)
                 if text in declines:
                     paths.add(text)  # 실행 직전에 같은 이름의 경로가 생겼다
@@ -468,6 +474,17 @@ class TestCommandsTypedDuringTheWait:
         # 말풍선이 실행 앞에 — 펌프가 연 차례·턴 경계와 같다
         assert routed == [("echo", "/stop agt-5"), "/stop agt-5"]
         assert q.pending_count() == 0
+
+    def test_a_command_gets_the_waiting_runs_stop(self):
+        """제자리 대기 중 친 명령은 기다리는 런의 정지 플래그(표면이 지금 걸어 둔 것)로, 턴 없이 간다 — 그 명령이
+        띄운 런이 기다리는 런과 함께 멈춘다."""
+        run_stop = threading.Event()
+        q, routed, wait = self._setup(stop=run_stop)
+        q.enqueue("c", "/stop agt-5")
+        assert wait(0) is False
+        assert routed[-1] == "/stop agt-5"
+        ((stop, turn),) = self.got
+        assert stop is run_stop and turn == ""
 
     def test_a_command_the_route_declines_becomes_words_and_wakes(self):
         """문에서 명령이었지만 실행이 받지 않았다 — 사람의 말로 다시 서고 깨운다(다음 턴 경계가 주입한다)."""

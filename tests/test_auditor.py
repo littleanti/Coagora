@@ -180,6 +180,20 @@ class TestRunEnded:
         assert "seq 3..5" in h.run_ended(_res())
         assert [label for _, label, _ in jobs.runs] == ["1-2", "3-5"]
 
+    def test_runs_that_ended_together_are_one_range(self, tmp_path):
+        """병렬 턴의 런들은 기록이 서로 끼어 쌓인다 — 방이 조용해질 때 그 런들을 한 구간으로(`pump.TurnsActor`). 하나라도
+        사람의 요청을 들고 성공했으면 감사한다."""
+        ctx = _ctx(tmp_path)
+        h, jobs = self._handle(ctx)
+        ctx.add({"role": "user", "content": "one"})
+        ctx.add({"role": "user", "content": "two"})
+        _complete(ctx)
+        _complete(ctx)
+        assert "seq 1..4" in h.runs_ended([_res(ok=False), _res(), _res(wake=True)])
+        ctx.add({"role": "user", "content": "wake"})
+        assert h.runs_ended([_res(wake=True), _res(ok=False)]) == ""
+        assert [label for _, label, _ in jobs.runs] == ["1-4"]
+
     def test_wake_run_is_not_audited_but_still_moves_the_cursor(self, tmp_path):
         """고리 상한: 감사 결과로 깨어난 런은 감사하지 않는다 — 그리고 그
         레코드가 다음 사용자 런의 구간에 섞이지도 않는다."""

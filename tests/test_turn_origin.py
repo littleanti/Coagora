@@ -342,7 +342,11 @@ class TestPostOfficeRouting:
         _requested(po, "r-1", "t-1")
         po.next_run(AGENT, timeout=0)
         po.end_run(
-            AGENT, run_id="r-1", outcome="stopped", replies={"r-1": _answer("r-1")}
+            AGENT,
+            run_id="r-1",
+            outcome="stopped",
+            replies={"r-1": _answer("r-1")},
+            origin_turn="",
         )
         assert [e.origin_turn for e in po.queued("main")] == ["t-1"]
         po.check_consistency()

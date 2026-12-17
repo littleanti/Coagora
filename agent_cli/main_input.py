@@ -52,7 +52,8 @@ class MainInput:
         self.post = post if post is not None else PostOffice()
         self.on_change = on_change
         self._is_command = is_command
-        #: 지금 런의 정지 플래그 — 펌프가 런을 열 때 건다(`MainActor.open`), 끝나면 None. 닫기(`close`)가 세운다
+        #: 지금 런의 정지 플래그 — 펌프가 런을 열 때 건다(`MainActor.open`), 끝나면 None. 닫기(`close`)가 세운다.
+        #: 병렬 턴이면 방의 것(모든 턴이 본다 — `TurnsActor`)
         self._stop: threading.Event | None = None
 
     def _changed(self) -> None:
@@ -112,6 +113,17 @@ class MainInput:
         self._changed()
         return intake_item(got)
 
+    def wait_to_open_turn(self, turns, *, timeout: float | None):
+        """병렬 턴의 펌프: 다음 턴과 그것을 연 봉투 — ``(Turn, 흡수 항목)``(`turns.TurnRegistry.open_next` — 어느 열린
+        턴에도 가지 않는 첫 깨우는 봉투), `CLOSED`, 또는 None(``timeout``). 꺼냈으면 대기열이 바뀌었다고 알린다.
+        열린 턴 없이 기다리는 동안 main 은 한가함(`idle`)이다."""
+        got = turns.open_next(timeout=timeout)
+        if got is None or got is CLOSED:
+            return got
+        turn, env = got
+        self._changed()
+        return turn, intake_item(env)
+
     def take_first_command(self) -> dict | None:
         """맨 앞의 사람의 말이 명령이면(들어올 때의 판정) 꺼내 돌려준다, 아니면 None — main 이 제자리에서 기다리는
         동안 줄 선 명령(``/stop`` 등)을 그 자리에서 라우팅하려고."""
@@ -166,7 +178,8 @@ class MainInput:
         return len(self.post.words(MAIN))
 
     def idle(self) -> bool:
-        """main 이 런을 열 것을 기다리는 중인가 — 펌프가 `wait_to_open` 안에 있다."""
+        """main 이 런을 열 것을 기다리는 중인가 — 펌프가 `wait_to_open` 안에 있다(병렬 턴이면 열린 턴 없이
+        `wait_to_open_turn` 안에)."""
         return self.post.idle(MAIN)
 
     def closed(self) -> bool:

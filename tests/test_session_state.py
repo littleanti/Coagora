@@ -408,7 +408,7 @@ def _caller(tmp_path, **cfg_kw):
     config = make_config(binding=make_binding(capabilities=_caps()), **cfg_kw)
     state = LoopState()
     # AgentLoop 이 하는 배선 그대로 — 장부가 빚을 이 포트로 읽는다 (P1)
-    state.ledger.bind_questions(config.kind.ports.questions)
+    state.ledger.bind_questions(config.kind.ports.questions, origin_turn="")
     return LLMCaller(config, state, ctx, provider=None, prompt=None), ctx
 
 
@@ -694,11 +694,11 @@ class TestOpenItemsInTail:
         class _Port:
             key = "agt-fake"  # 에이전트의 포트 — 자기 주소로 묻는다
 
-            def debts(self):
+            def debts(self, *, origin_turn):
                 return list(debts)
 
         led = Ledger()
-        led.bind_questions(_Port())
+        led.bind_questions(_Port(), origin_turn="")
         for r in requests:
             led.add_request(*r)
         return led
@@ -745,7 +745,7 @@ class TestOpenItemsInTail:
         class _Port:
             key = "agt-fake"  # 에이전트의 포트 — 자기 주소로 묻는다
 
-            def debts(self):
+            def debts(self, *, origin_turn):
                 return [_REPLY]
 
         caller, _ = _caller(tmp_path, questions=_Port())
@@ -754,7 +754,7 @@ class TestOpenItemsInTail:
 
     def test_broken_or_missing_port_is_silent(self, tmp_path):
         class _Broken:
-            def debts(self):
+            def debts(self, *, origin_turn):
                 raise RuntimeError("x")
 
         for port in (None, object(), _Broken()):
@@ -800,7 +800,8 @@ class TestOpenQuestionsInTail:
     def test_the_question_text_is_one_line_of_at_most_120(self):
         led = Ledger()
         led.bind_questions(
-            _AskerPort([("q-1", "first line\nsecond   line " + "x" * 200)])
+            _AskerPort([("q-1", "first line\nsecond   line " + "x" * 200)]),
+            origin_turn="",
         )
         (line,) = led.questions_block(can_wait=True).splitlines()[1:]
         assert line.startswith('- "q-1" · "first line second line xxx')
@@ -813,7 +814,7 @@ class TestOpenQuestionsInTail:
 
         for port in (None, object(), _Broken()):
             led = Ledger()
-            led.bind_questions(port)
+            led.bind_questions(port, origin_turn="")
             assert led.questions_block(can_wait=True) == ""
 
     def test_the_block_sits_after_jobs_and_before_the_roster(self):

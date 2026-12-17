@@ -63,8 +63,8 @@ def live(tmp_path):
 
 def _route(live, text, nickname):
     item = {"id": "u-1", "text": text, "nickname": nickname, "media": []}
-    start = MainLoop.start({"message": item}, threading.Event())
-    assert live.surface.route(start.query, item=item) is True
+    start = MainLoop.start({"message": item}, threading.Event(), "")
+    assert live.surface.route(start.query, item=item, stop=None, origin_turn="") is True
 
 
 def test_human_addr():
@@ -116,7 +116,7 @@ def test_spawn_task_is_labelled_too(tmp_path, monkeypatch):
             "nickname": "dj",
             "media": [],
         }
-        assert dispatch(item["text"], None, item) is True
+        assert dispatch(item["text"], None, item, "") is True
         assert wait_until(lambda: seen)
         assert seen[-1] == "[user:dj]: look"
     finally:

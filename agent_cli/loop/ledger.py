@@ -114,14 +114,17 @@ class Ledger:
         #: 남은 되돌림 예산 (:data:`NAG_BUDGET`).
         self.budget = NAG_BUDGET
         self._port = None
+        #: 이 런의 턴(F7) — 빚은 그 턴이 든 것만 읽는다(`QuestionPort.debts`)
+        self._origin_turn = ""
         #: 요청 id → 오른 턴 (v10.119.0, 화면의 "N turns" 전용)
         self._opened: dict[str, int] = {}
 
     # ── 출처 ──────────────────────────────────────────────
 
-    def bind_questions(self, port) -> None:
-        """빚을 읽을 질문 포트(`LoopPorts.questions`). None = 빚 없음."""
+    def bind_questions(self, port, *, origin_turn: str) -> None:
+        """빚을 읽을 질문 포트(`LoopPorts.questions`)와 이 런의 턴(턴 없는 런은 ""). None = 빚 없음."""
         self._port = port
+        self._origin_turn = origin_turn
 
     def add_request(self, rid: str, author: str, text: str, *, turn: int = 0) -> None:
         """``turn`` (v10.119.0): 오른 때의 턴 — 화면의 "N turns" 만 쓴다(꼬리는
@@ -176,7 +179,7 @@ class Ledger:
         """아직 갚지 않은 회신 빚(r-) — 포트가 없거나 깨지면 빈 목록."""
         from agent_cli.constants import open_debts
 
-        return open_debts(self._port)
+        return open_debts(self._port, origin_turn=self._origin_turn)
 
     def awaited(self) -> list[dict]:
         """보내 놓고 아직 받지 못한 회신 ``[{"id", "from", "text"}]`` — 빚과 같은 질문 포트로

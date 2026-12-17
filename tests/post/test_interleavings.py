@@ -262,7 +262,7 @@ class TestThreads:
         o = twin.office
         o.absorb("main")
         _in_thread(lambda: o.deliver(E.notice("n-1", A, "main", "late")))
-        o.end_run("main", run_id="u-0", outcome="done")
+        o.end_run("main", run_id="u-0", outcome="done", origin_turn="")
         assert [e.id for e in o.queued("main")] == ["n-1"]
         o.check_consistency()
 
@@ -307,6 +307,7 @@ class TestThreads:
             run_id="r-1",
             outcome="stopped",
             replies={"r-1": E.reply("n-2", A, "main", "stopped", re="r-1")},
+            origin_turn="",
         )
         t.join(5)
         assert [e.id for e in got] == ["n-2"] and o.queued("main") == ()
@@ -319,7 +320,11 @@ class TestThreads:
         quiet = E.reply("n-2", A, "main", "stopped", re="r-1", wakes=False)
         _in_thread(
             lambda: o.end_run(
-                A, run_id="r-1", outcome="stopped", replies={"r-1": quiet}
+                A,
+                run_id="r-1",
+                outcome="stopped",
+                replies={"r-1": quiet},
+                origin_turn="",
             )
         )
         assert (

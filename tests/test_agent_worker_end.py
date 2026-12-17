@@ -263,11 +263,11 @@ class TestARequesterThatIsGone:
         _, err = reg.message_handler(f"agent:{aa}")(bb, "slow job", True)
         assert not err
         assert wait_until(lambda: bb_tm.state == "busy")  # bb 가 집어 들고 문에서 멈춤
-        (debt,) = reg.reply_debts(f"agent:{bb}")
+        (debt,) = reg.reply_debts(f"agent:{bb}", origin_turn="")
         try:
             assert reg.kill(aa) == ""
             assert wait_until(lambda: not aa_tm.worker.is_alive())
-            assert reg.reply_debts(f"agent:{bb}") == []
+            assert reg.reply_debts(f"agent:{bb}", origin_turn="") == []
             (notice,) = reg._post.queued(f"agent:{bb}")
             assert notice.wakes is False
             assert notice.text == (
@@ -308,10 +308,10 @@ class TestARequesterThatIsGone:
         _, err = reg.message_handler(f"agent:{aa}")("main", "which file?", True)
         assert not err
         assert [next(iter(i)) for i in reg.absorb_main()] == ["mail"]  # main 의 턴 경계
-        (debt,) = reg.reply_debts("main")
+        (debt,) = reg.reply_debts("main", origin_turn="")
         assert reg.kill(aa) == ""
         assert wait_until(lambda: not aa_tm.worker.is_alive())
-        assert reg.reply_debts("main") == []
+        assert reg.reply_debts("main", origin_turn="") == []
         (mail,) = reg._post.mail("main")
         assert mail.wakes is False
         assert f"request [{debt.id}]" in mail.text and "is gone" in mail.text
@@ -349,7 +349,9 @@ class TestAParentThatDies:
         assert aa_tm.error.startswith("MemoryError")
         assert kid_tm.stop_cause == agent_stop.STOPPED
         assert kid_tm.stop_by == agent_stop.harness_by(aa, agent_stop.PARENT_DIED)
-        assert reg.reply_debts(f"agent:{kid}") == []  # 부모에게 진 빚은 닫혔다
+        assert (
+            reg.reply_debts(f"agent:{kid}", origin_turn="") == []
+        )  # 부모에게 진 빚은 닫혔다
         gate.set()
         assert wait_until(lambda: not kid_tm.worker.is_alive())
         assert kid_tm.state == "dead"
@@ -372,7 +374,7 @@ class TestAParentThatDies:
         _, err = reg.message_handler("main")(kid, "main work", True)
         assert not err
         assert wait_until(lambda: kid_tm.state == "busy")
-        (debt,) = reg.reply_debts(f"agent:{kid}")
+        (debt,) = reg.reply_debts(f"agent:{kid}", origin_turn="")
         real_open = ResidentLoop.open_scope
 
         def crashing(self, start):
@@ -486,8 +488,8 @@ class TestAChainOfRuns:
         assert reg.message_handler("main")(kid, "kid work", True)[1] == ""
         assert reg.message_handler("main")(gc, "gc work", True)[1] == ""
         assert wait_until(lambda: kid_tm.state == "busy" and gc_tm.state == "busy")
-        (kid_debt,) = reg.reply_debts(f"agent:{kid}")
-        (gc_debt,) = reg.reply_debts(f"agent:{gc}")
+        (kid_debt,) = reg.reply_debts(f"agent:{kid}", origin_turn="")
+        (gc_debt,) = reg.reply_debts(f"agent:{gc}", origin_turn="")
         real_open = ResidentLoop.open_scope
 
         def crashing(self, start):
@@ -650,7 +652,7 @@ class TestAQueuedRequestOfAGoneRequester:
         assert reg.kill(aa) == ""
         assert wait_until(lambda: not aa_tm.worker.is_alive())
         assert reg._post.mail("main") == () and reg.pending_mail() == []
-        assert reg.reply_debts("main") == [] and reg._post.rows() == ()
+        assert reg.reply_debts("main", origin_turn="") == [] and reg._post.rows() == ()
         assert redraws and redraws[-1] == 0
         reg.shutdown_all()
 

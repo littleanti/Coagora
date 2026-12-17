@@ -1,7 +1,8 @@
 """상자 — 주소 하나 앞의 봉투 (시안 §3).
 
-``queued`` 는 도착 순서로 줄 선 봉투, ``taken`` 은 런이 꺼내 들고 있는 봉투(런이 끝나면 빈다). 락도 조건변수도
-없다 — `PostOffice` 의 조건변수 아래서만 불린다.
+``queued`` 는 도착 순서로 줄 선 봉투, ``taken`` 은 런이 꺼내 들고 있는 봉투(런이 끝나면 빈다). 든 봉투마다 그것을
+든 턴이 적힌다(빈 값 = 턴 없는 런) — 한 상자의 런이 여럿(병렬 턴)이어도 런 하나의 끝은 자기가 든 것만 비운다. 락도
+조건변수도 없다 — `PostOffice` 의 조건변수 아래서만 불린다.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ class BoxError(ValueError):
 class Postbox:
     def __init__(self) -> None:
         self._queued: list[Envelope] = []
-        self._taken: list[Envelope] = []
+        #: (든 턴, 봉투) — 꺼낸 순서
+        self._taken: list[tuple[str, Envelope]] = []
 
     # ── 넣기·꺼내기 ─────────────────────────────────
 
@@ -29,11 +31,12 @@ class Postbox:
         self._queued.append(env)
 
     def take_next(
-        self, *, where: Callable[[Envelope], bool] | None = None
+        self, *, where: Callable[[Envelope], bool] | None = None, held_by: str = ""
     ) -> Envelope | None:
         """런 하나를 열 봉투 — 첫 **깨우는** 봉투 하나(``where`` 를 주면 그것이 고르는 것 가운데). 나머지는(깨우지 않는
         것도) 줄에 남는다 — 그 런의 첫 흡수가 도착 순서로 읽는다. 없으면 None. 줄 없는 사람의 말(main 앞의 말)은 상자에서
-        빼기만 한다(런이 들지 않는다) — 런 끝에 닫을 줄이 없고, 명령이면 런도 열리지 않는다."""
+        빼기만 한다(런이 들지 않는다) — 런 끝에 닫을 줄이 없고, 명령이면 런도 열리지 않는다. ``held_by`` 는 그 봉투를 드는
+        턴(빈 값 = 턴 없는 런)."""
         first = next(
             (
                 i
@@ -47,14 +50,16 @@ class Postbox:
         env = self._queued[first]
         if is_human_words(env) and env.closes_by is None:
             return self._queued.pop(first)
-        return self._move([first])[0]
+        return self._move([first], held_by)[0]
 
     def take_all(
-        self, *, where: Callable[[Envelope], bool] | None = None
+        self, *, where: Callable[[Envelope], bool] | None = None, held_by: str = ""
     ) -> tuple[Envelope, ...]:
-        """줄 선 것 전부 — 깨우지 않는 것도, 도착 순서로(턴 경계의 흡수). ``where`` 를 주면 그것이 고르는 것만."""
+        """줄 선 것 전부 — 깨우지 않는 것도, 도착 순서로(턴 경계의 흡수). ``where`` 를 주면 그것이 고르는 것만.
+        ``held_by`` 는 그것들을 드는 턴."""
         return self._move(
-            i for i, e in enumerate(self._queued) if where is None or where(e)
+            (i for i, e in enumerate(self._queued) if where is None or where(e)),
+            held_by,
         )
 
     def remove(self, env_id: str) -> Envelope | None:
@@ -76,9 +81,10 @@ class Postbox:
         out, self._queued = tuple(self._queued), []
         return out
 
-    def finish_run(self) -> tuple[Envelope, ...]:
-        """런이 끝났다 — 들고 있던 봉투를 비우고 돌려준다."""
-        out, self._taken = tuple(self._taken), []
+    def finish_run(self, held_by: str = "") -> tuple[Envelope, ...]:
+        """``held_by`` 턴의 런이 끝났다 — 그 런이 들고 있던 봉투를 비우고 돌려준다(다른 턴이 든 것은 그대로)."""
+        out = tuple(e for t, e in self._taken if t == held_by)
+        self._taken = [(t, e) for t, e in self._taken if t != held_by]
         return out
 
     # ── 묻기 ────────────────────────────────────────
@@ -87,11 +93,15 @@ class Postbox:
         return tuple(self._queued)
 
     def taken(self) -> tuple[Envelope, ...]:
+        return tuple(e for _, e in self._taken)
+
+    def held(self) -> tuple[tuple[str, Envelope], ...]:
+        """든 봉투와 그것을 든 턴 ``(턴, 봉투)`` — 꺼낸 순서."""
         return tuple(self._taken)
 
     def holds(self, env_id: str) -> bool:
         return any(e.id == env_id for e in self._queued) or any(
-            e.id == env_id for e in self._taken
+            e.id == env_id for _, e in self._taken
         )
 
     def arrivals(
@@ -131,10 +141,10 @@ class Postbox:
 
     # ── 안쪽 ────────────────────────────────────────
 
-    def _move(self, indexes) -> tuple[Envelope, ...]:
+    def _move(self, indexes, held_by: str) -> tuple[Envelope, ...]:
         idx = list(indexes)
         moved = tuple(self._queued[i] for i in idx)
         for i in sorted(idx, reverse=True):
             del self._queued[i]
-        self._taken.extend(moved)
+        self._taken.extend((held_by, e) for e in moved)
         return moved

@@ -48,8 +48,12 @@ NOTHING_CHANGES = {
     "absorb": lambda o: o.absorb(A),
     "take": lambda o: o.take(A),
     "take_reply": lambda o: o.take_reply(A, "r-9"),
-    "end_run_done": lambda o: o.end_run(A, run_id="r-1", outcome="done"),
-    "end_run_stopped": lambda o: o.end_run(A, run_id="r-1", outcome="stopped"),
+    "end_run_done": lambda o: o.end_run(
+        A, run_id="r-1", outcome="done", origin_turn=""
+    ),
+    "end_run_stopped": lambda o: o.end_run(
+        A, run_id="r-1", outcome="stopped", origin_turn=""
+    ),
     "remove_queued": lambda o: o.remove_queued(A),
     "forget_questions_of": lambda o: o.forget_questions_of(A),
 }
@@ -69,7 +73,11 @@ def test_a_call_that_changes_something_wakes(office):
     assert _notifies(office, lambda: office.next_run(A, timeout=0)) >= 1
     assert _notifies(office, lambda: office.absorb(A)) >= 1
     assert (
-        _notifies(office, lambda: office.end_run(A, run_id="r-1", outcome="done")) >= 1
+        _notifies(
+            office,
+            lambda: office.end_run(A, run_id="r-1", outcome="done", origin_turn=""),
+        )
+        >= 1
     )
     office.deliver(E.system("n-3", "job", "harness:j", "done"))
     assert _notifies(office, lambda: office.take("harness:j")) >= 1

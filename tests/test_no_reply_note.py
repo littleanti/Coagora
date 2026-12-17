@@ -64,9 +64,9 @@ def _inbox(reg, key) -> list[dict]:
 def test_agent_owes_main(two_agents):
     """A — 에이전트가 main 에게 빚진 채 끝났다."""
     reg, a, _b = two_agents
-    debt = reg.note_owes(f"agent:{a}", "main", "review the parser next")
+    debt = reg.note_owes(f"agent:{a}", "main", "review the parser next", origin_turn="")
     activity = ['`read_file` "src/parser.py" ✓']
-    assert reg.end_run(f"agent:{a}", activity, success=True) == 1
+    assert reg.end_run(f"agent:{a}", activity, success=True, origin_turn="") == 1
     (content,) = _main_mail(reg)
     assert content.splitlines()[0].endswith(f"re [{debt.id}] · no reply ──")
     assert content.splitlines()[1:4] == [
@@ -84,8 +84,8 @@ def test_agent_owes_main(two_agents):
 def test_agent_owes_another_agent(two_agents):
     """B — 에이전트가 다른 에이전트에게 빚진 채 끝났다."""
     reg, a, b = two_agents
-    debt = reg.note_owes(f"agent:{a}", f"agent:{b}", "check the tests")
-    assert reg.end_run(f"agent:{a}", [], success=True) == 1
+    debt = reg.note_owes(f"agent:{a}", f"agent:{b}", "check the tests", origin_turn="")
+    assert reg.end_run(f"agent:{a}", [], success=True, origin_turn="") == 1
     (item,) = _inbox(reg, b)
     assert item["kind"] == "reply" and item["re"] == debt.id
     assert item["mark"] == "no reply"
@@ -98,8 +98,8 @@ def test_agent_owes_another_agent(two_agents):
 def test_main_owes_an_agent(two_agents):
     """C — main 이 에이전트의 요청에 답하지 않고 런을 끝냈다: 사용자에게 한 답은 가지 않는다."""
     reg, a, _b = two_agents
-    debt = reg.note_owes("main", f"agent:{a}", "which branch?")
-    assert reg.end_run("main", []) == 1
+    debt = reg.note_owes("main", f"agent:{a}", "which branch?", origin_turn="")
+    assert reg.end_run("main", [], origin_turn="") == 1
     (item,) = _inbox(reg, a)
     assert item["re"] == debt.id and item["mark"] == "no reply"
     assert item["text"] == (
@@ -111,8 +111,10 @@ def test_main_owes_an_agent(two_agents):
 def test_a_failed_run_owes_main(two_agents):
     """J — 실패한 런: 원인 줄이 머리에."""
     reg, a, _b = two_agents
-    debt = reg.note_owes(f"agent:{a}", "main", "do it")
-    reg.end_run(f"agent:{a}", [], success=False, error="Max turns (40) reached")
+    debt = reg.note_owes(f"agent:{a}", "main", "do it", origin_turn="")
+    reg.end_run(
+        f"agent:{a}", [], success=False, error="Max turns (40) reached", origin_turn=""
+    )
     (content,) = _main_mail(reg)
     assert content.splitlines()[1:4] == [
         "(the run ended with an error: Max turns (40) reached)",
@@ -167,8 +169,8 @@ def test_a_one_shot_agent_owes_main(two_agents):
     내려오기 전이라 "… and is gone." 과 "ready for new requests" 가 한 회신에 함께 섰다."""
     reg, a, _b = two_agents
     reg.get(a).ends_after_task = True
-    debt = reg.note_owes(f"agent:{a}", "main", "summarize the logs")
-    assert reg.end_run(f"agent:{a}", [], success=True) == 1
+    debt = reg.note_owes(f"agent:{a}", "main", "summarize the logs", origin_turn="")
+    assert reg.end_run(f"agent:{a}", [], success=True, origin_turn="") == 1
     (content,) = _main_mail(reg)
     lines = content.splitlines()
     assert lines[1] == (
@@ -196,13 +198,13 @@ def test_the_no_reply_outcome(two_agents, run_ok, requester, shown):
     요청을 닫으며 보내는 회신은 런이 성공했어도 성공이 아니다 (v10.177.21 — 종전 main 은 그 런의 성공, 에이전트는 늘 참)."""
     reg, a, b = two_agents
     to = "main" if requester == "main" else f"agent:{b}"
-    reg.note_owes(f"agent:{a}", to, "review the parser next")
+    reg.note_owes(f"agent:{a}", to, "review the parser next", origin_turn="")
     meta = (
         {"success": True}
         if run_ok
         else {"success": False, "error": "Max turns (3) reached"}
     )
-    assert reg.end_run(f"agent:{a}", [], **meta) == 1
+    assert reg.end_run(f"agent:{a}", [], origin_turn="", **meta) == 1
     if requester == "main":
         (mail,) = absorbed_mail(reg)
         got = build_reply_record(mail, registry=reg)["success"]

@@ -137,6 +137,78 @@ class TestPushedOut:
         (d,) = row["describes"]
         assert d[:3] == ["image", img["sha256"][:16], "ok"]
 
+    def test_the_redrawn_request_marks_the_cache_it_was_drawn_from(
+        self, tmp_path, monkeypatch
+    ):
+        """설명을 적으면 요청을 다시 그린다 — 그 메시지와 그때의 캐시 토큰을 함께 다시 읽어, 실측 맞춤이 받는 표시가
+        본 호출이 실제로 실은 캐시의 것이다. 설명을 적는 일은 캐시 토큰을 다시 센다(앞 호출의 실측 맞춤이 지워진다)."""
+        from agent_cli.context.manager import ContextManager
+        from agent_cli.providers.base import TokenUsage
+        from agent_cli.providers.capabilities import ModelCapabilities
+        from tests.loop_ports import TEST_PORTS
+        from tests.loopkit import run_loop
+
+        img = self._setup(tmp_path, monkeypatch)
+        ctx = ContextManager(session_dir=tmp_path / "s")
+        marks: list = []
+        real = ctx.reconcile_actual_tokens
+
+        def reconcile(actual, **kw):
+            marks.append(kw.get("cache_tokens_at_request"))
+            return real(actual, **kw)
+
+        ctx.reconcile_actual_tokens = reconcile
+        p = FakeProvider(
+            [
+                LLMResponse(
+                    content=json.dumps({"action": "view_video", "path": "demo.mp4"}),
+                    usage=TokenUsage(input_tokens=30_000, output_tokens=5),
+                ),
+                "A blue box.\nIt reads   42.",
+                LLMResponse(
+                    content=json.dumps(DONE),
+                    usage=TokenUsage(input_tokens=5000, output_tokens=5),
+                ),
+            ]
+        )
+        sent: list = []
+        call = p.call
+
+        def counted(**kw):
+            sent.append(ctx.get_estimated_tokens())
+            return call(**kw)
+
+        p.call = counted
+        before_describe: list = []
+        record = ctx.record_on_media
+
+        def recorded(field, values):
+            before_describe.append(ctx.get_estimated_tokens())
+            return record(field, values)
+
+        ctx.record_on_media = recorded
+        assert run_loop(
+            ports=TEST_PORTS,
+            query="look",
+            provider=p,
+            capabilities=ModelCapabilities(
+                262_144,
+                4096,
+                False,
+                supports_vision=True,
+                video_input="video_url",
+                separate_media=True,
+            ),
+            model="m",
+            ctx=ctx,
+            max_turns=8,
+            query_media=[img],
+        ).success
+        assert described(tmp_path) == {"a.png": "A blue box. It reads 42."}
+        (before,) = before_describe
+        assert sent[2] != before  # 설명이 캐시 토큰을 다시 셌다
+        assert marks == [sent[0], sent[2]]
+
     def test_the_video_instruction(self, tmp_path, monkeypatch):
         """영상 지침(설계 §6) — 그림 뒤에 영상이 밀리는 장면."""
         monkeypatch.chdir(tmp_path)

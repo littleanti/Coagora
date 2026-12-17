@@ -17,7 +17,8 @@
 머리에 적은 소유자(``turn_owner`` — 사람의 말), 둘 다 없으면(모니터·예약 발화·사망 통지·줄이 사라진 회신) 시스템(`SYSTEM`).
 소유자는 같다/다르다로만 비교한다. 턴은 경계에서 자기에게 가는 것만 흡수하고(`absorb` 의 ``origin_turn``), 아무 열린 턴에도
 가지 않는 깨우는 봉투가 그 소유자의 새 턴을 연다(`next_turn`). 턴을 고르지 않는 흡수(직렬)는 이 갈래를 지나지 않는다 — 전부
-가져간다.
+가져간다. 턴이 꺼낸 봉투와 집은 줄에는 그 턴이 적히고(``held_by``), 턴의 런이 끝나면(`end_run` 의 ``origin_turn``) 그 턴이 든
+것만 닫는다. 턴은 한 상자(main)만 연다.
 """
 
 from __future__ import annotations
@@ -93,6 +94,8 @@ class PostOffice:
         self._owner_of_turn: dict[str, str] = {}
         #: 소유자 → 그의 열린 턴, 연 순서 — 소유자마다 하나
         self._open_turns: dict[str, str] = {}
+        #: 다음 턴을 열 것을 기다리는 주소(`next_turn` 안) — 마지막 턴이 닫힐 때 한가해진다(`close_turn`)
+        self._turn_waiting: set[str] = set()
 
     # ── 배달 ─────────────────────────────────────────
 
@@ -114,8 +117,10 @@ class PostOffice:
         턴이 아니면 `TurnError`. 비면 전부 — 직렬 실행의 턴 경계다."""
         with self.cv:
             box = self._box(addr)
-            envs = box.take_all(where=self._claimed_by(origin_turn))
-            self._picked(envs)
+            envs = box.take_all(
+                where=self._claimed_by(origin_turn), held_by=origin_turn
+            )
+            self._picked(envs, held_by=origin_turn)
             return envs
 
     def open_human(
@@ -124,11 +129,13 @@ class PostOffice:
         src: str,
         dst: str,
         text: str,
+        *,
+        held_by: str = "",
     ) -> Row:
         """입력 큐를 지난 사람의 말(main 의 u-) — 봉투 없이 곧바로 picked 줄. 저장 대상이 아니다(main 앞 사람
-        입력은 큐에만 있다 — 시안 §6)."""
+        입력은 큐에만 있다 — 시안 §6). ``held_by`` 는 그것을 읽은 런의 턴."""
         with self.cv:
-            row = self._book.open_human(rid, src, dst, text)
+            row = self._book.open_human(rid, src, dst, text, held_by=held_by)
             self.cv.notify_all()
             return row
 
@@ -138,11 +145,14 @@ class PostOffice:
         debtor: str,
         creditor: str,
         text: str,
+        *,
+        held_by: str = "",
     ) -> Row:
         """봉투 없이 곧바로 집힌 r 줄 — 빚이 상자를 지나지 않고 생겼다. 같은 id 의 줄이 이미 있으면 `RowError`
-        (이미 집힌 봉투의 빚인지는 호출자가 `row` 로 먼저 본다). 장부의 r 줄은 저장 대상이 아니다."""
+        (이미 집힌 봉투의 빚인지는 호출자가 `row` 로 먼저 본다). 장부의 r 줄은 저장 대상이 아니다. ``held_by`` 는 그 빚을
+        진 런의 턴."""
         with self.cv:
-            row = self._book.owe(rid, debtor, creditor, text)
+            row = self._book.owe(rid, debtor, creditor, text, held_by=held_by)
             self.cv.notify_all()
             return row
 
@@ -190,21 +200,24 @@ class PostOffice:
         run_id: str,
         outcome: Outcome,
         replies: Mapping[str, Envelope] | None = None,
+        origin_turn: str,
     ) -> None:
         """``addr`` 의 런이 끝났다(``done``·``stopped``). 규칙 하나: 집힌 r 줄마다 ``replies`` 에 그 rid 가 있으면 그
         회신을 배달하고 닫는다(``done`` → no_reply, ``stopped`` → stopped), 없으면 dropped. 집힌 u 줄은 run_ended.
-        들고 있던 봉투를 비우고, 남겨 둔 닫힌 줄(명시 회신)을 버린다.
+        들고 있던 봉투를 비우고, 남겨 둔 닫힌 줄(명시 회신)을 버린다. ``origin_turn`` 은 끝난 런의 턴 — 그 턴이 든 줄과
+        봉투만 닫고 비운다(다른 턴의 런은 그대로 간다).
 
         쓰이지 않을 회신은 받지 않는다: ``replies`` 의 rid 가 이번에 닫는 r 줄이 아니면 아무것도 바꾸지 않고
         `RowError`. (`wait` 는 런의 끝이 아니다 — 5c-1.)"""
         replies = replies or {}
         with self.cv:
             box = self._box(addr)
-            self._ensure_used(replies, {r.rid for r in self._book.owed_by(addr)})
+            owed = self._book.owed_by(addr, held_by=origin_turn)
+            self._ensure_used(replies, {r.rid for r in owed})
             self._ensure_new(replies.values())
             changed = False
             how = "no_reply" if outcome == "done" else "stopped"
-            for row in self._book.owed_by(addr):
+            for row in owed:
                 changed = True
                 env = replies.get(row.rid)
                 if env is None:
@@ -213,11 +226,13 @@ class PostOffice:
                 env = self._with_origin_turn(env)
                 self._book.close(row.rid, how, in_run=run_id)
                 self._deliver(env)
-            for row in self._book.open_requests(addr):
+            for row in self._book.open_requests(addr, held_by=origin_turn):
                 changed = True
                 self._book.close(row.rid, "run_ended", in_run=run_id)
-            changed = bool(self._book.purge_closed(addr)) or changed
-            changed = bool(box.finish_run()) or changed
+            changed = (
+                bool(self._book.purge_closed(addr, held_by=origin_turn)) or changed
+            )
+            changed = bool(box.finish_run(origin_turn)) or changed
             if changed:
                 self.cv.notify_all()
 
@@ -315,8 +330,22 @@ class PostOffice:
             return addr in self._closed
 
     def idle(self, addr: str) -> bool:
-        """``addr`` 가 지금 런을 열 것을 기다리는 중인가(`next_run` 안)."""
+        """``addr`` 가 지금 런을 열 것을 기다리는 중인가(`next_run` 안, 턴을 여는 상자면 열린 턴 없이 `next_turn` 안)."""
         with self.cv:
+            return addr in self._idle
+
+    def idle_for(self, addr: str, env_id: str) -> bool:
+        """``addr`` 가 줄 선 봉투 ``env_id`` 에 대해 한가한가 — 돌고 있는 런이 그것을 경계에서 흡수할 것이면 거짓. 열린
+        턴이 있으면(병렬) 그 봉투를 받을 턴이 열려 있지 않은가(D2 — 열려 있으면 그 턴이 흡수한다), 없으면 `idle`. 줄에
+        없으면 거짓."""
+        with self.cv:
+            env = next(
+                (e for e in self._box_or_empty(addr).queued() if e.id == env_id), None
+            )
+            if env is None:
+                return False
+            if self._open_turns:
+                return self._opens_a_turn(env)
             return addr in self._idle
 
     # ── 턴 (F7 — D2·D2-b) ───────────────────────────
@@ -334,21 +363,28 @@ class PostOffice:
     ):
         """``addr`` 의 다음 턴 — 어느 열린 턴에도 가지 않는 첫 **깨우는** 봉투(도착 순서)를 꺼내 그 소유자의 턴을 연다:
         ``(Turn, 봉투)``. 열린 턴이 ``limit`` 개면 하나가 닫힐 때까지 기다린다(시스템 턴도 센다 — D2-b). 닫혔으면 `CLOSED`,
-        ``timeout`` 이 지나면 None. id 는 ``new_id()`` — 이미 아는 턴이면 `TurnError`(아무것도 꺼내지 않는다). 꺼낸 봉투의
-        줄은 picked, 나머지는 줄에 남아 그 턴의 첫 경계(`absorb`)가 읽는다. 한가함(`idle`)은 건드리지 않는다."""
+        ``timeout`` 이 지나면 None. id 는 ``new_id()`` — 이미 아는 턴이면 `TurnError`(아무것도 꺼내지 않는다). 꺼낸 봉투와
+        그 줄은 그 턴이 든다(picked), 나머지는 줄에 남아 그 턴의 첫 경계(`absorb`)가 읽는다. 열린 턴 없이 기다리는 동안
+        ``addr`` 는 한가함(`idle`)이고(기다리는 중에 마지막 턴이 닫혀도 — `close_turn`), 턴을 열 때 내린다."""
         with self.cv:
             box = self._box(addr)
             opens = self._opens_a_turn
-            ready = self.cv.wait_for(
-                lambda: (
-                    addr in self._closed
-                    or (
-                        len(self._open_turns) < limit
-                        and box.count(waking_only=True, words=True, where=opens) > 0
-                    )
-                ),
-                timeout,
-            )
+            self._turn_waiting.add(addr)
+            if not self._open_turns:
+                self._idle.add(addr)
+            try:
+                ready = self.cv.wait_for(
+                    lambda: (
+                        addr in self._closed
+                        or (
+                            len(self._open_turns) < limit
+                            and box.count(waking_only=True, words=True, where=opens) > 0
+                        )
+                    ),
+                    timeout,
+                )
+            finally:
+                self._turn_waiting.discard(addr)
             if addr in self._closed:
                 return CLOSED
             if not ready:
@@ -356,11 +392,12 @@ class PostOffice:
             tid = new_id()
             if tid in self._owner_of_turn:
                 raise TurnError(f"{tid}: already a turn")
-            env = box.take_next(where=opens)
+            env = box.take_next(where=opens, held_by=tid)
             turn = Turn(tid, self._owner_of(env))
             self._owner_of_turn[tid] = turn.owner
             self._open_turns[turn.owner] = tid
-            self._picked((env,))
+            self._idle.discard(addr)
+            self._picked((env,), held_by=tid)
             return turn, env
 
     def close_turn(self, turn_id: str) -> None:
@@ -371,6 +408,8 @@ class PostOffice:
             if owner is None or self._open_turns.get(owner) != turn_id:
                 raise TurnError(f"{turn_id}: not an open turn")
             del self._open_turns[owner]
+            if not self._open_turns:
+                self._idle.update(self._turn_waiting)
             kept = set(self._open_turns.values())
             kept.update(r.origin_turn for r in self._book.rows())
             kept.update(e.origin_turn for b in self._boxes.values() for e in b.queued())
@@ -527,9 +566,10 @@ class PostOffice:
                 if e.src == src and e.expects_reply
             )
 
-    def owed_by(self, debtor: str) -> tuple[Row, ...]:
+    def owed_by(self, debtor: str, *, origin_turn: str) -> tuple[Row, ...]:
+        """``debtor`` 의 ``origin_turn`` 턴이 진 빚(집힌 r 줄) — 연 순서."""
         with self.cv:
-            return self._book.owed_by(debtor)
+            return self._book.owed_by(debtor, held_by=origin_turn)
 
     def open_questions(self) -> tuple[Row, ...]:
         with self.cv:
@@ -544,7 +584,7 @@ class PostOffice:
         text: str,
         *,
         meta: Any = None,
-        origin_turn: str = "",
+        origin_turn: str,
     ) -> Row:
         """도구 호출 하나가 사람의 확인을 기다린다 — c 줄을 연다. 저장하지 않는다. ``meta`` 는 부르는 쪽의 것이다.
         ``origin_turn`` 은 묻는 턴 — 줄에 적힌다(카드가 어느 턴의 것인가)."""
@@ -584,10 +624,13 @@ class PostOffice:
         with self.cv:
             problems: list[str] = []
             where: dict[str, list[tuple[str, str, Envelope]]] = {}
+            holder: dict[str, str] = {}
             for addr, box in self._boxes.items():
-                for place, envs in (("queued", box.queued()), ("taken", box.taken())):
-                    for env in envs:
-                        where.setdefault(env.id, []).append((addr, place, env))
+                for env in box.queued():
+                    where.setdefault(env.id, []).append((addr, "queued", env))
+                for turn, env in box.held():
+                    where.setdefault(env.id, []).append((addr, "taken", env))
+                    holder[env.id] = turn
             rows = {r.rid: r for r in self._book.rows()}
             for eid, spots in where.items():
                 if len(spots) > 1:
@@ -605,6 +648,10 @@ class PostOffice:
                     continue
                 if place == "taken" and row.state == "queued":
                     problems.append(f"I6 {eid} is taken but its row is still queued")
+                if place == "taken" and row.held_by != holder[eid]:
+                    problems.append(
+                        f"I6 {eid} is held by turn {holder[eid]!r} but its row by {row.held_by!r}"
+                    )
                 if row.state == "closed" and (
                     place != "taken" or row.how not in IN_RUN
                 ):
@@ -711,7 +758,7 @@ class PostOffice:
             self._book.open(env)
         self._box(env.dst).put(env)
 
-    def _picked(self, envs: tuple[Envelope, ...]) -> None:
+    def _picked(self, envs: tuple[Envelope, ...], *, held_by: str = "") -> None:
         """꺼낸 봉투들의 줄을 picked 로 — 꺼낸 것이 있을 때만 기다리는 이를 깨운다. 빈손의 꺼내기가 깨우면
         같은 조건변수를 기다리는 다른 한가한 워커가 깨어 다시 빈손으로 깨우고, 그렇게 서로를 영원히 깨운다
         (v10.145.0 1b' 부터 있던 바쁜 회전 — 한가한 에이전트 둘이면 CPU 한 코어)."""
@@ -719,5 +766,5 @@ class PostOffice:
             return
         for env in envs:
             if env.closes_by is not None:
-                self._book.pick(env.id)
+                self._book.pick(env.id, held_by=held_by)
         self.cv.notify_all()

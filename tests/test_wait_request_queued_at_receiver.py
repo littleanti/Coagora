@@ -106,7 +106,7 @@ class TestReceiverHasNotPickedItUp:
         _agent(reg, "aa")
         rid = _ask(reg, AA, "main", "which directory?")
         reg.absorb_main()
-        reg.note_owes("main", AA, "which directory?", id=rid)
+        reg.note_owes("main", AA, "which directory?", id=rid, origin_turn="")
         assert _row_state(reg, rid) == "picked"
         assert _wait(reg, AA) == ["main owes you a reply"]
 
@@ -127,7 +127,7 @@ class TestCheckinLine:
         _agent(reg, "aa")
         rid = _ask(reg, AA, "main", "which directory?")
         reg.absorb_main()
-        reg.note_owes("main", AA, "which directory?", id=rid)
+        reg.note_owes("main", AA, "which directory?", id=rid, origin_turn="")
         assert reg.checkin_agent_lines(AA, {}) == (
             ["main · owes you a reply"],
             False,

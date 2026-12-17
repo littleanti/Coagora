@@ -258,8 +258,12 @@ class TestMarkBeforeJudgement:
         )
         tm.state = "busy"
         reg._agents["a"] = tm
-        reg.note_owes(A, "main", "main asked", id="r-1")  # 상주가 main 에게 빚졌다
-        reg.note_owes("main", A, "a asked", id="r-2")  # main 이 상주에게 빚졌다
+        reg.note_owes(
+            A, "main", "main asked", id="r-1", origin_turn=""
+        )  # 상주가 main 에게 빚졌다
+        reg.note_owes(
+            "main", A, "a asked", id="r-2", origin_turn=""
+        )  # main 이 상주에게 빚졌다
         return Mailbox(reg, "main"), Mailbox(reg, A)
 
     def test_the_second_to_wait_is_refused(self, reg):

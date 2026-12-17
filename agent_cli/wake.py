@@ -628,7 +628,8 @@ class Mailbox:
         wanted = set(addrs)
         return [
             d.id
-            for d in self._registry.reply_debts(self.owner)
+            # 턴 없는 빚 — 제자리 대기의 깨움은 아직 턴별이 아니다
+            for d in self._registry.reply_debts(self.owner, origin_turn="")
             if d.to in wanted and not d.settled
         ]
 

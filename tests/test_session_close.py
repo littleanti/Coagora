@@ -298,7 +298,9 @@ def _close_mid_work(home, scene: str, *, box_first: bool = True):
     pump = s.pump_in_thread()
     if scene == "main_call":
         until(
-            lambda: inside.is_set() and len(s.reg.reply_debts("main")) == 1,
+            lambda: (
+                inside.is_set() and len(s.reg.reply_debts("main", origin_turn="")) == 1
+            ),
             "main in a call, owing aa",
         )
     elif scene == "main_shell":

@@ -674,11 +674,13 @@ class TestUncoveredSurfaces:
 
         reg = mkreg()
         a = spawn_idle(reg)
-        reg.note_owes("main", f"agent:{a}", "결정해 줘")  # main 이 받은 message 요청
+        reg.note_owes(
+            "main", f"agent:{a}", "결정해 줘", origin_turn=""
+        )  # main 이 받은 message 요청
         # 런 끝: 안 갚은 빚은 "답하지 않았다" 회신으로 정리된다
-        assert main_run_ended(reg, []) == 1
-        assert reg.reply_debts("main") == []
-        assert main_run_ended(reg, []) == 0  # 두 번 보내지 않는다
+        assert main_run_ended(reg, [], origin_turn="") == 1
+        assert reg.reply_debts("main", origin_turn="") == []
+        assert main_run_ended(reg, [], origin_turn="") == 0  # 두 번 보내지 않는다
 
     def test_cli_mail_notice_waits_only_when_main_is_busy(self, mkreg, renderer):
         """CLI 대기 줄 (v10.51.0): main 이 바쁠 때만 — 유휴면 곧 깨우기 런의 관찰
@@ -1031,7 +1033,7 @@ class TestAskToUser:
         class _Port:
             key = "agt-fake"  # 에이전트의 포트 — 자기 주소로 묻는다
 
-            def ask(self, text, *, origin_turn=""):
+            def ask(self, text, *, origin_turn):
                 seen.append(text)
                 return "q-1", ""
 
@@ -1132,12 +1134,12 @@ class TestReplyNagCap:
         def __init__(self):
             self.replies = []
 
-        def debts(self):
+        def debts(self, *, origin_turn):
             if self.replies:
                 return []
             return [{"kind": "reply", "to": "agent:agt-a", "id": "r-1", "text": "일감"}]
 
-        def reply(self, text, *, id=""):
+        def reply(self, text, *, id="", origin_turn):
             if not id:  # v9.25.0: the real port refuses without an id
                 return "reply needs `id`"
             self.replies.append(text)
@@ -1282,7 +1284,7 @@ class TestCompleteIsLocal:
             reg,
             b,
             f"agent:{a}",
-            lambda: reg.question_port(b).reply("답:완료", id="r-1"),
+            lambda: reg.question_port(b).reply("답:완료", id="r-1", origin_turn=""),
         )
         to_a = [c for c in calls if c["key"] == a]
         assert len(to_a) == 1, f"에코가 섞였다: {to_a}"
@@ -1364,7 +1366,9 @@ class TestCompleteIsLocal:
             reg,
             b,
             f"agent:{a}",
-            lambda: seen.append(reg.question_port(b).reply("확인했습니다")),
+            lambda: seen.append(
+                reg.question_port(b).reply("확인했습니다", origin_turn="")
+            ),
             expects_reply=False,  # 배달 항목으로 시작한 런
         )
         (err,) = seen
@@ -1380,8 +1384,8 @@ class TestCompleteIsLocal:
 
         def body():
             port = reg.question_port(b)
-            seen.append(port.reply("칙령", id="r-1"))
-            seen.append(port.reply("칙명", id="r-1"))
+            seen.append(port.reply("칙령", id="r-1", origin_turn=""))
+            seen.append(port.reply("칙명", id="r-1", origin_turn=""))
 
         calls = self._run(reg, b, f"agent:{a}", body)
         assert seen[0] == ""
@@ -1398,8 +1402,10 @@ class TestCompleteIsLocal:
         b = spawn_idle(reg)
         tm = reg.get(b)
         tm.current_author = "user:dj"
-        reg.note_owes(f"agent:{b}", "user:dj", "리뷰해줘")  # 사람 창 요청 — 빚 아님
-        err = reg.question_port(b).reply("리뷰 결과")
+        reg.note_owes(
+            f"agent:{b}", "user:dj", "리뷰해줘", origin_turn=""
+        )  # 사람 창 요청 — 빚 아님
+        err = reg.question_port(b).reply("리뷰 결과", origin_turn="")
         assert "person watching this window" in err and "Just `complete`" in err
         assert "message(to=" not in err
 
@@ -1409,7 +1415,7 @@ class TestCompleteIsLocal:
         """v10.56.0: main 도 `reply` 를 갖는다(빚을 갚는 도구는 하나) — 빚이 없으면
         거부하고, 일을 시키는 길(v10.141.0: `message`)을 알려 준다."""
         reg = mkreg()
-        err = reg.question_port(None).reply("x")
+        err = reg.question_port(None).reply("x", origin_turn="")
         assert err.startswith("nothing to reply to") and "use `message`" in err
 
     def test_port_reports_the_debt_and_its_repayment(self, mkreg, renderer):
@@ -1419,19 +1425,21 @@ class TestCompleteIsLocal:
         tm = reg.get(b)
         tm.current_author = f"agent:{a}"
         port = reg.question_port(b)
-        debt = reg.note_owes(me, f"agent:{a}", "일감")
-        assert [d["to"] for d in port.debts()] == [f"agent:{a}"]
+        debt = reg.note_owes(me, f"agent:{a}", "일감", origin_turn="")
+        assert [d["to"] for d in port.debts(origin_turn="")] == [f"agent:{a}"]
         # 요청자에게 보낸 `message`(통지)는 갚지 않는다(v10.145.1) — 갚는 것은 `reply` 하나
         receipt, err = reg.message_handler(me)(a, "결과", expects_reply=False)
         assert err == "" and "delivered" in receipt
-        assert [d["to"] for d in port.debts()] == [f"agent:{a}"]
-        assert port.reply("결과", id=debt.id) == ""
-        assert port.debts() == []
-        assert reg.reply_debt(me, f"agent:{a}").settled  # "이미 갚았다" 의 근거
-        assert port.debts() == []
-        reg.note_owes(me, "user:dj", "리뷰해줘")  # 사람은 창이 곧 배달
-        assert port.debts() == []
-        assert reg.reply_debt(me, "user:dj").human
+        assert [d["to"] for d in port.debts(origin_turn="")] == [f"agent:{a}"]
+        assert port.reply("결과", id=debt.id, origin_turn="") == ""
+        assert port.debts(origin_turn="") == []
+        assert reg.reply_debt(
+            me, f"agent:{a}", origin_turn=""
+        ).settled  # "이미 갚았다" 의 근거
+        assert port.debts(origin_turn="") == []
+        reg.note_owes(me, "user:dj", "리뷰해줘", origin_turn="")  # 사람은 창이 곧 배달
+        assert port.debts(origin_turn="") == []
+        assert reg.reply_debt(me, "user:dj", origin_turn="").human
 
 
 # ── 런 끝의 빚 정리 (v9.22.0) ────────────────────────
@@ -1452,36 +1460,42 @@ class TestMainRunEnd:
         # 배달을 흉내 낸다 — core 의 `_inject_mail` 이 하는 일(빚의 id = 그 배달의 id)
         for r in recs:
             if r["expects_reply"]:
-                reg.note_owes("main", f"agent:{r['key']}", r["output"], id=r["item_id"])
+                reg.note_owes(
+                    "main",
+                    f"agent:{r['key']}",
+                    r["output"],
+                    id=r["item_id"],
+                    origin_turn="",
+                )
         port = reg.question_port(None)
-        assert [d["kind"] for d in port.debts()] == ["reply"]
-        assert port.debts()[0]["to"] == f"agent:{a}"
+        assert [d["kind"] for d in port.debts(origin_turn="")] == ["reply"]
+        assert port.debts(origin_turn="")[0]["to"] == f"agent:{a}"
 
     def test_reply_settles_the_debt_and_agent_request_does_not(self, mkreg, renderer):
         """v10.56.0 (장부 P3 §11.3): 빚은 `reply(id)` 가 갚는다. 종전엔 main 의 아무
         `agent request` 가 그 에이전트 앞 가장 오래된 빚을 갚은 것으로 쳤다."""
         reg = mkreg()
         a = spawn_idle(reg)
-        d = reg.note_owes("main", f"agent:{a}", "결정해 줘")
+        d = reg.note_owes("main", f"agent:{a}", "결정해 줘", origin_turn="")
         assert reg.request(a, "새 일") == ""  # main 발신 — 일을 시킨다
-        assert [x.id for x in reg.reply_debts("main")] == [d.id], (
+        assert [x.id for x in reg.reply_debts("main", origin_turn="")] == [d.id], (
             "request 가 빚을 갚았다"
         )
-        assert reg.question_port(None).reply("여기 답", id=d.id) == ""
-        assert reg.reply_debts("main") == []
-        assert reg.question_port(None).debts() == []
+        assert reg.question_port(None).reply("여기 답", id=d.id, origin_turn="") == ""
+        assert reg.reply_debts("main", origin_turn="") == []
+        assert reg.question_port(None).debts(origin_turn="") == []
 
     def test_unsettled_debt_falls_back_to_a_labelled_summary(self, mkreg, renderer):
         reg = mkreg()
         a = spawn_idle(reg)
-        reg.note_owes("main", f"agent:{a}", "결정해 줘")
+        reg.note_owes("main", f"agent:{a}", "결정해 줘", origin_turn="")
         with SubmitSpy(reg) as spy:
-            assert reg.end_run("main", []) == 1
+            assert reg.end_run("main", [], origin_turn="") == 1
         (call,) = [c for c in spy.calls if c["key"] == a]
         assert is_no_reply(call["message"]) and call["message"].startswith("main ended")
         assert call["expects_reply"] is False
         assert call["author"] == "main" and call["kind"] == "reply"
-        assert reg.reply_debts("main") == []
+        assert reg.reply_debts("main", origin_turn="") == []
 
     def test_mail_envelope_distinguishes_request_from_reply(self, mkreg, renderer):
         """봉투 한 모양 (v10.77.0, D) — 요청은 그 id 로 갚으라고 말하고(빚 id =
@@ -1578,7 +1592,7 @@ class TestUnifiedDebtRules:
         )
         tm = reg.get(b)
         tm.current_author = "user:dj"
-        reg.note_owes(f"agent:{b}", "user:dj", "리뷰해줘")
+        reg.note_owes(f"agent:{b}", "user:dj", "리뷰해줘", origin_turn="")
         p, _ctx, res = self._run(
             ports=ports,
             query="[user:dj]: 리뷰해줘",
@@ -1645,7 +1659,7 @@ class TestUnifiedDebtRules:
         )
         tm = reg.get(b)
         tm.current_author = f"agent:{a}"
-        reg.note_owes(f"agent:{b}", f"agent:{a}", "어느 쪽?", id="r-1")
+        reg.note_owes(f"agent:{b}", f"agent:{a}", "어느 쪽?", id="r-1", origin_turn="")
         p, ctx, _res = self._run(
             ports=ports,
             query=f"── request [r-1] from {a} ──\n어느 쪽?",
@@ -1668,7 +1682,7 @@ class TestUnifiedDebtRules:
             and "your result is recorded, but" in m.get("content", "")
         ]
         assert nags and '`reply` with `id` "r-1"' in nags[0]["content"]
-        assert reg.reply_debts(f"agent:{b}") == []  # 갚았다
+        assert reg.reply_debts(f"agent:{b}", origin_turn="") == []  # 갚았다
 
     def test_main_completing_with_an_unreplied_message_is_nagged_not_refused(
         self, mkreg, renderer
@@ -1723,7 +1737,7 @@ class TestUnifiedDebtRules:
         # 결과는 매번 배달됐고(독촉은 예산 8 안), `reply(id)` 로 갚자 런이 끝났다
         assert p.call.call_count == 3 and finals == ["답", "답", "끝"]
         assert len(nags) == len(finals) - 1  # 마지막 complete 만 독촉 없이 끝난다
-        assert reg.reply_debts("main") == []
+        assert reg.reply_debts("main", origin_turn="") == []
 
     def test_mixed_run_settles_requests_then_nags_debts(self, mkreg, renderer):
         """섞임: 수락 → answers 의 요청 제거 → message 빚 독촉."""
@@ -1731,7 +1745,9 @@ class TestUnifiedDebtRules:
 
         reg = mkreg()
         a = spawn_idle(reg)
-        d = reg.note_owes("main", f"agent:{a}", "어느 쪽?")  # main 에 배달된 요청
+        d = reg.note_owes(
+            "main", f"agent:{a}", "어느 쪽?", origin_turn=""
+        )  # main 에 배달된 요청
         ports = make_ports(
             owner="main", agent_registry=reg, questions=reg.question_port(None)
         )
@@ -1756,7 +1772,7 @@ class TestUnifiedDebtRules:
         ]
         blob = "\n".join(obs)
         assert "still open" in blob and f'`reply` with `id` "{d.id}"' in blob
-        assert reg.reply_debts("main") == []
+        assert reg.reply_debts("main", origin_turn="") == []
         assert p.call.call_count == 2
 
 
@@ -1772,14 +1788,14 @@ class TestAskKeepsTheRequesterDebt:
         me = f"agent:{b}"
         tm = reg.get(b)
         tm.current_author = "main"
-        reg.note_owes(me, "main", "일감", id="r-1")
+        reg.note_owes(me, "main", "일감", id="r-1", origin_turn="")
         qid, err = reg.question_port(b).ask("결정해 주세요", origin_turn="")
         assert not err and qid
-        assert [d.to for d in reg.reply_debts(me)] == ["main"], (
+        assert [d.to for d in reg.reply_debts(me, origin_turn="")] == ["main"], (
             "사람에게 물었다고 main 빚이 사라졌다"
         )
         # 런 끝: main 은 "답하지 않았다" 회신을 받는다 — 침묵이 아니다
-        assert reg.end_run(me, [], success=True) == 1
+        assert reg.end_run(me, [], success=True, origin_turn="") == 1
         (rec,) = [r for r in absorbed_mail(reg) if r.get("kind") == "reply"]
         assert is_no_reply(rec["output"]) and rec["re"] == "r-1"
 
@@ -1828,52 +1844,57 @@ class TestPerRequestDebts:
 
     def _two(self, reg, b, to):
         me = f"agent:{b}"
-        reg.note_owes(me, to, "첫 요청", id="3")
-        reg.note_owes(me, to, "둘째 요청", id="5")
+        reg.note_owes(me, to, "첫 요청", id="3", origin_turn="")
+        reg.note_owes(me, to, "둘째 요청", id="5", origin_turn="")
         return me
 
     def test_each_request_is_its_own_debt(self, mkreg, renderer):
         reg = mkreg()
         a, b = spawn_idle(reg), spawn_idle(reg)
         me = self._two(reg, b, f"agent:{a}")
-        assert [(d.id, d.text) for d in reg.reply_debts(me)] == [
+        assert [(d.id, d.text) for d in reg.reply_debts(me, origin_turn="")] == [
             ("3", "첫 요청"),
             ("5", "둘째 요청"),
         ]
-        assert [d["id"] for d in reg.question_port(b).debts()] == ["3", "5"]
+        assert [d["id"] for d in reg.question_port(b).debts(origin_turn="")] == [
+            "3",
+            "5",
+        ]
 
     def test_reply_without_id_is_always_refused(self, mkreg, renderer):
         reg = mkreg()
         a, b = spawn_idle(reg), spawn_idle(reg)
         self._two(reg, b, f"agent:{a}")
         with SubmitSpy(reg) as spy:
-            err = reg.question_port(b).reply("답")
+            err = reg.question_port(b).reply("답", origin_turn="")
         assert "needs `id`" in err and "[3]" in err and "[5]" in err
         assert "Send `reply` with that `id`" in err
         assert not spy.calls, "거부됐는데 배달됐다"
         # 빚이 하나뿐이어도 같다 — 원칙이지 모호함의 해소가 아니다
-        reg.note_owes(f"agent:{b}", f"agent:{a}", "하나", id="9")
-        assert "needs `id`" in reg.question_port(b).reply("답")
+        reg.note_owes(f"agent:{b}", f"agent:{a}", "하나", id="9", origin_turn="")
+        assert "needs `id`" in reg.question_port(b).reply("답", origin_turn="")
 
     def test_reply_with_id_settles_only_that_request(self, mkreg, renderer):
         reg = mkreg()
         a, b = spawn_idle(reg), spawn_idle(reg)
         me = self._two(reg, b, f"agent:{a}")
         with SubmitSpy(reg) as spy:
-            assert reg.question_port(b).reply("둘째 답", id="5") == ""
+            assert reg.question_port(b).reply("둘째 답", id="5", origin_turn="") == ""
         assert [c["message"].split("\n")[0] for c in spy.calls] == ["둘째 답"]
         assert spy.calls[0]["expects_reply"] is False
-        assert [d.id for d in reg.reply_debts(me)] == ["3"]  # 첫 요청은 아직
+        assert [d.id for d in reg.reply_debts(me, origin_turn="")] == [
+            "3"
+        ]  # 첫 요청은 아직
 
     def test_unknown_and_repeated_ids_are_refused(self, mkreg, renderer):
         reg = mkreg()
         a, b = spawn_idle(reg), spawn_idle(reg)
         self._two(reg, b, f"agent:{a}")
         port = reg.question_port(b)
-        err = port.reply("답", id="8")
+        err = port.reply("답", id="8", origin_turn="")
         assert 'no unpaid request "8"' in err and f'[3] {a}: "첫 요청"' in err
-        assert port.reply("답", id="3") == ""
-        err = port.reply("정정", id="3")
+        assert port.reply("답", id="3", origin_turn="") == ""
+        err = port.reply("정정", id="3", origin_turn="")
         assert "already replied to [3]" in err and "`message` (`to`" in err
 
     def test_a_reply_to_a_gone_requester_still_counts_as_replied(self, mkreg, renderer):
@@ -1891,11 +1912,11 @@ class TestPerRequestDebts:
             f'not delivered — agent "{a}", which sent request [3], was already gone. '
             "[3] is closed; there is nothing more to do for it."
         )
-        assert port.reply("답", id="3") == gone
+        assert port.reply("답", id="3", origin_turn="") == gone
         # 다시 해도 같은 사실 — "이미 회신했다" 가 아니다(가지 못했다, contract-b)
-        assert port.reply("정정", id="3") == gone
-        assert reg.reply_debts(me) == []
-        assert port.reply("둘째", id="5") == gone.replace("[3]", "[5]")
+        assert port.reply("정정", id="3", origin_turn="") == gone
+        assert reg.reply_debts(me, origin_turn="") == []
+        assert port.reply("둘째", id="5", origin_turn="") == gone.replace("[3]", "[5]")
 
     def test_id_alone_routes_the_reply(self, mkreg, renderer):
         """main 과 동료에게 진 빚이 섞여 있어도 id 하나로 제자리에 간다
@@ -1903,16 +1924,16 @@ class TestPerRequestDebts:
         reg = mkreg()
         a, b = spawn_idle(reg), spawn_idle(reg)
         me = f"agent:{b}"
-        reg.note_owes(me, "main", "main 의 요청", id="3")
-        reg.note_owes(me, f"agent:{a}", "동료의 요청", id="5")
+        reg.note_owes(me, "main", "main 의 요청", id="3", origin_turn="")
+        reg.note_owes(me, f"agent:{a}", "동료의 요청", id="5", origin_turn="")
         port = reg.question_port(b)
         with SubmitSpy(reg) as spy:
-            assert port.reply("동료에게", id="5") == ""
+            assert port.reply("동료에게", id="5", origin_turn="") == ""
         assert [c["key"] for c in spy.calls] == [a]
-        assert port.reply("main 에게", id="3") == ""
+        assert port.reply("main 에게", id="3", origin_turn="") == ""
         (mail,) = absorbed_mail(reg)
         assert mail["output"] == "main 에게" and mail["re"] == "3"
-        assert reg.reply_debts(me) == []
+        assert reg.reply_debts(me, origin_turn="") == []
 
     def test_neither_message_nor_main_request_settles(self, mkreg, renderer):
         reg = mkreg()
@@ -1922,24 +1943,24 @@ class TestPerRequestDebts:
         # 요청자에게 보낸 `message` 는 요청이든 통지든 빚을 갚지 않는다(v10.145.1 — 갚는 것은 `reply` 하나)
         assert "delivered" in send(a, "하나", expects_reply=False)[0]
         assert "delivered" in send(a, "둘", expects_reply=True)[0]
-        assert [d.id for d in reg.reply_debts(me)] == ["3", "5"]
+        assert [d.id for d in reg.reply_debts(me, origin_turn="")] == ["3", "5"]
         # main 쪽 (v10.56.0): 메일마다 빚(`r-…`), `agent request` 는 갚지 않는다 —
         # 갚는 도구는 `reply(id)` 하나다
-        d1 = reg.note_owes("main", f"agent:{a}", "결정 1")
-        d2 = reg.note_owes("main", f"agent:{a}", "결정 2")
+        d1 = reg.note_owes("main", f"agent:{a}", "결정 1", origin_turn="")
+        d2 = reg.note_owes("main", f"agent:{a}", "결정 2", origin_turn="")
         assert d1.id != d2.id and d1.id.startswith("r-")
         assert reg.request(a, "새 일") == ""
-        assert [d.id for d in reg.reply_debts("main")] == [d1.id, d2.id]
+        assert [d.id for d in reg.reply_debts("main", origin_turn="")] == [d1.id, d2.id]
 
     def test_run_end_falls_back_once_per_unpaid_request(self, mkreg, renderer):
         reg = mkreg()
         a, b = spawn_idle(reg), spawn_idle(reg)
         me = self._two(reg, b, f"agent:{a}")
         with SubmitSpy(reg) as spy:
-            assert reg.end_run(me, [], success=True) == 2
+            assert reg.end_run(me, [], success=True, origin_turn="") == 2
         assert len(spy.calls) == 2
         assert all(is_no_reply(c["message"]) for c in spy.calls)
-        assert reg.reply_debts(me) == []
+        assert reg.reply_debts(me, origin_turn="") == []
 
     def test_tail_and_nag_show_the_ids(self, mkreg, renderer):
         """꼬리와 독촉이 같은 줄 — 빚마다 id 와 갚는 도구(`reply(id)`, main·상주 공통)."""
@@ -1949,7 +1970,7 @@ class TestPerRequestDebts:
         a, b = spawn_idle(reg), spawn_idle(reg)
         self._two(reg, b, f"agent:{a}")
         led = Ledger()
-        led.bind_questions(reg.question_port(b))
+        led.bind_questions(reg.question_port(b), origin_turn="")
         block = led.block()
         assert (
             f'[3] ({a}) reply owed: "첫 요청"  → when it is done, `reply` with `id` "3"'
@@ -2007,7 +2028,7 @@ class TestMidRunAbsorption:
         # 화면 전용 칸 — 그 배달의 id (v10.165.0: 웹이 관찰 카드에 달아 블록 머리 줄에서 찾아간다)
         assert (req["item"], mail["item"]) == ("r-2", "n-3")
         # 장부: 시작 항목 [1] + 흡수된 요청 [2]; 회신은 빚이 아니다
-        assert [d.id for d in reg.reply_debts(me)] == ["r-1", "r-2"]
+        assert [d.id for d in reg.reply_debts(me, origin_turn="")] == ["r-1", "r-2"]
         # 받은편지함은 비고, 처리 중 목록에 셋 다
         assert reg.queued_for(me) == ()
         assert [m.id for m in reg.taken_by(me)] == ["r-1", "r-2", "n-3"]
@@ -2102,7 +2123,9 @@ class TestMidRunAbsorption:
                 "media": [],  # 사람 말의 이미지 자리 — 런 시작(`Start.media`)과 같다
             }
         }
-        assert reg.reply_debt(f"agent:{b}", "user:dj").human  # `reply` 거부 사유
+        assert reg.reply_debt(
+            f"agent:{b}", "user:dj", origin_turn=""
+        ).human  # `reply` 거부 사유
         gate.set()
 
     def test_shutdown_sentinel_is_left_in_place(self, mkreg, renderer):
@@ -2221,7 +2244,7 @@ class TestMidRunAbsorption:
         # 둘 다 main 에게 배달됐고 빚이 없다
         mail = absorbed_mail(reg)
         assert [m["output"] for m in mail] == ["추가 답", "원래 답"]
-        assert reg.reply_debts(me) == []
+        assert reg.reply_debts(me, origin_turn="") == []
 
     def test_human_arriving_mid_run_turns_it_into_a_user_run(
         self, mkreg, renderer, tmp_path

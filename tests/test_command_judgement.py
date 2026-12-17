@@ -104,7 +104,7 @@ def _answer(surface, text):
         patch.object(D, "_dispatch_stop"),
         patch("agent_cli.web.slash._handle_sh", return_value=True),
     ):
-        return surface.route(text)
+        return surface.route(text, stop=None, origin_turn="")
 
 
 @pytest.mark.parametrize("text", sorted(TABLE))

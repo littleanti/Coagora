@@ -190,12 +190,31 @@ class TestMailRun:
         pump = make_pump(
             main_input=MainInput(), run_main=lambda r: None, surface=surface
         )
-        assert pump.route("/x") is True
-        assert pump.route("plain") is False
+        assert pump.route("/x", None, "") is True
+        assert pump.route("plain", None, "") is False
         assert [c for c in surface.calls if c[0] == "route"] == [
             ("route", "/x"),
             ("route", "plain"),
         ]
+
+    def test_a_mid_run_command_gets_the_runs_stop(self):
+        """런 도중 턴 경계가 흡수한 명령(`LoopPorts.route_message`)은 그 런의 정지 플래그로 간다 — 명령이 띄운 런
+        (`/skill`·`@agent`)이 그 런과 함께 멈춘다."""
+        q = MainInput()
+        q.enqueue(None, "hi", nickname="dj")
+        surface = FakeSurface(routed={"/x"})
+        seen: dict = {}
+
+        def run_main(start):
+            seen["stop"] = start.stop_event
+            assert seen["pump"].route("/x", None, "") is True
+            return ToolResult(True, output="ans")
+
+        seen["pump"] = make_pump(main_input=q, run_main=run_main, surface=surface)
+        seen["pump"].run()
+        ((text, stop, turn),) = surface.routes
+        assert text == "/x" and turn == ""
+        assert stop is not None and stop is seen["stop"]
 
 
 class TestFailurePolicy:
@@ -347,22 +366,28 @@ class TestConsoleSurface:
         out = tmp_path / "r.txt"
         calls = []
 
-        def _dispatch(text, stop, item=None):
-            calls.append((text, stop))
+        def _dispatch(text, stop, item, origin_turn):
+            calls.append((text, stop, origin_turn))
             return text.startswith(("/", "@"))
 
         s = _ConsoleSurface(result_file=str(out), dispatch=dispatch or _dispatch)
         s.query_id = QUERY_ID
         return s, out, calls
 
-    def test_sh_is_not_routed_but_commands_are_with_the_bound_stop(self, tmp_path):
+    def test_sh_is_not_routed_but_commands_are_with_the_stop_and_turn_they_get(
+        self, tmp_path
+    ):
+        """명령은 받은 런의 정지 플래그와 턴으로 간다 — 표면에 건 핸들(■·Ctrl+C 의 것)이 아니다."""
         s, _, calls = self._surface(tmp_path)
-        ev = threading.Event()
-        s.bind_stop(ev)
-        assert s.route("/sh ls") is False and calls == []
-        assert s.route("/skill a") is True and calls == [("/skill a", ev)]
-        assert s.route("@agent t") is True
-        assert s.route("plain words") is False  # 디스패치가 False 를 돌려준다
+        bound, run_stop = threading.Event(), threading.Event()
+        s.bind_stop(bound)
+        assert s.route("/sh ls", stop=run_stop, origin_turn="") is False and calls == []
+        assert s.route("/skill a", stop=run_stop, origin_turn="t-3") is True
+        assert calls == [("/skill a", run_stop, "t-3")]
+        assert s.route("@agent t", stop=run_stop, origin_turn="") is True
+        # 디스패치가 False 를 돌려준다
+        assert s.route("plain words", stop=run_stop, origin_turn="") is False
+        assert s.bound_stop() is bound
 
     def test_run_starting_changes_nothing(self, tmp_path):
         """run 은 런 시작에 할 일이 없다 (v10.130.6) — 이미지 검사는 부트가 했다."""
@@ -398,7 +423,7 @@ class TestConsoleSurface:
         표면이 쓴다(종료 코드와 같은 자리). 실패한 스킬의 오류문은 쓰지 않는다."""
         from agent_cli.command_dispatch import _ConsoleDispatchOutput
 
-        def dispatch(text, stop, item=None):
+        def dispatch(text, stop, item, origin_turn):
             o = _ConsoleDispatchOutput(report=s.routed)
             o.skill_result(
                 "review",
@@ -409,11 +434,21 @@ class TestConsoleSurface:
 
         s, out, _ = self._surface(tmp_path, dispatch=dispatch)
         assert (
-            s.route("/review fail", item={"id": QUERY_ID, "text": "/review fail"})
+            s.route(
+                "/review fail",
+                item={"id": QUERY_ID, "text": "/review fail"},
+                stop=None,
+                origin_turn="",
+            )
             is True
         )
         assert not out.exists() and s.exit_code == 1
-        s.route("/review", item={"id": QUERY_ID, "text": "/review"})
+        s.route(
+            "/review",
+            item={"id": QUERY_ID, "text": "/review"},
+            stop=None,
+            origin_turn="",
+        )
         assert out.read_text(encoding="utf-8") == "looks good"
         assert s.exit_code == 0
 
@@ -421,7 +456,7 @@ class TestConsoleSurface:
         """`@<profile>`·`/skill` 질의가 정지로 끝났다(v10.177.20) — 130, 결과 파일 없음, 화면은 중립 ■ 줄."""
         from agent_cli.command_dispatch import _ConsoleDispatchOutput
 
-        def dispatch(text, stop, item=None):
+        def dispatch(text, stop, item, origin_turn):
             out = _ConsoleDispatchOutput(report=s.routed)
             if text.startswith("@"):
                 out.agent_result("The user stopped agt-1 …", ok=False, stopped=True)
@@ -431,7 +466,9 @@ class TestConsoleSurface:
 
         for text in ("@a t", "/plan x"):
             s, out, _ = self._surface(tmp_path, dispatch=dispatch)
-            s.route(text, item={"id": QUERY_ID, "text": text})
+            s.route(
+                text, item={"id": QUERY_ID, "text": text}, stop=None, origin_turn=""
+            )
             assert s.exit_code == 130 and not out.exists()
 
     def test_errors_propagate_and_ctrl_c_is_the_interrupt(self, tmp_path):
@@ -446,14 +483,16 @@ class TestConsoleSurface:
 
         results = iter([("failed body", False), (None, True), ("the answer", True)])
 
-        def dispatch(text, stop, item=None):
+        def dispatch(text, stop, item, origin_turn):
             body, ok = next(results)
             _ConsoleDispatchOutput(report=s.routed).agent_result(body, ok=ok)
             return True
 
         s, out, _ = self._surface(tmp_path, dispatch=dispatch)
         for code, written in ((1, False), (0, False), (0, True)):
-            s.route("@a t", item={"id": QUERY_ID, "text": "@a t"})
+            s.route(
+                "@a t", item={"id": QUERY_ID, "text": "@a t"}, stop=None, origin_turn=""
+            )
             assert s.exit_code == code and out.exists() is written
         assert out.read_text(encoding="utf-8") == "the answer"
 
@@ -530,7 +569,7 @@ class TestConsoleExitCode:
 
         verdicts = {"/ok": ("done", True), "/bad": (None, False)}
 
-        def dispatch(text, stop, item=None):
+        def dispatch(text, stop, item, origin_turn):
             answer, ok = verdicts[text]
             _ConsoleDispatchOutput(report=s.routed).skill_result(
                 text[1:], answer, ok=ok
@@ -538,15 +577,22 @@ class TestConsoleExitCode:
             return True
 
         s, out = self._surface(tmp_path, dispatch=dispatch)
-        s.route("/bad", item={"id": QUERY_ID, "text": "/bad"})
+        s.route(
+            "/bad", item={"id": QUERY_ID, "text": "/bad"}, stop=None, origin_turn=""
+        )
         assert s.exit_code == 1
-        s.route("/ok")  # 런 도중 주입(echo 없이) — 질의의 답이 아니다
+        s.route(
+            "/ok", stop=None, origin_turn=""
+        )  # 런 도중 주입(echo 없이) — 질의의 답이 아니다
         assert s.exit_code == 1 and not out.exists()
         s.route(
-            "/ok", item={"id": "u-9", "text": "/ok", "nickname": "⏰ nightly"}
+            "/ok",
+            item={"id": "u-9", "text": "/ok", "nickname": "⏰ nightly"},
+            stop=None,
+            origin_turn="",
         )  # 예약 발화
         assert s.exit_code == 1 and not out.exists()
-        s.route("/ok", item={"id": QUERY_ID, "text": "/ok"})
+        s.route("/ok", item={"id": QUERY_ID, "text": "/ok"}, stop=None, origin_turn="")
         assert s.exit_code == 0 and out.read_text(encoding="utf-8") == "done"
 
     def test_plain_query_route_does_not_leak_the_query_flag_into_the_run(
@@ -556,15 +602,23 @@ class TestConsoleExitCode:
         물려받지 않는다 — 턴 경계의 ``route`` 에는 그 차례의 시작이 없다."""
         from agent_cli.command_dispatch import _ConsoleDispatchOutput
 
-        def dispatch(text, stop, item=None):
+        def dispatch(text, stop, item, origin_turn):
             if not text.startswith("/"):
                 return False
             _ConsoleDispatchOutput(report=s.routed).skill_result("x", "done")
             return True
 
         s, out = self._surface(tmp_path, dispatch=dispatch)
-        assert s.route("plain", item={"id": QUERY_ID, "text": "plain"}) is False
-        s.route("/x")  # 그 런 도중 주입
+        assert (
+            s.route(
+                "plain",
+                item={"id": QUERY_ID, "text": "plain"},
+                stop=None,
+                origin_turn="",
+            )
+            is False
+        )
+        s.route("/x", stop=None, origin_turn="")  # 그 런 도중 주입
         assert s.exit_code == 1 and not out.exists()
 
 

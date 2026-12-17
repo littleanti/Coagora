@@ -51,7 +51,9 @@ def _scene(tmp_path, monkeypatch, *, everything: bool):
     if everything:
         s.reg.stop_all_runs(wakes_requesters=False)
     box["stopped"] = True
-    until(lambda: s.reg.reply_debts("main") == [], "main's debt answered")
+    until(
+        lambda: s.reg.reply_debts("main", origin_turn="") == [], "main's debt answered"
+    )
     return s, key
 
 

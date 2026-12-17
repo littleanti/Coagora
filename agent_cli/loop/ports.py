@@ -51,6 +51,8 @@ class LoopPorts:
     agent_registry: Any
     mcp_manager: Any
     hook_runner: Any
+    #: main 전용: ``(text, item, origin_turn) -> bool`` — 턴 경계에 흡수한 명령을 실행한다(그 런의 턴과 중단 핸들로,
+    #: `pump.MainActor.route`). 다른 루프는 None
     route_message: Any
     #: main 전용 (v10.120.0): ``(text, nickname) -> item`` — 입력 큐에 사람 요청 하나를
     #: 넣는다. 사람이 입력창에 친 메시지와 같은 길(다음 턴 경계 흡수 → ``u-N`` 장부)로

@@ -37,15 +37,20 @@ class TestSignals:
         surface.busy()
         renderer.worker_busy.assert_called_once()
 
-    def test_stop_handle_goes_to_the_server_and_to_dispatch(self, parts):
+    def test_stop_handle_goes_to_the_server_and_dispatch_gets_the_runs_stop(
+        self, parts
+    ):
+        """Stop 버튼의 핸들은 서버로, 명령은 받은 런의 정지 플래그와 턴으로(직렬은 같은 것, 병렬 턴은 다르다)."""
         surface, _, server, _, dispatch = parts
-        ev = threading.Event()
+        ev, run_stop = threading.Event(), threading.Event()
         surface.bind_stop(ev)
         server.set_stop_handle.assert_called_with(ev)
-        surface.route("@worker do x")
-        dispatch.assert_called_once_with("@worker do x", ev, None)
+        assert surface.bound_stop() is ev
+        surface.route("@worker do x", stop=run_stop, origin_turn="t-2")
+        dispatch.assert_called_once_with("@worker do x", run_stop, None, "t-2")
         surface.bind_stop(None)
         server.set_stop_handle.assert_called_with(None)
+        assert surface.bound_stop() is None
 
     def test_graceful_interrupt_is_the_stop_button_contract(self, parts):
         assert parts[0].graceful_interrupt is True
@@ -64,7 +69,7 @@ class TestRoute:
     def test_web_slash_commands_come_before_the_shared_dispatch(self, parts):
         surface, renderer, _, ctx, dispatch = parts
         with patch("agent_cli.web.slash.handle_slash_command", return_value=True) as h:
-            assert surface.route("/help") is True
+            assert surface.route("/help", stop=None, origin_turn="") is True
             h.assert_called_once_with("/help", renderer, ctx=ctx)
         dispatch.assert_not_called()
 
@@ -72,13 +77,13 @@ class TestRoute:
         surface, _, _, _, dispatch = parts
         dispatch.return_value = True
         with patch("agent_cli.web.slash.handle_slash_command", return_value=False):
-            assert surface.route("/skill a") is True
+            assert surface.route("/skill a", stop=None, origin_turn="") is True
         dispatch.assert_called_once()
 
     def test_plain_chat_is_not_routed(self, parts):
         surface, *_ = parts
         with patch("agent_cli.web.slash.handle_slash_command", return_value=False):
-            assert surface.route("hello there") is False
+            assert surface.route("hello there", stop=None, origin_turn="") is False
 
 
 class TestRunOutcome:

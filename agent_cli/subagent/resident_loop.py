@@ -194,12 +194,7 @@ class ResidentLoop(LoopKind):
         expects = item.get("expects_reply", True)
         if expects:
             # 요청 항목은 빚이다 (v9.21.0 — `complete` 는 국소, 배달은 `reply`/`message` 뿐).
-            reg.note_owes(
-                me,
-                author,
-                item["text"],
-                id=item["id"],
-            )
+            reg.note_owes(me, author, item["text"], id=item["id"], origin_turn="")
         reg._notify_roster()
         return Start(
             query=reg._model_text(item),
@@ -313,7 +308,7 @@ class ResidentLoop(LoopKind):
         # 그 런의 마지막 호출 — "답하지 않았다" 회신의 `Last activity:` 줄(정지 회신과 같은 재료)
         records = tm.ctx.records_since(self._run_from) if tm.ctx is not None else []
         activity = agent_stop.run_activity(records)
-        for d in () if stopped else reg.reply_debts(me):
+        for d in () if stopped else reg.reply_debts(me, origin_turn=""):
             text = reg.no_reply_text(me, d, activity)
             # "fallback" = 답 없음 회신(conversation.jsonl 의 저장 키라 이름을 남김 — resume 재생이 읽는다)
             reg._record(
@@ -329,6 +324,7 @@ class ResidentLoop(LoopKind):
             me,
             activity,
             stopped=stopped,
+            origin_turn="",
             success=success,
             # 실패한 런의 사유(턴 상한·provider 오류) — 산출물이 비어 회신 머리 한 줄에만 남는다
             **({"error": str(result.error)} if not success and result.error else {}),

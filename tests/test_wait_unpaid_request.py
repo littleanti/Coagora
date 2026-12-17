@@ -105,7 +105,7 @@ class TestWhoWakesTheRequester:
         assert reg.request("agt-w", "find callers", author=requester) == ""
         item = _pick_up(reg, tm)
         assert Mailbox(reg, requester).wake_sources() != []  # 일하는 동안은 근거
-        (d,) = reg.reply_debts("agent:agt-w")
+        (d,) = reg.reply_debts("agent:agt-w", origin_turn="")
         assert reg.pay_debt("agent:agt-w", d, "3 callers") == ""
         assert tm.state == "busy" and reg.taken_by("agent:agt-w")[0].id == item["id"]
         if requester == "main":
@@ -125,7 +125,11 @@ class TestWhoWakesTheRequester:
         reg.request("agt-w", "second", author=requester)
         # 첫 항목으로 런을 시작하고 둘째는 런 도중 흡수 — 같은 회계(`absorb_pending`)라 한 번에
         _pick_up(reg, tm)
-        first = next(d for d in reg.reply_debts("agent:agt-w") if d.text == "first")
+        first = next(
+            d
+            for d in reg.reply_debts("agent:agt-w", origin_turn="")
+            if d.text == "first"
+        )
         reg.pay_debt("agent:agt-w", first, "done 1")
         relations = _relations(reg, requester)
         assert relations.get("agent:agt-w") in ("owes", "working")
@@ -137,7 +141,9 @@ class TestWhoWakesTheRequester:
         tm = _idle_agent(reg, "agt-w")
         reg.request("agt-w", "find callers", author="main")
         item = _pick_up(reg, tm)
-        assert [d.id for d in reg.reply_debts("agent:agt-w")] == [item["id"]]
+        assert [d.id for d in reg.reply_debts("agent:agt-w", origin_turn="")] == [
+            item["id"]
+        ]
         assert list(reg.queued_for("agent:agt-w")) == []
         assert Mailbox(reg, "main").wake_sources() == [
             "agent:agt-w working on your request"

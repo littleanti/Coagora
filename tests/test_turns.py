@@ -362,7 +362,9 @@ class TestUnownedMail:
         _request(po, "r-2", a.id)
         _start(po, "r-2")
         _pay(po, "r-2")
-        po.end_run(AGENT, run_id="r-2", outcome="done")  # 갚은 줄도 버려졌다
+        po.end_run(
+            AGENT, run_id="r-2", outcome="done", origin_turn=""
+        )  # 갚은 줄도 버려졌다
         assert po.row("r-2") is None
         turns.close(a.id)
         nxt, env = _open(turns)
@@ -612,7 +614,7 @@ class TestEngineAsksByTurn:
         class _Port:
             key = "agt-fake"
 
-            def ask(self, text, *, origin_turn=""):
+            def ask(self, text, *, origin_turn):
                 seen.append(origin_turn)
                 return "q-1", ""
 
