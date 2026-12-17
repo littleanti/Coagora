@@ -88,8 +88,10 @@ def _current_scope_id() -> str:
 
 def _locked(method):
     """`ContextManager` 의 메서드를 그 객체의 락(``_lock``) 안에서 부른다 — 쓰기든 읽기든 한 시점의 캐시·렌더
-    미러·서수·압축 상태와 history.jsonl 만 본다. 재진입 락이라 잠긴 메서드끼리 불러도(압축 → 매체 설명 →
-    ``record_on_media``) 같은 스레드는 지나간다. 불변식과 락 순서: docs/ARCHITECTURE.md §5.4 "동시성"."""
+    미러·서수·압축 상태와 history.jsonl 만 본다. 재진입 락이라 잠긴 메서드끼리 불러도(``commit_atomic`` →
+    ``add``) 같은 스레드는 지나간다. 압축의 입구 셋(``ensure_within``·``compact_now``·``force_fit``)은 이것을 쓰지 않고
+    락을 단계마다 잡는다 — 요약 호출 동안 락을 놓아야 해서다(``_compact``). 불변식과 락 순서:
+    docs/ARCHITECTURE.md §5.4 "동시성"."""
 
     @functools.wraps(method)
     def call(self, *args, **kwargs):
@@ -258,6 +260,7 @@ class ContextManager:
     - 동시성: 쓰는 스레드(루프 — 턴이 병렬이 되면 여럿)와 읽는 스레드(fork 하는 에이전트 워커)가 겹쳐도 안전하다.
       상태를 만지는 메서드는 재진입 락 하나(``_lock``, `_locked`) 안에서 돈다. 행동과 그 관찰은 ``commit_atomic``
       한 번으로 붙어 사이에 남의 레코드가 끼지 않는다. 값 하나를 읽는 속성은 락 없이 읽는다(아래 ``_lock`` 주석).
+      압축은 요약 호출 동안 락을 놓는다 — 그 사이의 쓰기는 커밋이 다시 읽어 보존한다(``_compact``).
     """
 
     def __init__(
@@ -317,9 +320,13 @@ class ContextManager:
         self.stream_max_attempts: int = STREAM_MAX_ATTEMPTS
         # 캐시·렌더 미러·서수·토큰·압축 상태와 history.jsonl 쓰기를 지키는 재진입 락 (`_locked`). 값 하나만 읽는
         # 속성(``compaction_count``·``get_estimated_tokens``·``next_ordinal``·``last_ordinal``·``last_added_at``·
-        # 노브 값)은 락 없이 읽는다 — 웹의 이벤트 루프·타이머 스레드가 읽고, 압축은 요약 호출 동안 락을 쥐므로 거기서
-        # 기다리면 이벤트 루프가 멈춘다. 값 하나의 읽기는 찢어지지 않는다(한 걸음 늦을 수는 있다).
+        # 노브 값)은 락 없이 읽는다 — 웹의 이벤트 루프·타이머 스레드가 읽는데, 락 안에는 세션 파일 쓰기(덧붙이기,
+        # ``record_on_media`` 의 다시 쓰기)가 있어 거기서 기다리면 이벤트 루프가 멈춘다. 값 하나의 읽기는 찢어지지
+        # 않는다(한 걸음 늦을 수는 있다). 모델 호출(요약·매체 설명)은 이 락 밖이다(``_compact``).
         self._lock = threading.RLock()
+        # 요약이 진행 중이다(``_compact`` 의 1단계에서 서고 끝날 때 내린다) — 컨텍스트 하나에 요약은 한 번에 하나다.
+        # 다른 스레드의 압축은 이것을 보고 건너뛰고, 그 스레드의 예방 축출은 진짜 한계까지 미룬다(``ensure_within``).
+        self._compacting: bool = False
         self._cache: list[dict] = []
         # P0-8a: 캐시 레코드별 history.jsonl 서수(index) 병행 리스트 — 캐시와
         # 항상 같은 길이/순서. fold 가 캐시 **중간**을 제거해도(오프셋은 prefix-
@@ -351,8 +358,8 @@ class ContextManager:
         # ``get_messages`` used to re-render over the
         # WHOLE cache on every call (3-4×/turn from the loop) — O(n) per turn,
         # O(n²) per session. Now each record is rendered ONCE: ``add`` appends
-        # its rendered form here, and every bulk cache mutation (compaction
-        # rebuild, FIFO pops, resume restore) sets this to ``None`` (dirty) so
+        # its rendered form here, and every other cache mutation goes through
+        # ``_mark_bulk_mutation``, which sets this to ``None`` (dirty) so
         # the next ``get_messages`` re-renders from scratch. A length check in
         # ``get_messages`` is the belt-and-braces backstop for any missed
         # mutation site. VALIDITY ASSUMPTION: the render is a pure function of
@@ -492,6 +499,17 @@ class ContextManager:
         }
 
     @_locked
+    def _mark_bulk_mutation(self) -> None:
+        """덧붙이기(``add``)가 아닌 캐시 변형의 한 지점 — 압축 커밋·FIFO 한 칸·fold·resume 복원·매체 칸 적기가 모두 여기를
+        지난다(부르는 쪽은 이미 락을 쥐고 있다 — 재진입).
+
+        지키는 것은 렌더 미러(``_nl_cache``)다. 미러는 덧붙이기마다 한 레코드씩 이어 그리는데, 레코드를 빼거나 순서를
+        바꾸거나 내용을 고치면 이어 그린 것이 틀린다 — 빠진 레코드가 요청에 남거나, 관찰이 앞 행동과 짝을 잃은 모양
+        (``_render_record`` 는 앞 레코드를 본다)이 그대로 나간다. 그래서 다음 ``get_messages`` 가 처음부터 다시 그리게
+        표시한다. 압축의 요약 중 변형은 따로 알릴 필요가 없다 — 3단계가 그때의 캐시를 다시 읽는다(``_compact``)."""
+        self._nl_cache = None
+
+    @_locked
     def add(self, message: dict) -> dict:
         """Add a message to cache and persist to history.jsonl.
 
@@ -508,6 +526,9 @@ class ContextManager:
 
         레코드 여럿을 사이에 남의 레코드 없이 붙여야 하면(행동과 그 관찰) :meth:`commit_atomic` — 이것을 두 번
         부르면 그 사이에 다른 스레드의 레코드가 낄 수 있다.
+
+        레코드는 저마다 다른 객체여야 한다 — 이미 붙인 dict 를 다시 붙이지 않는다. 압축 커밋은 내보낼 레코드를
+        동일성(``id``)으로 가리므로(``_compact`` 3단계) 같은 객체가 두 자리에 있으면 남길 자리까지 함께 빠진다.
         """
         msg_tokens = self._scaled_tokens(message)  # 실측 앵커와 같은 척도
         self._cache.append(message)
@@ -535,7 +556,7 @@ class ContextManager:
 
         덩어리라는 것은 다른 스레드로부터의 격리일 뿐 전부-아니면-전무가 아니다: 중간 레코드의 파일 쓰기가 실패하면
         그 예외가 그대로 나가고, 앞선 레코드는 메모리와 파일에 남는다(실패한 레코드는 메모리에만) — ``add`` 를 차례로
-        불렀을 때와 같다."""
+        불렀을 때와 같다. 레코드는 저마다 다른 객체여야 한다(``add`` 와 같은 규칙)."""
         return [self.add(m) for m in messages]
 
     @_locked
@@ -842,7 +863,7 @@ class ContextManager:
             new = change(rec)
             if new is not None:
                 rec["media"] = new["media"]
-        self._nl_cache = None
+        self._mark_bulk_mutation()
         self._cache_tokens = self._sum_tokens(self._cache)
         if self._history_path.is_file():
             store.rewrite_records(self._history_path, change)
@@ -937,7 +958,6 @@ class ContextManager:
 
     # ── Compaction / eviction ────────────────────────
 
-    @_locked
     def ensure_within(self, target_tokens: int) -> None:
         """Preventive compaction (flow 1): bring the cache to/under
         ``target_tokens`` before the next LLM call.
@@ -957,14 +977,23 @@ class ContextManager:
         keeping ``_cache_tokens`` anchored to the server's real count,
         this fires on time even for CJK-heavy content the chars/4
         estimate would under-count.
-        """
-        if self._cache_tokens <= target_tokens:
-            return
 
-        # Compaction disabled (CLI flag or env): skip directly to FIFO.
-        if not self._compaction_enabled or self._compactor_callback is None:
-            self._evict_fifo(target_tokens)
-            return
+        락은 단계마다 잡는다 — 요약 호출 동안은 놓는다(``_compact``).
+
+        다른 스레드의 요약이 진행 중이면 이 호출은 요약하지 않고(한 번에 하나), 2 의 FIFO 를 **진짜 한계**
+        ``target_tokens / compaction_ratio`` 까지만 한다 — 목표치까지 버리면 그 요약이 곧 덮을 가장 오래된 레코드가 요약
+        없이 사라진다. 한계를 넘은 만큼은 지금 버린다. 한계의 근거: 루프의 목표치는 ``창 × 비율 − F``(F = 시스템 +
+        꼬리 + 최소 출력 몫 ≥ 0)라 ``목표치 / 비율 = 창 − F/비율 ≤ 창 − F`` — 한계 안의 캐시로도 요청은 창 안에 최소
+        출력 몫을 남긴다. 비율이 1.0(기본)이면 한계가 곧 목표치라 미루는 폭이 없다. 그때 버린 레코드도 그 압축의
+        커밋을 망치지 않는다(3단계는 그때의 캐시를 다시 읽는다).
+        """
+        with self._lock:
+            if self._cache_tokens <= target_tokens:
+                return
+            # Compaction disabled (CLI flag or env): skip directly to FIFO.
+            if not self._compaction_enabled or self._compactor_callback is None:
+                self._evict_fifo(target_tokens)
+                return
 
         try:
             self._compact(target_tokens)
@@ -973,10 +1002,13 @@ class ContextManager:
 
         # Belt-and-braces: idempotent — no-op when ``_compact()`` already
         # brought the cache below the target.
-        if self._cache_tokens > target_tokens:
-            self._evict_fifo(target_tokens)
+        with self._lock:
+            floor = target_tokens
+            if self._compacting:  # 자기 압축은 끝났다 — 다른 스레드의 요약이 진행 중
+                floor = int(target_tokens / self.compaction_ratio)
+            if self._cache_tokens > floor:
+                self._evict_fifo(floor)
 
-    @_locked
     def compact_now(self) -> CompactResult:
         """Manual compaction — the ``/compact`` command (and the loop's
         context-clamp retry). Run one ``_compact`` pass (summarise the
@@ -989,19 +1021,25 @@ class ContextManager:
         failure surfaces a warning, sets ``error`` and leaves the cache
         as-is; unlike ``ensure_within`` we don't force a FIFO drop here,
         because a manual ``/compact`` asks to *summarise*, not to
-        silently discard turns.
+        silently discard turns. 다른 스레드의 요약이 진행 중이어도 ``error`` 다(요약은 한 번에 하나 — 기다리지
+        않는다). 락은 ``_compact`` 가 단계마다 잡는다. 압축했으면 before/after 는 커밋이 센 이 압축의 것이다 —
+        요약하는 동안 다른 스레드가 붙이거나 뺀 레코드는 세지 않는다.
         """
         before = self._cache_tokens
         if not self._compaction_enabled or self._compactor_callback is None:
             return CompactResult(before, before, disabled=True)
         try:
-            self._compact()
+            tokens = self._compact()
         except CompactionError as e:
             render_compaction_progress(phase="warning", reason=str(e))
             return CompactResult(before, self._cache_tokens, error=str(e))
-        return CompactResult(before, self._cache_tokens)
+        if tokens is None:
+            return CompactResult(
+                before, self._cache_tokens, error="another compaction is in progress"
+            )
+        return CompactResult(*tokens)
 
-    def _compact(self, target_tokens: int | None = None) -> None:
+    def _compact(self, target_tokens: int | None = None) -> tuple[int, int] | None:
         """Execute one compaction pass — split, summarise, extract paths,
         rebuild cache, persist. Raises ``CompactionError`` on summariser
         failure (callback exception or empty/non-string return) — with the
@@ -1011,59 +1049,125 @@ class ContextManager:
         ``target_tokens`` is the caller's goal — ``ensure_within`` passes
         the live per-call target so the recorded ``fallback_used`` says
         whether its FIFO belt-and-braces will run; ``compact_now`` passes
-        nothing (no FIFO follows a manual pass)."""
-        anchor, evict_set, retained = self._split_for_compaction()
-        if not evict_set:
-            return
+        nothing (no FIFO follows a manual pass).
 
-        old_tokens = self._cache_tokens
-        render_compaction_progress(
-            phase="start",
-            old_tokens=old_tokens,
-            evicted_count=len(evict_set),
-        )
+        세 단계 — 모델 호출은 락 밖이다. 압축 입구가 락을 쥐면 요약 호출(수 초~수 분) 내내 같은 컨텍스트의 ``add``,
+        fork 하는 에이전트의 시작, 다른 턴이 모두 기다린다.
 
+          1. 락 안: 나누고(``_split_for_compaction``), 내보낼 레코드의 동일성과 마지막 서수를 적고, 진행 중 표시
+             ``_compacting`` 를 세운다. 이미 서 있으면 아무것도 하지 않고 거짓을 돌려준다 — 컨텍스트 하나에 요약은 한
+             번에 하나다(같은 구간을 두 번 요약해 값을 두 번 치르지 않게; 기다리지 않는 것은 부른 쪽마다 다음 길이
+             있어서다 — ``ensure_within``·``force_fit`` 은 FIFO, ``compact_now`` 는 오류 결과).
+          2. 락 없이: 매체 설명과 요약 호출. 요약 입력(경계 접두·전사)을 짓는 짧은 구간만 락을 잡는다 — 그때의
+             캐시에서 짓는다.
+          3. 락 안: **그때의** 캐시를 다시 읽어 커밋한다 — 내보낸 레코드 가운데 아직 캐시에 있는 것만 빼고 나머지는
+             지금 순서 그대로 둔다(앞 단계의 목록을 다시 붙이지 않는다). 커밋이 빼는 레코드는 모두 요약 입력에 있었다 —
+             입력은 2단계에서 그때의 캐시로 짓고, 빠진 레코드는 다시 생기지 않는다. 2단계 동안 생긴 일은 이렇게 된다:
+
+             - 다른 스레드가 붙인 레코드 → 남는 레코드 뒤에 그 순서로 남는다.
+             - FIFO·``force_fit``·fold 가 뺀 레코드 → 빠진 채다. 내보낼 레코드였으면 요약이 이미 봤고, 남길 레코드였으면
+               그 FIFO 의 몫이다(커밋이 되살리지 않는다). resume 경계 ``_dynamic_start_index`` 는 뒤로 가지 않는다.
+             - 매체 칸 적기(설명·막힘) → 레코드는 제자리에서 고쳐지므로 그대로 커밋하고, 매체 목록은 고친 칸으로 짓는다.
+             - 다른 압축의 커밋 → 일어날 수 없다(진행 중 표시가 1단계부터 3단계 끝까지 서 있다). 요약은 늘 직전 요약
+               위에 쌓인다.
+             - 요약 실패·정지(공급자 예외) → 3단계가 없다. 캐시는 2단계 동안의 다른 변형만 받은 채다.
+
+        직렬 경로(경쟁자가 없음)에서는 3단계의 캐시가 1단계와 같아 결과가 한 번에 하던 것과 바이트까지 같다.
+
+        돌려주는 것: 이 압축의 (전, 후) 토큰 — 3단계가 커밋하며 센다. 전은 1단계의 토큰에서 그 사이 캐시를 떠난
+        레코드를, 후는 커밋 뒤의 토큰에서 그 사이 붙은 레코드를 뺀 것이다(다른 스레드가 한 일을 이 압축의 몫으로 세지
+        않는다). 내보낼 것이 없으면 둘이 같고, 다른 스레드의 요약이 진행 중이라 아무것도 하지 않았으면 None."""
         t0 = time.monotonic()
         failure_signal: str | None = None
         fallback_used = False
+        committed = False
         # 어느 모양으로 요약했는지와 경계 모양을 못 쓴 사유 (v10.123.0) — 기록용.
         shape_info: dict = {"shape": None, "fallback": None}
+        # 1단계 — 락 안. 진행 중 표시를 세우면 곧장 그것을 내리는 ``try`` 로 들어간다(사이에 정지가 끼면 표시가 남는다).
+        with self._lock:
+            if self._compacting:
+                return None
+            _, evict_set, _ = self._split_for_compaction()
+            if not evict_set:
+                return self._cache_tokens, self._cache_tokens
+            evict_ids = {id(m) for m in evict_set}
+            # P0-8a: resume 오프셋을 짓는 기준 — 내보낼 레코드의 마지막 history 서수(2단계 동안 FIFO 가 그 레코드를
+            # 빼도 남는다).
+            last_evicted = max(
+                h for m, h in zip(self._cache, self._cache_hidx) if id(m) in evict_ids
+            )
+            old_tokens = self._cache_tokens
+            start_cache = list(self._cache)  # 3단계가 그 사이 떠난 레코드를 센다
+            start_ordinal = self._history_ordinal  # 이 서수부터는 그 사이 붙은 레코드
+            self._compacting = True
         try:
+            render_compaction_progress(
+                phase="start",
+                old_tokens=old_tokens,
+                evicted_count=len(evict_set),
+            )
+            # 2단계 — 락 없이(모델 호출)
             self._describe_evicted(evict_set)
             new_summary = self._summarize_evicted(evict_set, shape_info)
-            new_paths = extract_file_paths(evict_set)
-
-            # Cap and store.
-            self._summary = new_summary[:_SUMMARY_CHAR_CAP]
-            self._file_list = self._merge_file_lists(self._file_list, new_paths)
-            self._media_list = self._merge_file_lists(
-                self._media_list, _evicted_media(evict_set, self._shows)
-            )
-            # P0-8a: hidx 재조립 — 레코드 동일성으로 따라간다. 핀된 요청은
-            # evict 구간 **안**에서 retained 로 옮겨지므로 슬라이스로는 안 된다.
-            hidx_of = {id(m): h for m, h in zip(self._cache, self._cache_hidx)}
-            retained_hidx = [hidx_of[id(m)] for m in retained]
-            self._cache_hidx = self._cache_hidx[: len(anchor)] + retained_hidx
-            self._cache = anchor + retained
-            self._nl_cache = None  # bulk rebuild → re-render on next get
-            self._cache_tokens = self._sum_tokens(self._cache)
-            self._compaction_count += 1
-            self._last_compacted_at = _now_iso()
-            self._last_summary_shape = shape_info["shape"] or ""
-            self._last_shape_fallback = shape_info["fallback"] or ""
-            # P0-8a: resume 오프셋 = 마지막으로 빠진 레코드 **다음** 캐시 레코드의
-            # 실제 history 위치(없으면 지금까지의 전체 서수) — ``+= len(evict_set)``
-            # 은 fold 가 만든 공백을 몰라 과소 전진했다. 핀된 요청의 서수는 그
-            # 앞이라 경계가 아니다(resume 땐 런이 끝나 핀도 없다).
-            last_evicted = max(hidx_of[id(m)] for m in evict_set)
-            self._dynamic_start_index = next(
-                (h for h in retained_hidx if h > last_evicted), self._history_ordinal
-            )
-            self._save_compaction_json()
+            # 3단계 — 락 안에서 그때의 캐시로
+            with self._lock:
+                present = {id(m) for m in self._cache}
+                gone = self._sum_tokens(m for m in start_cache if id(m) not in present)
+                # Cap and store.
+                self._summary = new_summary[:_SUMMARY_CHAR_CAP]
+                self._file_list = self._merge_file_lists(
+                    self._file_list, extract_file_paths(evict_set)
+                )
+                self._media_list = self._merge_file_lists(
+                    self._media_list, _evicted_media(evict_set, self._shows)
+                )
+                # P0-8a: 캐시와 서수를 함께 거른다 — 레코드 동일성으로. 핀된 요청은 내보낼 구간 **안**에 있어도
+                # 내보낼 목록에 없으므로 남는다.
+                kept = [
+                    (m, h)
+                    for m, h in zip(self._cache, self._cache_hidx)
+                    if id(m) not in evict_ids
+                ]
+                self._cache = [m for m, _ in kept]
+                self._cache_hidx = [h for _, h in kept]
+                self._mark_bulk_mutation()
+                self._cache_tokens = self._sum_tokens(self._cache)
+                self._compaction_count += 1
+                self._last_compacted_at = _now_iso()
+                self._last_summary_shape = shape_info["shape"] or ""
+                self._last_shape_fallback = shape_info["fallback"] or ""
+                # P0-8a: resume 오프셋 = 마지막으로 빠진 레코드 **다음** 캐시 레코드의
+                # 실제 history 위치(없으면 지금까지의 전체 서수) — ``+= len(evict_set)``
+                # 은 fold 가 만든 공백을 몰라 과소 전진했다. 핀된 요청의 서수는 그
+                # 앞이라 경계가 아니다(resume 땐 런이 끝나 핀도 없다). 요약하는 동안의 FIFO 가 경계를 더 앞으로
+                # 옮겼으면 그대로 둔다 — 뒤로 가면 그 FIFO 가 버린 레코드가 resume 에서 돌아온다.
+                self._dynamic_start_index = max(
+                    self._dynamic_start_index,
+                    next(
+                        (h for h in self._cache_hidx if h > last_evicted),
+                        self._history_ordinal,
+                    ),
+                )
+                self._save_compaction_json()
+                added = self._sum_tokens(
+                    m
+                    for m, h in zip(self._cache, self._cache_hidx)
+                    if h >= start_ordinal
+                )
+                tokens = (max(old_tokens - gone, 0), self._cache_tokens - added)
+                self._last_compaction_tokens = tokens
+                cache_after = self._cache_tokens
+                self._compacting = False
+                committed = True
         except CompactionError:
             failure_signal = "summary_failed"
             raise
         finally:
+            if not committed:  # 요약 실패·정지 — 진행 중 표시를 내리고 캐시는 그대로
+                with self._lock:
+                    self._compacting = False
+                    cache_after = self._cache_tokens
+                tokens = (old_tokens, cache_after)
             duration_ms = (time.monotonic() - t0) * 1000.0
             # Determine ``fallback_used`` AFTER the try-block. If we
             # raised, the caller (ensure_within) will run FIFO so
@@ -1071,14 +1175,14 @@ class ContextManager:
             # still over the caller's target, ensure_within's
             # belt-and-braces will also run FIFO — same flag.
             if failure_signal is not None or (
-                target_tokens is not None and self._cache_tokens > target_tokens
+                target_tokens is not None and cache_after > target_tokens
             ):
                 fallback_used = True
 
             if self._recorder is not None:
                 self._recorder.record_compaction(
-                    tokens_before=old_tokens,
-                    tokens_after=self._cache_tokens,
+                    tokens_before=tokens[0],
+                    tokens_after=tokens[1],
                     evicted_count=len(evict_set),
                     fallback_used=fallback_used,
                     failure_signal=failure_signal,
@@ -1087,13 +1191,13 @@ class ContextManager:
                     shape_fallback=shape_info["fallback"],
                 )
 
-        self._last_compaction_tokens = (old_tokens, self._cache_tokens)
         render_compaction_progress(
             phase="done",
-            old_tokens=old_tokens,
-            new_tokens=self._cache_tokens,
+            old_tokens=tokens[0],
+            new_tokens=tokens[1],
         )
         self._notify_context_view()
+        return tokens
 
     def _summarize_evicted(self, evict_set: list[dict], info: dict) -> str:
         """축출 구간의 요약 — 경계 모양을 먼저, 안 되면 전사 모양으로 한 번 (v10.123.0,
@@ -1111,8 +1215,10 @@ class ContextManager:
                 info["shape"] = "boundary"
                 return summary
             info["fallback"] = reason
+        with self._lock:
+            transcript = self._transcript_input(evict_set)
         try:
-            summary = self._summarize_messages(self._transcript_input(evict_set))
+            summary = self._summarize_messages(transcript)
         except CompactionError as e:
             if info["fallback"]:
                 raise CompactionError(
@@ -1123,8 +1229,10 @@ class ContextManager:
         return summary
 
     def _try_boundary(self, evict_set: list[dict]) -> tuple[str | None, str]:
-        """경계 모양 한 번 — ``(요약, "")`` 또는 ``(None, 버린 사유)``."""
-        built = self._boundary_messages(evict_set)
+        """경계 모양 한 번 — ``(요약, "")`` 또는 ``(None, 버린 사유)``. 접두는 락 안에서 그때의 캐시로 짓고, 방 재기와
+        요약 호출은 락 밖이다(``_compact`` 2단계)."""
+        with self._lock:
+            built = self._boundary_messages(evict_set)
         if built is None:
             return None, "no_prefix"
         messages, est = built
@@ -1170,12 +1278,15 @@ class ContextManager:
         들어가(`record_on_media`) 곧이어 짓는 목록 줄(`_evicted_media`)에 실린다."""
         if self._describer is None:
             return
-        refs = [
-            _media.MediaRef.from_dict(r)
-            for rec in evict_set
-            for r in rec.get("media") or []
-            if isinstance(r, dict) and not r.get("blocked") and not r.get("description")
-        ]
+        with self._lock:  # 레코드의 매체 칸은 다른 스레드가 제자리에서 고친다 — 읽기만 락 안, 설명 호출은 밖
+            refs = [
+                _media.MediaRef.from_dict(r)
+                for rec in evict_set
+                for r in rec.get("media") or []
+                if isinstance(r, dict)
+                and not r.get("blocked")
+                and not r.get("description")
+            ]
         if refs:
             self._describer(refs)
 
@@ -1415,7 +1526,6 @@ class ContextManager:
         if dropped:
             self._notify_context_view()
 
-    @_locked
     def force_fit(self, target_tokens: int, actual_tokens: int | None = None) -> bool:
         """Aggressively shrink the cache after a context-overflow rejection.
 
@@ -1456,10 +1566,16 @@ class ContextManager:
         Returns:
             True if the cache shrank (a retry is worthwhile), False if
             only the anchor remains (caller should give up).
+
+        락은 단계마다 잡는다 — 요약 호출 동안은 놓는다(``_compact``). 다른 스레드의 요약이 진행 중이면 요약하지 않고
+        곧장 FIFO 다(서버가 이미 거절했다 — ``ensure_within`` 과 달리 미루지 않는다). "줄었나" 는 이 호출이 뺀 것만
+        센다: 요약하는 동안 다른 스레드가 붙인 레코드는 길이 비교에서 뺀다.
         """
-        if len(self._cache) <= 1:
-            return False
-        before_len = len(self._cache)
+        with self._lock:
+            if len(self._cache) <= 1:
+                return False
+            before_len = len(self._cache)
+            before_ordinal = self._history_ordinal
 
         # 1) Compact first — summarise the oldest slice if possible.
         if self._compaction_enabled and self._compactor_callback is not None:
@@ -1468,28 +1584,30 @@ class ContextManager:
             except CompactionError as e:
                 render_compaction_progress(phase="warning", reason=str(e))
 
-        # 2) FIFO-evict the remainder if compaction didn't shrink enough.
-        if len(self._cache) > 1:
-            if actual_tokens and target_tokens and actual_tokens > target_tokens:
-                # Ratio-based: shed so the (estimate-invariant) fraction
-                # target/actual of the prompt remains.
-                keep_ratio = target_tokens / actual_tokens
-                floor = max(int(self._cache_tokens * keep_ratio), 1)
-            else:
-                # No server count: trim ~25% and let the retry converge.
-                floor = max(int(self._cache_tokens * 0.75), 1)
-            self._evict_fifo(floor)
+        with self._lock:
+            before_len += self._history_ordinal - before_ordinal  # 그 사이 붙은 것
+            # 2) FIFO-evict the remainder if compaction didn't shrink enough.
+            if len(self._cache) > 1:
+                if actual_tokens and target_tokens and actual_tokens > target_tokens:
+                    # Ratio-based: shed so the (estimate-invariant) fraction
+                    # target/actual of the prompt remains.
+                    keep_ratio = target_tokens / actual_tokens
+                    floor = max(int(self._cache_tokens * keep_ratio), 1)
+                else:
+                    # No server count: trim ~25% and let the retry converge.
+                    floor = max(int(self._cache_tokens * 0.75), 1)
+                self._evict_fifo(floor)
 
-            # Guarantee forward progress: ratio eviction can be a no-op
-            # when the local estimate already sits below ``floor`` (the
-            # estimate under-counted), yet the server rejected the
-            # prompt. Pop one oldest message so the retry makes headway.
-            if len(self._cache) >= before_len and len(self._cache) > 1:
-                self._pop_oldest_evictable()
-                self._save_compaction_json()
-                self._notify_context_view()
+                # Guarantee forward progress: ratio eviction can be a no-op
+                # when the local estimate already sits below ``floor`` (the
+                # estimate under-counted), yet the server rejected the
+                # prompt. Pop one oldest message so the retry makes headway.
+                if len(self._cache) >= before_len and len(self._cache) > 1:
+                    self._pop_oldest_evictable()
+                    self._save_compaction_json()
+                    self._notify_context_view()
 
-        return len(self._cache) < before_len
+            return len(self._cache) < before_len
 
     def _pop_oldest_evictable(self) -> None:
         """FIFO 한 칸 — 가장 오래된 레코드를 버리되 핀된(미답 요청) 레코드는
@@ -1501,7 +1619,7 @@ class ContextManager:
         pinned = self._pinned_indices()
         i = next((k for k in range(len(self._cache) - 1) if k not in pinned), 0)
         removed = self._cache.pop(i)
-        self._nl_cache = None  # 캐시 변형 → 렌더 미러 재빌드
+        self._mark_bulk_mutation()
         self._cache_tokens = max(self._cache_tokens - self._scaled_tokens(removed), 0)
         self._dynamic_start_index = max(
             self._dynamic_start_index, self._cache_hidx.pop(i) + 1
@@ -1559,7 +1677,7 @@ class ContextManager:
                 self._cache_tokens - self._scaled_tokens(removed),
                 0,  # P0-8b
             )
-        self._nl_cache = None  # 벌크 변형 → 렌더 미러 재빌드
+        self._mark_bulk_mutation()
         self._folded_count += len(idxs)
         self._notify_context_view()
         return len(idxs)
@@ -1750,7 +1868,7 @@ class ContextManager:
         media descriptions), FIFO with a warning if that fails. A model with a
         smaller window, or a session reopened by the board, goes the same way.
         """
-        self._nl_cache = None  # cache rebuilt from disk → re-render on next get
+        self._mark_bulk_mutation()  # cache rebuilt from disk
         messages = store.load_records(self._history_path)
         start = self._dynamic_start_index
         if not 0 < start <= len(messages):

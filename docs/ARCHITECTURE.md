@@ -151,7 +151,7 @@ agent_cli/
 │   └── anthropic.py         `AnthropicProvider` — Anthropic Messages API
 ├── context/                 컨텍스트·세션 영속화 (docs/context-compaction/DESIGN.md)
 │   ├── __init__.py          `ContextManager`·`is_context_overflow` 재수출
-│   ├── manager.py           `ContextManager` — history.jsonl·인메모리 캐시·예산 압축·서버 실측 reconcile·여러 스레드의 쓰기와 읽기(재진입 락 하나, `commit_atomic`)
+│   ├── manager.py           `ContextManager` — history.jsonl·인메모리 캐시·예산 압축(요약 동안 락을 놓는 세 단계)·서버 실측 reconcile·여러 스레드의 쓰기와 읽기(재진입 락 하나, `commit_atomic`)
 │   ├── render.py            record → LLM 메시지 렌더, 예산 추정, 압축 요약 입력 (무상태)
 │   ├── store.py             세션 영속화 디스크 I/O primitive(history 추가·compaction.json·fork)
 │   ├── exchanges.py         history 의 사용자 요청↔답 쌍 — 세션 목록·resume 의 요약(방언 알림 접두를 거른다)
@@ -601,7 +601,7 @@ assistant 레코드를 읽는 곳은 `session/records.py::iter_record_ops` 하�
   1. 압축이 꺼져 있거나 요약기가 없으면 `_evict_fifo(target)`
   2. 그 밖에는 압축 — 가장 오래된 절반을 축출하고 한 번의 LLM 호출로 요약한다(이전 요약과 재귀 병합). 요약 호출의 모양은 경계 모양(본 호출 요청을
      마지막 축출 메시지까지 자르고 지침을 붙임), 실패하거나 창을 넘으면 전사 모양으로 한 번 (`prompts/compaction.py`).
-     결과는 `[system][summary][file_list][retained]` 로 다시 짜이고 `compaction.json` 에 원자 저장된다.
+     결과는 `[system][summary][file_list][retained]` 로 다시 짜이고 `compaction.json` 에 원자 저장된다. 요약 호출 동안은 ctx 락을 놓는다(아래 "압축의 세 단계").
   3. 그래도 목표치를 넘거나 요약이 실패(`CompactionError`)하면 `_evict_fifo(target)`
   호출이 성공하면 `ctx.reconcile_actual_tokens(usage.total_input_tokens, …)` 가 캐시 추정을 서버 실측에 다시 맞춘다(바이트당 토큰 비율).
 - **flow 0 (창에 닿은 절단)** — 출력이 요청 클램프(`max_tokens = min(등록 출력 상한, 창 − 프롬프트 추정 − 512)`, 하한 1024)에 닿아 `length` 로 끝났고 `classify_output_cap` 이
@@ -619,6 +619,40 @@ provider.call() → 예외
          → ctx.force_fit(target, actual_tokens=actual): 압축 → 부족하면 비율 축출 → 아무것도 안 줄면 가장 오래된 1개
          → 줄었으면 재요청, 앵커만 남았으면 실패
 ```
+
+#### 압축의 세 단계
+
+`_compact` 는 모델 호출(매체 설명·요약) 동안 ctx 락을 놓는다 — 그동안 같은 ctx 의 `add`·읽기·fork 는 기다리지 않는다. 그래서 입구 셋
+(`ensure_within`·`compact_now`·`force_fit`)은 `_locked` 를 달지 않고 단계마다 락을 잡는다.
+
+1. **락 안 — 나누기**: `_split_for_compaction` 으로 내보낼 레코드를 고르고, 그 동일성과 마지막 history 서수를 적고, 진행 중 표시
+   `_compacting` 을 세운다. 이미 서 있으면 아무것도 하지 않는다 — 컨텍스트 하나에 요약은 한 번에 하나다. 기다리지 않고 건너뛴다:
+   `ensure_within`·`force_fit` 은 FIFO 로 이어 가고, `compact_now` 는 오류 결과(`another compaction is in progress`)를 돌려준다.
+2. **락 없이 — 요약**: 압축 진행 알림(`render_compaction_progress`), 매체 설명, 요약 호출(경계 모양 → 전사 모양). 요약 입력을 짓는 짧은
+   구간만 락을 잡는다(그때의 캐시로 짓는다).
+3. **락 안 — 다시 읽고 커밋**: **그때의** 캐시에서 내보낸 레코드 가운데 아직 있는 것만 빼고 나머지를 지금 순서 그대로 둔다 — 1단계의
+   목록을 다시 붙이지 않는다. 그래서 커밋이 빼는 레코드는 모두 요약 입력에 있었다(입력은 2단계에서 그때의 캐시로 짓고, 빠진 레코드는
+   다시 생기지 않는다). `_dynamic_start_index` 는 뒤로 가지 않는다. 요약·목록·서수·`compaction.json` 을 같은 구간에서 바꾼다.
+   이 압축의 전·후 토큰도 여기서 센다 — 전은 1단계의 토큰에서 그 사이 캐시를 떠난 레코드를, 후는 커밋 뒤의 토큰에서 그 사이 붙은
+   레코드를 뺀다. `/compact` 의 결과·컨텍스트 뷰·압축 기록(turns.jsonl)·진행 알림이 이 수를 쓴다(다른 스레드가 한 일을 압축의 몫으로 세지 않는다).
+
+2단계 동안 바뀐 것과 3단계가 하는 일:
+
+| 2단계 동안 | 3단계 |
+|---|---|
+| 다른 스레드의 `add`·`commit_atomic`(재시작 기록 포함) | 남는 레코드 뒤에 그 순서로 남는다 |
+| FIFO·`force_fit`·fold 가 레코드를 뺐다 | 빠진 채 커밋한다. 내보낼 레코드였으면 요약이 이미 봤고, 남길 레코드였으면 되살리지 않는다 |
+| 매체 칸 적기(`record_on_media` — 설명·막힘) | 레코드가 제자리에서 고쳐지므로 그대로 커밋한다. 매체 목록은 고친 칸으로 짓는다 |
+| 다른 압축의 커밋 | 일어나지 않는다 — 진행 중 표시가 1단계부터 3단계 끝까지 서 있어 요약은 늘 직전 요약 위에 쌓인다 |
+| 요약 실패·정지(공급자 예외) | 3단계가 없다. 캐시는 그 사이의 다른 변형만 받은 채이고 `compaction.json` 은 그대로다 |
+
+- **예방 FIFO 미루기**: 다른 스레드의 요약이 진행 중이면 `ensure_within` 의 FIFO 는 진짜 한계 `목표치 ÷ compaction_ratio` 까지만 버린다 —
+  목표치까지 버리면 곧 요약될 가장 오래된 레코드가 요약 없이 사라진다. 한계를 넘은 만큼은 버린다. 한계의 근거: 목표치 = `창 × 비율 − F`
+  (F = 시스템 + 꼬리 + 최소 출력 몫)라 `목표치 ÷ 비율 = 창 − F ÷ 비율 ≤ 창 − F` — 한계 안의 캐시로도 요청은 창 안에 최소 출력 몫을 남긴다.
+  비율 1.0(기본)이면 한계가 곧 목표치라 미루는 폭이 없고, 그때 버린 레코드도 진행 중인 커밋을 망치지 않는다(3단계가 다시 읽는다).
+  `force_fit` 은 미루지 않는다(서버가 이미 거절했다). 자기 압축을 마친 스레드에는 진행 중 표시가 없으므로 직렬 경로는 미루지 않는다.
+- **렌더 미러**: 덧붙이기가 아닌 캐시 변형(압축 커밋·FIFO 한 칸·fold·resume 복원·매체 칸 적기)은 모두 `_mark_bulk_mutation` 을 지나
+  렌더 미러(`_nl_cache`)를 버린다 — 다음 `get_messages` 가 처음부터 다시 그린다.
 
 #### 그 밖의 규칙
 
@@ -646,22 +680,25 @@ ContextManager 하나를 여러 스레드가 만진다 — 쓰는 쪽은 그 ctx
 (`get_estimated_tokens`·`last_ordinal`·`last_added_at`)다.
 
 - **락 하나**: 캐시·렌더 미러·history 서수·토큰 추정·압축 상태를 바꾸거나 여럿을 함께 읽는 메서드는 재진입 락 `_lock` 안에서 돈다(`_locked` —
-  `add`·`commit_atomic`·`get_messages`·`get_raw_messages`·`records_since`·`cache_ordinals`·`record_on_media`·`reconcile_actual_tokens`·`ensure_within`·
-  `compact_now`·`force_fit`·`fold_resolved_interventions`·`context_view`·`evicted_records`·`fork_context_to`). history.jsonl 쓰기도 그 안이라 캐시 순서가
-  곧 파일 순서다. 재진입이라 잠긴 메서드끼리 부를 수 있다(압축 → 매체 설명 → `record_on_media`).
-- **값 하나는 락 없이**: 위의 속성과 노브 setter 는 값 하나를 읽거나 바꿀 뿐이라 락을 잡지 않는다 — 압축은 요약 호출 내내 락을 쥐므로(그동안 같은
-  ctx 의 다른 쓰기와 잠긴 읽기는 기다린다) 이벤트 루프가 거기서 기다리면 웹이 멈춘다. 한 걸음 늦은 값은 볼 수 있어도 찢어진 값은 없다.
+  `add`·`commit_atomic`·`get_messages`·`get_raw_messages`·`records_since`·`cache_ordinals`·`record_on_media`·`reconcile_actual_tokens`·
+  `fold_resolved_interventions`·`context_view`·`evicted_records`·`fork_context_to`·`_mark_bulk_mutation`). 압축의 입구 셋(`ensure_within`·`compact_now`·`force_fit`)은
+  단계마다 잡고 요약 호출 동안은 놓는다(위 "압축의 세 단계"). history.jsonl 쓰기도 락 안이라 캐시 순서가 곧 파일 순서다. 재진입이라 잠긴
+  메서드끼리 부를 수 있다(`commit_atomic` → `add`).
+- **값 하나는 락 없이**: 위의 속성과 노브 setter 는 값 하나를 읽거나 바꿀 뿐이라 락을 잡지 않는다 — 락 안에는 세션 파일 쓰기(덧붙이기,
+  `record_on_media` 의 다시 쓰기)가 있어 이벤트 루프가 거기서 기다리면 웹이 멈춘다. 한 걸음 늦은 값은 볼 수 있어도 찢어진 값은 없다.
 - **행동과 관찰은 한 덩어리**: `dispatch._append_observation` 은 assistant 레코드와 그 관찰을 `commit_atomic` 한 번으로 붙인다 — 사이에 다른 스레드의
   레코드가 끼지 않고, 읽는 쪽은 짝 없는 행동을 보지 않는다. 혼자 서는 레코드(질의·종결·중단 기록)는 `add` 다.
+- **레코드는 저마다 다른 객체**: `add`·`commit_atomic` 에 넘기는 레코드는 하나하나 다른 dict 다 — 이미 붙인 것을 다시 붙이지 않는다. 압축 커밋은
+  요약하는 동안 캐시가 바뀌어 자리로는 가릴 수 없으므로 내보낼 레코드를 동일성으로 가린다 — 같은 객체가 두 자리에 있으면 남길 자리까지 빠진다.
 - **fork**: `fork_context_to` 의 복사가 락 안이라 history.jsonl 과 compaction.json 이 한 시점의 것이고, 부모가 덧붙이던 줄의 반쪽을 가져가지 않는다.
 - **파일 덧붙이기**: `fsio.append_line` 은 같은 파일로의 덧붙이기를 **프로세스 안에서** 차례로 한다 — 경로(`abspath` 후 `casefold`)를 해시해 락
   64개 중 하나에 걸고, 여는 것부터 닫는 것까지를 그 안에서 한다. `O_APPEND` 한 번 쓰기가 원자적이지 않은 WSL 의 `/mnt/<드라이브>`·Windows 에서
   여러 스레드의 줄이 섞이거나 사라지지 않게(깨진 줄은 `load_records` 가 소리 없이 버린다). 프로세스 사이는 막지 않는다 — 세션 하나는
   프로세스 하나다. history.jsonl·turns.jsonl·failures.jsonl·verbose.jsonl·concurrency.jsonl·scopes.jsonl 이 이 길로 쓴다.
 - **락 순서**: 부수효과 관문(§6.7) → ctx `_lock` → 렌더러 `_lock` → `fsio` 덧붙이기 락. 앞의 것을 쥔 채 뒤의 것을 잡을 수는 있어도 거꾸로는 없다.
-  관문 구간은 ContextManager 를 만지지 않는다(도구는 `RunContext` 만 받고 관찰은 놓은 뒤 기록한다). ctx 락 안에서 부르는 것 — 렌더러(압축 진행·
-  모델 시점·매체 표시·현재 스코프), turns.jsonl 기록, 요약·설명 호출, 압축 핀의 열린 요청 조회(`Ledger.pin_ids` → 레지스트리 `_cv`) — 은 어느 것도
-  자기 락을 쥔 채 ctx 의 잠긴 메서드를 부르지 않는다. 렌더러는 자기 락을 놓은 뒤에 ctx 를 읽고(`prompt_scope_info`·`_finalize_prompt_scope` 는 값
+  관문 구간은 ContextManager 를 만지지 않는다(도구는 `RunContext` 만 받고 관찰은 놓은 뒤 기록한다). ctx 락 안에서 부르는 것 — 렌더러(모델 시점·
+  매체 표시·현재 스코프), 압축 핀의 열린 요청 조회(`Ledger.pin_ids` → 레지스트리 `_cv`) — 은 어느 것도 자기 락을 쥔 채 ctx 의 잠긴 메서드를
+  부르지 않는다. 요약·설명 호출, 압축 진행 알림, 압축의 turns.jsonl 기록은 ctx 락 밖이다. 렌더러는 자기 락을 놓은 뒤에 ctx 를 읽고(`prompt_scope_info`·`_finalize_prompt_scope` 는 값
   하나, `replay_from_history` 는 락 밖), 레지스트리는 `_cv` 안에서 값 하나만 읽는다. `fsio` 락 안에는 열기·쓰기·닫기(실패 때 `mkdir`)뿐이다.
 
 #### 세션 파일 구조 (`session/store.py`)

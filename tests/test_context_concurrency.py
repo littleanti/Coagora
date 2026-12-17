@@ -140,22 +140,24 @@ def _blocking_first_append(monkeypatch):
 
 
 #: ctx 락 안에서 도는 메서드와 그것을 부르는 인자 — 상태를 바꾸거나 여럿을 함께 읽는 것 전부(`manager._locked`).
+#: 압축의 입구 셋(``ensure_within``·``compact_now``·``force_fit``)은 여기 없다 — 요약 호출 동안 락을 놓으려고 단계마다
+#: 잡는다(tests/test_context_compaction_barrier.py).
 _LOCKED_CALLS = {
     "add": lambda c, d: c.add({"role": "user", "content": "x"}),
-    "commit_atomic": lambda c, d: c.commit_atomic([{"role": "user", "content": "x"}]),
+    "commit_atomic": lambda c, d: c.commit_atomic(
+        [{"role": "user", "content": "x"}, {"role": "user", "content": "y"}]
+    ),
     "get_messages": lambda c, d: c.get_messages(),
     "get_raw_messages": lambda c, d: c.get_raw_messages(),
     "records_since": lambda c, d: c.records_since(0),
     "cache_ordinals": lambda c, d: c.cache_ordinals(),
     "record_on_media": lambda c, d: c.record_on_media("description", {}),
     "reconcile_actual_tokens": lambda c, d: c.reconcile_actual_tokens(100),
-    "ensure_within": lambda c, d: c.ensure_within(10**9),
-    "compact_now": lambda c, d: c.compact_now(),
-    "force_fit": lambda c, d: c.force_fit(10**9),
     "fold_resolved_interventions": lambda c, d: c.fold_resolved_interventions(),
     "context_view": lambda c, d: c.context_view(),
     "evicted_records": lambda c, d: c.evicted_records(),
     "fork_context_to": lambda c, d: c.fork_context_to(d / "child"),
+    "_mark_bulk_mutation": lambda c, d: c._mark_bulk_mutation(),
 }
 
 
@@ -170,8 +172,21 @@ def test_every_state_method_takes_the_ctx_lock(ctx, tmp_path, name):
     assert spy.holds == 1, name
 
 
+def test_the_list_is_exactly_the_locked_methods():
+    """위 목록 = ``_locked`` 를 단 메서드 전부. 락 없이 새로 넣은 상태 메서드를 목록에 적으면, 또는 락을 달고 목록에
+    빠뜨리면 여기서 드러난다(목록에 없는 메서드는 위 검사가 부르지 않는다). ``_locked`` 가 감싼 함수는 모두 같은 코드
+    객체를 공유한다 — 그것으로 가린다."""
+    wrapper = manager_mod._locked(lambda self: None).__code__
+    decorated = {
+        name
+        for name, f in vars(ContextManager).items()
+        if getattr(f, "__code__", None) is wrapper
+    }
+    assert decorated == set(_LOCKED_CALLS)
+
+
 def test_a_locked_method_may_call_another_on_the_same_thread(ctx):
-    """락은 재진입이다 — ``commit_atomic`` 은 쥔 채로 ``add`` 를 부른다(압축 → ``record_on_media`` 도 같다). 재진입이
+    """락은 재진입이다 — ``commit_atomic`` 은 쥔 채로 ``add`` 를 부른다. 재진입이
     아닌 락이면 같은 스레드가 자기를 기다려 멈춘다 — 그 모양을 멈춘 채 두지 않고 시한 안에 실패로 드러낸다."""
     t = threading.Thread(
         target=ctx.commit_atomic,
