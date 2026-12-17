@@ -148,6 +148,8 @@ def confirm_dangerous(
         ),
         owner=owner,
         stopped=stopped,
+        # 도구 경로는 런의 턴을 받지 않는다(`RunContext` 에 없다) — 턴 없는 확인 줄
+        origin_turn="",
         command=cmd,
         danger_spans=_danger_spans(cmd),
     )

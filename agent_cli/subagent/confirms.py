@@ -29,8 +29,11 @@ class ConfirmsMixin:
         """열린 확인 — 연 순서."""
         return [r.meta for r in self._post.open_confirms()]
 
-    def ask_confirm(self, c: Confirm, *, stopped, wait_input) -> Decision:
+    def ask_confirm(
+        self, c: Confirm, *, stopped, wait_input, origin_turn: str = ""
+    ) -> Decision:
         """확인 ``c`` 를 열고 답이나 정지가 올 때까지 이 스레드에서 기다린다 — 답(`Decision`) 또는 ``STOPPED``.
+        ``origin_turn`` 은 묻는 런의 턴(F7) — 확인 줄에 적힌다(`PostOffice.open_confirm`).
 
         표면은 둘이다: 터미널의 확인 줄(`Renderer.confirm_line`)과 웹 트레이의 목록(`open_confirms`). 깨우는 것은
         답(`answer_confirm` 이 조건변수를 깨운다)과 ``stopped()`` — 그 런의 정지이고, 세션 종료도 정지를 세운다.
@@ -44,7 +47,9 @@ class ConfirmsMixin:
         c.provenance = renderer.prompt_meta()
         try:
             with effect_lock.released():
-                self._post.open_confirm(c.id, c.asker, c.title, meta=c)
+                self._post.open_confirm(
+                    c.id, c.asker, c.title, meta=c, origin_turn=origin_turn
+                )
                 renderer.confirm_line(self.confirm_label(c), c)
                 self._notify_confirms()
                 try:

@@ -470,6 +470,7 @@ class TestAuditFixes:
                 confirm.safety_choices("once", "always"),
                 owner="main",
                 stopped=lambda: stack._uv.should_exit,
+                origin_turn="",
             ),
             daemon=True,
         )

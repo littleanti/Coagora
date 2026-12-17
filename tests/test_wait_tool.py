@@ -99,7 +99,7 @@ class _DecidedMailbox(Mailbox):
     우편 창 — 대기 줄·체크인이 받아들일 때의 값 하나에서 나오는지 본다(5c-1 4b). 기다림은 곧 메일로 깬다."""
 
     def __init__(self, on: WaitingOn):
-        super().__init__(None, "main", take=list)
+        super().__init__(None, "main", take=lambda origin_turn: [])
         self._on = on
         self.checkin_ids: list = []
 
@@ -119,7 +119,7 @@ class _DecidedMailbox(Mailbox):
     def arm_checkin(self, ids):
         self.checkin_ids.append(("arm", ids))
 
-    def wait(self, *, stop_event, still_waiting):
+    def wait(self, *, origin_turn, stop_event, still_waiting):
         return "mail"
 
 
@@ -556,11 +556,11 @@ class TestAlreadyArrived:
         from agent_cli.wake import Mailbox
 
         reg = self._registry(tmp_path)
-        assert Mailbox(get_agent_registry(), "main").arrivals() == ()
+        assert Mailbox(get_agent_registry(), "main").arrivals("") == ()
         self._monitor_mail(reg)
         assert reg.arrived_for("main", waking_only=False, words=False) == 1 and Mailbox(
             get_agent_registry(), "main"
-        ).arrivals() == ("notice",)
+        ).arrivals("") == ("notice",)
         # 종전의 "a reply to you not yet delivered" 는 없다 — 도착분은 깨울 것이 아니다
         assert Mailbox(get_agent_registry(), "main").wake_sources() == []
         assert reg.arrived_for("agent:nobody", waking_only=False, words=True) == 0

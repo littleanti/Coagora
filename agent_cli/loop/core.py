@@ -757,7 +757,7 @@ class AgentLoop:
         **어떻게 넣을지**는 여기다 — 큐 항목은 명령 라우팅 또는 조종 메시지(`_inject_message`),
         레지스트리 회신은 빚·장부·레코드(`_inject_mail`), 받은편지함 항목은 사람 요청 또는
         관찰(`_inject_item`). 종전엔 포트 유무로 세 메서드가 각자 판정했다."""
-        self._absorb(self._config.kind.intake())
+        self._absorb(self._config.kind.intake(self._config.origin_turn))
 
     def _absorb(self, items: list[dict]) -> None:
         """흡수 항목들을 넣는다 — 턴 경계(`_intake`)와 메일이 연 런의 시작(`_setup`)이 같은 길."""

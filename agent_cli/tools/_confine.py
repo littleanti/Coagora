@@ -773,6 +773,8 @@ def guard(
         ),
         owner=owner,
         stopped=stopped,
+        # 도구 경로는 런의 턴을 받지 않는다(`RunContext` 에 없다) — 턴 없는 확인 줄
+        origin_turn="",
         command=command,
         danger_spans=danger_spans,
     )

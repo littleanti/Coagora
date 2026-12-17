@@ -571,6 +571,7 @@ class TestInjectedMessageImages:
                     inbox=queue_inbox(lambda: items.pop(0) if items else None)
                 )
             ),
+            origin_turn="",
         )
 
         class _Stub:

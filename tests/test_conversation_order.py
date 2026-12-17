@@ -37,8 +37,8 @@ class LandingOffice(PostOffice):
         super()._deliver(env)
         self.landed.append(env.dst)
 
-    def ask(self, qid, asker, target, text, *, meta=None):
-        row = super().ask(qid, asker, target, text, meta=meta)
+    def ask(self, qid, asker, target, text, **kw):
+        row = super().ask(qid, asker, target, text, **kw)
         self.landed.append(f"question:{asker}")
         return row
 

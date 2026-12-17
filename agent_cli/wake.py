@@ -472,9 +472,10 @@ def mail_record(mail: dict) -> dict:
 
 
 def _private_inbox(owner: str):
-    """private 주소의 메일함을 턴 경계에 흡수하는 함수 — 메일함 포트의 ``take`` (v10.84.0)."""
+    """private 주소의 메일함을 턴 경계에 흡수하는 함수 — 메일함 포트의 ``take`` (v10.84.0). 상자는 런 하나의 것이라
+    턴(``origin_turn``)을 보지 않는다(`Mailbox`)."""
 
-    def absorb() -> list[dict]:
+    def absorb(origin_turn: str) -> list[dict]:
         reg = get_agent_registry()
         if reg is None:
             return []
@@ -510,7 +511,10 @@ class Mailbox:
     ``registry`` 는 None 일 수 있다(레지스트리 없는 세션) — 그때 각 메서드는 레지스트리가 없을
     때 엔진이 하던 값을 돌려준다(0·[]·None·"nothing"·아무것도 안 함). 그래서 포트 값은 언제나
     Mailbox 다: 미연결이 아니라 "연결됐고 저쪽에 아무도 없음". 종류가 포트를 만들 때 한 번
-    정해진다. ``take`` 는 턴 경계에 흡수할 받은편지함 — 있는 루프(에이전트·private)만 준다.
+    정해진다. ``take`` 는 턴 경계에 흡수할 받은편지함 ``(origin_turn) -> 항목들`` — 있는 루프(main·에이전트·private)만
+    준다. ``origin_turn`` 은 지금 런의 턴(F7)이다: 턴은 main 의 상자만 가르므로 main 의 것(`AgentRegistry.absorb_main`)만
+    그 턴에 가는 것을 고르고, 런 하나의 주소인 상자(에이전트·private·스킬)는 받고 보지 않는다. 도착 조회·제자리 대기도
+    같은 턴으로 묻는다.
     ``wait_input`` 은 ``(timeout) -> bool`` — 사람 입력이 도착했는가(꺼내지 않는다). main 만
     준다: 기다리는 회신을 둔 제자리 대기(`wait`)를 사람의 말이 깨운다 (v10.141.0) — 기다리는 **도중** 온 사람의
     말은 그것이 맡는다(줄 선 명령은 그 자리에서 라우팅하고 깨우지 않는다, run 의 터미널 줄은 거기서만 읽힌다).
@@ -534,31 +538,37 @@ class Mailbox:
         """턴 경계에 흡수할 받은편지함이 있는가."""
         return self._take is not None
 
-    def take(self) -> list:
-        """받은편지함을 비워 흡수 항목으로 — ``has_inbox`` 일 때만 부른다."""
-        return self._take()
+    def take(self, origin_turn: str) -> list:
+        """받은편지함을 비워 흡수 항목으로 — ``has_inbox`` 일 때만 부른다. ``origin_turn`` 은 지금 런의 턴."""
+        return self._take(origin_turn)
 
-    def arrivals(self) -> tuple[str, ...]:
+    def arrivals(self, origin_turn: str) -> tuple[str, ...]:
         """이 주소 앞에 **이미 도착해 다음 턴 경계에 배달될** 깨우는 봉투가 무엇인지 — 도착 순서로 봉투마다
         ``"user"``(사람의 말)·``"schedule:<이름>"``(예약 발화, 이름은 label 이나 id)·``"notice"``(그 밖 — 회신·요청·
         통지·하니스 알림). `wait` 의 둘째 판정(v10.66.2): 깨울 것이 "아직 돌고 있는 것" 이라면 이건 "끝나서 와 있는
         것"(모니터가 `wait` 보다 먼저 발화한 벤치 사례) — 비지 않았으면 `wait` 는 거부되고 런이 이어져 그것을 바로
         받는다. 깨우는 봉투만 본다(5b) — 깨우지 않는 봉투("Stop everything" 의 정지 회신)는 다음에 깰 때 함께 읽힌다.
         사람의 말도 깨우는 봉투다 — main·에이전트가 같다(5b A-4). 들어올 때 명령으로 표시된 말은 세지 않는다(5b-3 —
-        하니스가 실행하고 모델에게 가지 않는다). 글은 `loop.wait_sentences` 가 짓는다."""
+        하니스가 실행하고 모델에게 가지 않는다). 글은 `loop.wait_sentences` 가 짓는다. ``origin_turn`` 의 런이 받을 것만
+        본다 — 남의 턴에 갈 것은 이 런을 붙잡지 않는다."""
         if self._registry is None:
             return ()
-        envs = self._registry.arrivals_for(self.owner, waking_only=True, words=True)
+        envs = self._registry.arrivals_for(
+            self.owner, waking_only=True, words=True, origin_turn=origin_turn
+        )
         return tuple(_arrival_kind(e) for e in envs if not _is_queued_command(e))
 
-    def _mail_arrived_while_waiting(self) -> int:
+    def _mail_arrived_while_waiting(self, origin_turn: str) -> int:
         """제자리 대기를 "mail" 로 깨우는 도착분 — `arrived` 와 같되, 사람 입력을 기다리는 루프(``wait_input``,
         main)면 사람의 말은 빼고 센다: 기다리는 도중 온 사람의 말은 ``wait_input`` 이 맡는다(명령은 그 자리에서
-        라우팅하고 깨우지 않는다 — 세면 줄 선 명령이 기다림을 깨운다)."""
+        라우팅하고 깨우지 않는다 — 세면 줄 선 명령이 기다림을 깨운다). ``origin_turn`` 의 런이 받을 것만 센다."""
         if self._registry is None:
             return 0
         return self._registry.arrived_for(
-            self.owner, waking_only=True, words=self._wait_input is None
+            self.owner,
+            waking_only=True,
+            words=self._wait_input is None,
+            origin_turn=origin_turn,
         )
 
     def wake_sources(self) -> list[str]:
@@ -581,13 +591,14 @@ class Mailbox:
         if self._registry is not None:
             self._registry.arm_checkin(self.owner, ids)
 
-    def wait(self, *, stop_event, still_waiting) -> str:
+    def wait(self, *, origin_turn: str, stop_event, still_waiting) -> str:
         """메일함에 통지가 오거나 사람 입력이 도착할 때까지 막는다 — 깬 이유를 돌려준다
-        (`AgentRegistry.wait_mail`). 레지스트리가 없으면 기다릴 메일함이 없다. 세션 종료도 정지다(``"stopped"``)."""
+        (`AgentRegistry.wait_mail`). 레지스트리가 없으면 기다릴 메일함이 없다. 세션 종료도 정지다(``"stopped"``).
+        메일로는 ``origin_turn`` 의 런이 받을 것만 깨운다(`_mail_arrived_while_waiting`)."""
         if self._registry is None:
             return "nothing"
         return self._registry.wait_mail(
-            arrived=self._mail_arrived_while_waiting,
+            arrived=lambda: self._mail_arrived_while_waiting(origin_turn),
             stop_event=stop_event,
             still_waiting=still_waiting,
             wait_input=self._wait_input,

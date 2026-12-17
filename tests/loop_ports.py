@@ -36,15 +36,21 @@ def make_ports(**overrides: Any) -> LoopPorts:
     inbox = overrides.pop("inbox", None)
     base.update(overrides)
     reg = base["agent_registry"]
+    take = None
     if base["owner"] == "main" and callable(getattr(type(reg), "absorb_main", None)):
-        # 프로덕션 main 처럼: 턴 경계가 main 상자를 흡수한다(`absorb_main` — 도착 순서). 테스트가 따로
-        # 주는 사람의 말(``inbox``)은 그 앞에 선다.
+        # 프로덕션 main 처럼: 턴 경계가 main 상자에서 이 런의 턴에 가는 것을 흡수한다(`absorb_main` — 도착 순서).
+        # 테스트가 따로 주는 사람의 말(``inbox``)은 그 앞에 선다.
         words = inbox
-        inbox = lambda: (words() if words else []) + reg.absorb_main()
+        take = lambda origin_turn: (
+            (words() if words else []) + reg.absorb_main(origin_turn)
+        )
+    elif inbox is not None:
+        # 테스트의 받은편지함은 런 하나의 것이다 — 턴을 보지 않는다(`Mailbox`)
+        take = lambda origin_turn: inbox()
     if "mailbox" not in base:
         # 프로덕션 빌더처럼: 포트를 만들 때의 슬롯 레지스트리. ``inbox`` 는 받은편지함(`take`)
         # — 주면 상주·private 처럼 깨울 수 있는 루프가 된다.
-        base["mailbox"] = Mailbox(get_agent_registry(), base["owner"], take=inbox)
+        base["mailbox"] = Mailbox(get_agent_registry(), base["owner"], take=take)
     return LoopPorts(**base)
 
 

@@ -153,7 +153,7 @@ class _Questions:
     def __init__(self):
         self.asked: list[str] = []
 
-    def ask(self, text):
+    def ask(self, text, *, origin_turn=""):
         self.asked.append(text)
         return f"q-{len(self.asked)}", ""
 

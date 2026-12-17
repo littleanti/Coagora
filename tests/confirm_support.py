@@ -28,7 +28,15 @@ def answer_confirms(monkeypatch, *answers):
     asked: list[Asked] = []
 
     def ask_person(
-        title, detail, choices, *, owner, stopped, command=None, danger_spans=None
+        title,
+        detail,
+        choices,
+        *,
+        owner,
+        stopped,
+        origin_turn,
+        command=None,
+        danger_spans=None,
     ):
         asked.append(
             Asked(title, detail, choices, owner, command, list(danger_spans or []))

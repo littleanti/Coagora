@@ -605,7 +605,7 @@ class TestQuestionPath:
         assert page.locator("#attach-strip .attach-msg").count() == 0
 
     def _main_question(self, stack, page, reg):
-        qid, err = reg.question_port(None).ask("which language?")
+        qid, err = reg.question_port(None).ask("which language?", origin_turn="")
         assert not err
         stack.emit_ready()
         page.goto(stack.url)
@@ -635,7 +635,9 @@ class TestQuestionPath:
 
     def test_a_skill_runs_question_is_labelled_skill(self, stack, page, live_registry):
         reg, _ = live_registry
-        qid, _ = reg.question_port(address="skill:s-1", name="demo").ask("which name?")
+        qid, _ = reg.question_port(address="skill:s-1", name="demo").ask(
+            "which name?", origin_turn=""
+        )
         stack.emit_ready()
         page.goto(stack.url)
         label = f'#ask-tray .ask-item[data-qid="{qid}"] .ask-q'

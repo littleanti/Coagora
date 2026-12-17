@@ -593,6 +593,25 @@ class TestWebMain:
         assert "Stopped by the user after 6 turns without new results." in result.error
         assert provider.call.call_count == 7
 
+    def test_the_question_carries_the_run_turn(self, web, caps, tmp_path, monkeypatch):
+        """확인은 런의 턴을 든다(F7 — 확인 줄에 적혀 카드가 어느 턴의 것인지 말한다)."""
+        asked = MagicMock(return_value=("c-1", confirm.Decision(confirm.STOPPED)))
+        monkeypatch.setattr(confirm, "ask_person", asked)
+        provider = MagicMock()
+        provider.call.side_effect = [_shell(i) for i in range(1, 8)] + [_complete()]
+        run_loop(
+            ports=_main_ports(MainInput()),
+            query="count",
+            provider=provider,
+            capabilities=caps,
+            model="m",
+            ctx=ContextManager(session_dir=tmp_path / "s"),
+            max_turns=20,
+            graceful_interrupt=True,
+            origin_turn="t-6",
+        )
+        assert asked.call_args.kwargs["origin_turn"] == "t-6"
+
 
 class TestNotAsked:
     def _run(self, caps, tmp_path, *, ports, n=8):
@@ -759,6 +778,7 @@ class TestAutoApproveDoesNotSkipThePause:
             ),
             owner="main",
             stopped=None,
+            origin_turn="",
         )
         viewer.join(5)
         assert decision.action == confirm.DENY and seen["item"]["title"] == "pause?"

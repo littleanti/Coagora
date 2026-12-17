@@ -400,6 +400,15 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
   - `set_media_viewers` 는 컨텍스트에 하나 — 병렬 턴이 같은 도구 목록을 쓴다는 전제.
   - 목록에서 뺀 것: 접기와 커밋이 한 단위가 아니라는 항목(행동·관찰은 F4 부터 `commit_atomic`; 실제 위험은 남의 턴 레코드를 접는 것이었고 턴 기준 접기로 고쳤다), `record_restart` 의 틈(부팅 때와 상주 에이전트를 되살릴 때, 컨텍스트를 만든 직후 루프 전에만 돈다 — 동시에 쓰는 쪽이 없다).
   - 미룬 것: 계측 owner = 턴 id 와 C8(`+pt.13`), F6 의 남은 라우팅(`+pt.12`), `reconcile_actual_tokens`·감사 구간·`_run_from`(`+pt.13`), 병렬일 때 턴 밖 `/compact` 의 요약기(`+pt.13` 에서 명령을 턴 안으로), 레코드 앞에 그리는 카드의 `next_ordinal`(F8).
+- **`+pt.12` 에서 정한 것** (권고안):
+  - 턴 장부는 `PostOffice` 가 우편과 같은 락 아래에 든다(턴 → 소유자, 소유자 → 열린 턴 하나). 턴을 여는 곳은 `next_turn` 하나 — 어느 열린 턴에도 가지 않는 첫 깨우는 봉투가 그 소유자의 턴을 연다. `close_turn` 은 장부 줄이나 줄 선 봉투가 더는 가리키지 않는 끝난 턴을 잊는다. `agent_cli/turns.py` 의 `TurnRegistry(post, addr, *, max_concurrent)` 가 그 위에 열기·닫기·목록과 상한을 얹는다. 설계의 대기 목록·드레인·"대기 턴을 dropped 로 닫기" 는 두지 않았다 — 대기 중인 턴은 상자에 줄 선 봉투 그대로라 잃을 곳이 없고, 종료 처리는 연결(`+pt.13`)의 일이다.
+  - 소유자: 봉투의 `origin_turn` 이 있으면 그 턴의 소유자, 없으면 새 머리 `Envelope.turn_owner`(만드는 쪽이 채운다 — `MainInput.enqueue` 는 접속이 있으면 `conn_id`(D4), 없으면 사람 주소, 예약 발화는 빈 값; 창구는 주소를 해석하지 않는다), 둘 다 없으면 `SYSTEM`. 시스템 턴도 상한에 센다.
+  - D2·D2-b: 소유자의 다음 말은 그의 열린 턴이 흡수하고 다른 소유자의 말은 새 턴을 연다. 끝난 턴 앞의 회신은 그 소유자의 열린 턴이, 없으면 그 회신이 다음 턴을 연다. 무소유 우편(모니터·예약 발화·사망 통지·턴 없는 요청의 회신·요청 줄이 사라진 회신)은 시스템 턴.
+  - F6 의 턴 필터는 술어(`take_all/arrivals/count(where=)`)로 바꿨다 — 같은 일을 하는 장치를 둘 두지 않는다. 설계의 `absorb(addr, owner=)` 대신 `absorb(addr, origin_turn=)`(소유자당 열린 턴이 하나라 같은 뜻). 흡수(`kind.intake`)·도착(`arrivals`)·`wait` 의 깨움은 런의 턴 기준이고, 턴은 main 상자만 가른다.
+  - 사람의 질문 답은 질문 줄의 턴으로 간다. 질문·확인 줄은 `origin_turn` 을 적고, 엔진의 `ask` 와 StaleGuard 확인이 런의 턴을 넘긴다. 질문 중복 접기는 턴마다. `confirm.ask_person`·`QuestionPort.ask` 의 `origin_turn` 은 필수 인자다 — 도구 경로의 확인(`shell`·`_confine`)은 지금 `origin_turn=""` 를 명시하고, C8(`+pt.13`)에서 confirm owner 와 함께 런의 턴으로 바꾼다(빠뜨린 곳이 시그니처로 드러난다).
+  - 이름: `Envelope.turn`·`Row.turn` → `origin_turn`, `_to_turn` → `_with_origin_turn`(F6 항목의 옛 이름).
+  - 기록 없는 턴의 번호는 재개 뒤 다시 나올 수 있다 — 봉투·장부 줄은 저장되지 않아 가리키는 것이 없다(테스트로 고정). 턴 id 를 다른 파일(예: `concurrency.jsonl`)에 적게 되면 다시 정한다.
+- **`+pt.13` 이 연결할 것** (`+pt.12` 구현 담당이 정리): 펌프가 `TurnRegistry` 로 턴을 열고 런에 `Start.origin_turn` 을 넣고 `finally` 에서 닫기, 꺼낸 봉투를 런에, 대기열 갱신 알림; `post.idle("main")` 을 읽는 곳의 턴별 의미; `end_run("main")` 이 그 턴의 줄만 닫기; `accept_wait`·`wake_sources`·`WakeFacts`·체크인(C8 owner = 턴 id), 소유자별 `wait_input`, 명령을 턴 안으로, 정지 이벤트; 도구 확인과 `RunContext` 가 턴을 들기(C8).
 
 ### F8 — 턴 화면·턴 단위 정지
 

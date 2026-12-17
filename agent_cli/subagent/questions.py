@@ -96,9 +96,10 @@ class QuestionsMixin:
         return QuestionPort(self, key, address=address, name=name)
 
     def register_question(
-        self, asker: str, text: str, *, name: str = ""
+        self, asker: str, text: str, *, name: str = "", origin_turn: str = ""
     ) -> tuple[str, str]:
         """사람에게 질문 등록 — ``(id, err)``. 아무것도 블록하지 않는다. ``asker`` 는 에이전트 키 또는 ``"main"``(6b).
+        ``origin_turn`` 은 묻는 런의 턴(F7) — 질문 줄에 적혀 답이 그 턴 앞으로 간다(`PostOffice.answer`).
 
         표면은 ❓ 트레이(열린 질문 목록 — `_notify_questions`)와 묻는 쪽의 줄이다(에이전트는 대화 창, main 은 터미널의
         질문 줄). 사람이 답하거나 닫으면 그 봉투가 묻는 쪽에게 간다(`_close_question`)."""
@@ -111,9 +112,15 @@ class QuestionsMixin:
         asked_in = tm.current_item if tm is not None else ""
         with self._cv:
             # 중복 접기 — 같은 묻는 쪽의 같은 글이 **열려 있는 동안**(6b — 누구에게나 한 규칙). ``_op_ask`` 는 루프
-            # 탐지기 앞에서 반환하므로(dispatch.py) 반복을 여기서 접는다. 닫힌 뒤 다시 물으면 새 번호다.
-            for q in self.open_human_questions():
-                if q.asker == asker and q.text == text:
+            # 탐지기 앞에서 반환하므로(dispatch.py) 반복을 여기서 접는다. 닫힌 뒤 다시 물으면 새 번호다. 다른 턴의 같은
+            # 질문은 접지 않는다 — 답은 질문 줄의 턴 하나로 간다(F7)
+            for row in self._post.open_questions():
+                q = row.meta
+                if (
+                    q.asker == asker
+                    and q.text == text
+                    and row.origin_turn == origin_turn
+                ):
                     # 이 런도 물었다 — 런 결과의 알림(`_with_human_notice`)이 이 런에 그 질문을 싣게
                     q.asked_in = asked_in
                     return q.id, ""
@@ -125,7 +132,14 @@ class QuestionsMixin:
                 asked_in=asked_in,
                 name=name,
             )
-            self._post.ask(q.id, asker_address(asker), q.target, text, meta=q)
+            self._post.ask(
+                q.id,
+                asker_address(asker),
+                q.target,
+                text,
+                meta=q,
+                origin_turn=origin_turn,
+            )
             # 질문 줄은 질문을 여는 구간에서 적는다 — 답의 in 이 앞서지 않게 (v10.146.4)
             lines = self._question_line(q)
             self._lines_in_section(lines)

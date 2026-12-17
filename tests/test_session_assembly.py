@@ -497,7 +497,7 @@ class TestOnePostOfficeForReal:
             main = s.wired.pump.deps.main
             to_main(s.reg, {"kind": "job", "output": "job done", "ledger": "none"})
             s.main_input.enqueue(None, "later words")
-            got = main.intake()
+            got = main.intake("")
             assert [next(iter(it)) for it in got] == ["mail", "message"]
             assert got[1]["message"]["text"] == "later words"
             assert (

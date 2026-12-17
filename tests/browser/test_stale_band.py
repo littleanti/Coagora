@@ -78,6 +78,7 @@ class TestStaleBand:
                 ),
                 owner="main",
                 stopped=lambda: stack._uv.should_exit,
+                origin_turn="",
             )
 
         t = threading.Thread(target=worker, daemon=True)
@@ -124,6 +125,7 @@ class TestStaleBand:
                 ),
                 owner="main",
                 stopped=stop.is_set,
+                origin_turn="",
             )
 
         t = threading.Thread(target=worker, daemon=True)

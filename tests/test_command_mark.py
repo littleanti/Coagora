@@ -71,12 +71,12 @@ def test_arrivals_of_main(reg, name, texts, kinds):
     box = _box(reg)
     for text in texts:
         box.enqueue("c1", text, nickname="dj")
-    assert Mailbox(reg, "main").arrivals() == kinds
+    assert Mailbox(reg, "main").arrivals("") == kinds
 
 
 def test_a_schedule_whose_prompt_is_a_command(reg):
     _box(reg).enqueue(None, COMMAND, nickname="nightly", src="schedule:s-1")
-    assert Mailbox(reg, "main").arrivals() == ()  # 5b-3: 종전 ("schedule:s-1",)
+    assert Mailbox(reg, "main").arrivals("") == ()  # 5b-3: 종전 ("schedule:s-1",)
 
 
 def test_a_queued_command_is_live_work(reg):

@@ -264,12 +264,13 @@ class LoopKind:
         main 상자)가 같은 사실을 읽는다."""
         return False
 
-    def intake(self) -> list[dict]:
-        """⑮ 턴 경계에 흡수할 항목 — 종류가 **어디서 받을지** 정하고 엔진이 넣는다.
+    def intake(self, origin_turn: str) -> list[dict]:
+        """⑮ 턴 경계에 흡수할 항목 — 종류가 **어디서 받을지** 정하고 엔진이 넣는다. ``origin_turn`` 은 이 런의 턴
+        (`LoopConfig.origin_turn`, F7 — 받은편지함이 그 턴에 가는 것만 고른다, `Mailbox`).
         모양: ``{"message": 큐 항목}`` · ``{"mail": 레지스트리 회신}`` · ``{"record": 레코드}`` ·
         ``{"user_request": {id, author, text}}``."""
         mailbox = self.ports.mailbox
-        return list(mailbox.take() or []) if mailbox.has_inbox else []
+        return list(mailbox.take(origin_turn) or []) if mailbox.has_inbox else []
 
     def prompt_profile(self) -> PromptProfile:
         """⑨ 프롬프트 윤곽."""
@@ -381,8 +382,9 @@ class PrivateLoop(LoopKind):
         return note
 
     # ── 엔진이 묻는 것 — private 종류 ──
-    def intake(self) -> list[dict]:
-        return list(self.ports.mailbox.take() or [])  # 자기 메일함 → `mail_record`
+    def intake(self, origin_turn: str) -> list[dict]:
+        # 자기 메일함 → `mail_record`
+        return list(self.ports.mailbox.take(origin_turn) or [])
 
     def prompt_profile(self) -> PromptProfile:
         return PromptProfile(

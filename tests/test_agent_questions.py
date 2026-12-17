@@ -562,7 +562,7 @@ class TestQuestionPort:
     def test_main_asks_through_the_same_port(self, mkreg, renderer):
         """main 도 같은 길로 묻는다(6b) — 열린 질문 목록에 서고, 사람이 답하면 main 의 메일로 간다."""
         reg = mkreg()
-        qid, err = reg.question_port(None).ask("이거 해도 되나요?")
+        qid, err = reg.question_port(None).ask("이거 해도 되나요?", origin_turn="")
         assert not err
         assert [(q.id, q.asker) for q in reg.open_human_questions()] == [(qid, "main")]
         assert reg.answer_question(qid, "네", by="user:dj") == ""
@@ -594,7 +594,7 @@ HANGUL = re.compile(r"[가-힣]")
 
 
 def port_ask(reg, key, text):
-    return reg.question_port(key).ask(text)
+    return reg.question_port(key).ask(text, origin_turn="")
 
 
 # ── (가) 가 기댈 표면 ───────────────────────────
@@ -955,7 +955,7 @@ class TestAskToUser:
         reg = mkreg()
         a = spawn_idle(reg)
         reg.get(a).current_author = "main"  # main 이 시킨 일
-        qid, err = reg.question_port(a).ask("사람이 정할 일")
+        qid, err = reg.question_port(a).ask("사람이 정할 일", origin_turn="")
         assert not err
         q = _question(reg, qid)
         assert q.target == "user" and q.to_human
@@ -967,7 +967,7 @@ class TestAskToUser:
         reg = mkreg()
         a = spawn_idle(reg)
         reg.get(a).current_author = "main"
-        qid, _ = reg.question_port(a).ask("버릴까 남길까?")
+        qid, _ = reg.question_port(a).ask("버릴까 남길까?", origin_turn="")
         # main 은 답할 수 없다 — 사람에게 간 질문이다 (§0).
         assert "addressed to the person" in reg.answer_question(qid, "버려", by="main")
         # 아무 뷰어나 답한다 — 답은 asker(에이전트)에게, 주소는 user.
@@ -1031,7 +1031,7 @@ class TestAskToUser:
         class _Port:
             key = "agt-fake"  # 에이전트의 포트 — 자기 주소로 묻는다
 
-            def ask(self, text):
+            def ask(self, text, *, origin_turn=""):
                 seen.append(text)
                 return "q-1", ""
 
@@ -1572,7 +1572,7 @@ class TestUnifiedDebtRules:
             key=b,
             message_handler=lambda to, text, **kw: ("", ""),
             questions=reg.question_port(b),
-            inbox=lambda: reg.absorb_pending(reg.get(b)),
+            inbox=lambda origin_turn: reg.absorb_pending(reg.get(b)),
             peer_roster=None,
             agent_registry=None,
         )
@@ -1639,7 +1639,7 @@ class TestUnifiedDebtRules:
             key=b,
             message_handler=lambda to, text, **kw: ("", ""),
             questions=reg.question_port(b),
-            inbox=lambda: reg.absorb_pending(reg.get(b)),
+            inbox=lambda origin_turn: reg.absorb_pending(reg.get(b)),
             peer_roster=None,
             agent_registry=None,
         )
@@ -1773,7 +1773,7 @@ class TestAskKeepsTheRequesterDebt:
         tm = reg.get(b)
         tm.current_author = "main"
         reg.note_owes(me, "main", "일감", id="r-1")
-        qid, err = reg.question_port(b).ask("결정해 주세요")
+        qid, err = reg.question_port(b).ask("결정해 주세요", origin_turn="")
         assert not err and qid
         assert [d.to for d in reg.reply_debts(me)] == ["main"], (
             "사람에게 물었다고 main 빚이 사라졌다"
@@ -2159,7 +2159,7 @@ class TestMidRunAbsorption:
                 key=b,
                 message_handler=reg.message_handler(f"agent:{tm.key}"),
                 questions=reg.question_port(b),
-                inbox=lambda: reg.absorb_pending(tm),
+                inbox=lambda origin_turn: reg.absorb_pending(tm),
                 peer_roster=None,
                 agent_registry=None,
             ),

@@ -1771,6 +1771,7 @@ class TestConfirmRoutes:
                     confirm.safety_choices("once", "always"),
                     owner="main",
                     stopped=None,
+                    origin_turn="",
                 )
             ),
             daemon=True,

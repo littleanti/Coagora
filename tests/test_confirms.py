@@ -167,7 +167,7 @@ class TestAnswerRefusals:
             )
         )
         w = _Waiting(reg, surface, c)
-        qid, err = reg.question_port().ask("which branch?")
+        qid, err = reg.question_port().ask("which branch?", origin_turn="")
         assert not err
         assert reg.answer_confirm("c-999", confirm.APPROVE, "", by="user") == (
             'unknown or already-answered confirmation "c-999"'

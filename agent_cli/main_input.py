@@ -75,6 +75,9 @@ class MainInput:
         꼬리·`answers`·기록의 `request_id`·웹 취소까지 같다. ``src`` 는 봉투의 보낸 이 — 없으면 그 사람(`human_addr`),
         예약 발화는 ``schedule:<id>``(`constants.schedule_addr`). 명령인가는 여기서 한 번 판정해 봉투에 싣는다.
 
+        그 말을 받을 턴의 소유자(봉투의 ``turn_owner``, F7 — D2)는 그 사람이다: 접속(``conn_id`` — 공정성은 접속 단위다, D4),
+        접속이 없으면 주소. ``src`` 가 주어진 말(예약 발화)은 사람의 것이 아니다 — 무소유(시스템 턴, D2-b).
+
         글도 이미지도 없는 말(공백뿐인 글 포함)은 말이 아니다 — 넣지 않고 `EmptyWords`. main 앞에 서는 사람의 말은
         모두 이 문을 지난다."""
         if is_blank_words(text, media):
@@ -85,6 +88,7 @@ class MainInput:
             src or human_addr(nickname),
             MAIN,
             text,
+            turn_owner="" if src else (conn_id or human_addr(nickname)),
             payload={
                 "conn_id": conn_id or "",
                 "nickname": nickname,

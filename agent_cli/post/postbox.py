@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from agent_cli.post.envelope import Envelope, is_human_words
 
 
@@ -26,11 +28,20 @@ class Postbox:
             raise BoxError(f"{env.id}: already in this box")
         self._queued.append(env)
 
-    def take_next(self) -> Envelope | None:
-        """런 하나를 열 봉투 — 첫 **깨우는** 봉투 하나. 나머지는(깨우지 않는 것도) 줄에 남는다 — 그 런의 첫 흡수가
-        도착 순서로 읽는다. 없으면 None. 줄 없는 사람의 말(main 앞의 말)은 상자에서 빼기만 한다(런이 들지 않는다) —
-        런 끝에 닫을 줄이 없고, 명령이면 런도 열리지 않는다."""
-        first = next((i for i, e in enumerate(self._queued) if e.wakes), None)
+    def take_next(
+        self, *, where: Callable[[Envelope], bool] | None = None
+    ) -> Envelope | None:
+        """런 하나를 열 봉투 — 첫 **깨우는** 봉투 하나(``where`` 를 주면 그것이 고르는 것 가운데). 나머지는(깨우지 않는
+        것도) 줄에 남는다 — 그 런의 첫 흡수가 도착 순서로 읽는다. 없으면 None. 줄 없는 사람의 말(main 앞의 말)은 상자에서
+        빼기만 한다(런이 들지 않는다) — 런 끝에 닫을 줄이 없고, 명령이면 런도 열리지 않는다."""
+        first = next(
+            (
+                i
+                for i, e in enumerate(self._queued)
+                if e.wakes and (where is None or where(e))
+            ),
+            None,
+        )
         if first is None:
             return None
         env = self._queued[first]
@@ -38,10 +49,12 @@ class Postbox:
             return self._queued.pop(first)
         return self._move([first])[0]
 
-    def take_all(self, *, turn: str = "") -> tuple[Envelope, ...]:
-        """줄 선 것 전부 — 깨우지 않는 것도, 도착 순서로(턴 경계의 흡수). ``turn`` 을 주면 그 턴 앞으로 온 것만(F6)."""
+    def take_all(
+        self, *, where: Callable[[Envelope], bool] | None = None
+    ) -> tuple[Envelope, ...]:
+        """줄 선 것 전부 — 깨우지 않는 것도, 도착 순서로(턴 경계의 흡수). ``where`` 를 주면 그것이 고르는 것만."""
         return self._move(
-            i for i, e in enumerate(self._queued) if not turn or e.turn == turn
+            i for i, e in enumerate(self._queued) if where is None or where(e)
         )
 
     def remove(self, env_id: str) -> Envelope | None:
@@ -81,17 +94,32 @@ class Postbox:
             e.id == env_id for e in self._taken
         )
 
-    def arrivals(self, *, waking_only: bool, words: bool) -> tuple[Envelope, ...]:
-        """줄 선 봉투 — 도착 순서. ``waking_only`` 면 깨우는 것만, ``words`` 가 거짓이면 사람의 말은 뺀다."""
+    def arrivals(
+        self,
+        *,
+        waking_only: bool,
+        words: bool,
+        where: Callable[[Envelope], bool] | None = None,
+    ) -> tuple[Envelope, ...]:
+        """줄 선 봉투 — 도착 순서. ``waking_only`` 면 깨우는 것만, ``words`` 가 거짓이면 사람의 말은 뺀다, ``where`` 를
+        주면 그것이 고르는 것만."""
         return tuple(
             e
             for e in self._queued
-            if (e.wakes or not waking_only) and (words or not is_human_words(e))
+            if (e.wakes or not waking_only)
+            and (words or not is_human_words(e))
+            and (where is None or where(e))
         )
 
-    def count(self, *, waking_only: bool, words: bool) -> int:
+    def count(
+        self,
+        *,
+        waking_only: bool,
+        words: bool,
+        where: Callable[[Envelope], bool] | None = None,
+    ) -> int:
         """`arrivals` 의 수."""
-        return len(self.arrivals(waking_only=waking_only, words=words))
+        return len(self.arrivals(waking_only=waking_only, words=words, where=where))
 
     def words(self) -> tuple[Envelope, ...]:
         """줄 선 사람의 말 — 도착 순서."""

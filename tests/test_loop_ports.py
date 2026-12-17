@@ -53,7 +53,7 @@ class _Reg:
     def question_port(self, key=None, *, address="", name=""):
         return _S
 
-    def absorb_main(self):  # main 의 턴 경계 흡수
+    def absorb_main(self, origin_turn):  # main 의 턴 경계 흡수
         return []
 
     def message_handler(self, sender):  # main 의 `message` (v10.141.0)

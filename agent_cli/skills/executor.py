@@ -141,9 +141,10 @@ def generate_subdir_name(prefix: str, name: str) -> str:
 
 
 def _skill_inbox(address: str):
-    """스킬 런의 상자를 턴 경계에 흡수 — 사람의 답·닫힘은 main·에이전트와 같은 봉투 글(`build_reply_record`)로."""
+    """스킬 런의 상자를 턴 경계에 흡수 — 사람의 답·닫힘은 main·에이전트와 같은 봉투 글(`build_reply_record`)로. 상자는
+    런 하나의 것이라 턴(``origin_turn``)을 보지 않는다(`Mailbox`)."""
 
-    def absorb() -> list[dict]:
+    def absorb(origin_turn: str) -> list[dict]:
         reg = get_agent_registry()
         if reg is None:
             return []
@@ -271,10 +272,10 @@ class SkillLoop(LoopKind):
         )
 
     # ── 엔진이 묻는 것 (v10.88.0) ──
-    def intake(self) -> list[dict]:
+    def intake(self, origin_turn: str) -> list[dict]:
         # D1: 스킬은 호출자(main)의 메일을 흡수하지 않는다 — 스킬엔 `reply` 가 없고 빚이 main 이름으로 적혔다. 그
         # 메일은 스킬이 끝난 뒤 main 의 다음 턴이 받는다. 6b: 자기 주소의 상자(사람의 답·닫힘)만 읽는다
-        return list(self.ports.mailbox.take() or [])
+        return list(self.ports.mailbox.take(origin_turn) or [])
 
     def release(self) -> str:
         """스킬 런이 끝나면 그 런이 건 열린 질문은 닫힌다 — 답을 받을 쪽이 없다(죽은 에이전트와 같은 규칙, 6b)."""

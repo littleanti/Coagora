@@ -217,7 +217,7 @@ class TestPrivateLoop:
                 text="job #1 finished",
                 author="harness",
             )
-            assert [m["record"]["tool"] for m in k.ports.mailbox.take()] == ["job"]
+            assert [m["record"]["tool"] for m in k.ports.mailbox.take("")] == ["job"]
             reg.deliver(
                 "harness:t9",
                 mail={"kind": "job", "output": "late", "success": True},
@@ -252,7 +252,7 @@ class TestKindsStateTheirPolicy:
             def question_port(self, key=None, *, address="", name=""):
                 return object()
 
-            def absorb_main(self):  # main 의 턴 경계 흡수
+            def absorb_main(self, origin_turn):  # main 의 턴 경계 흡수
                 return []
 
             def message_handler(self, sender):  # main 의 `message`
@@ -324,7 +324,7 @@ class TestKindsStateTheirPolicy:
         빚이 main 이름으로 적혔다. 종전엔 `agent_registry` 만 보고 흡수했다."""
 
         class _Reg:
-            def absorb_main(self):
+            def absorb_main(self, origin_turn):
                 return [{"mail": {"key": "agt-1", "output": "late reply"}}]
 
             def question_port(self, key=None, *, address="", name=""):
@@ -337,10 +337,10 @@ class TestKindsStateTheirPolicy:
         skill = SkillLoop(
             Skill(name="s", description="", prompt_template="x"), "", caller
         )
-        assert skill.intake() == []
+        assert skill.intake("") == []
         # main 상자를 흡수하는 맨 종류는 받는다
         bare = make_kind(ports=make_ports(agent_registry=_Reg()))
-        assert [i["mail"]["output"] for i in bare.intake()] == ["late reply"]
+        assert [i["mail"]["output"] for i in bare.intake("")] == ["late reply"]
 
     def test_prompt_profile(self, tmp_path):
         main, skill, one, harness, _ = self._kinds(tmp_path)
@@ -388,16 +388,19 @@ class TestEngineAsksTheKind:
 
     def test_intake_dispatches_each_item_shape(self, tmp_path):
         """종류가 돌려준 항목을 엔진이 모양대로 넣는다 — message 는 조종 메시지, record 는 관찰,
-        user_request 는 장부에."""
+        user_request 는 장부에. 종류에게는 이 런의 턴을 넘긴다(F7 — 받은편지함이 그 턴에 가는 것만 고른다)."""
         from types import SimpleNamespace
 
         from agent_cli.loop.core import AgentLoop
         from agent_cli.loop.ledger import Ledger
 
+        asked: list[str] = []
+
         class _Kind:
             owns_main_view = False
 
-            def intake(self):
+            def intake(self, origin_turn):
+                asked.append(origin_turn)
                 return [
                     {"message": {"text": "steer", "nickname": "dj", "id": "u-1"}},
                     {
@@ -412,7 +415,7 @@ class TestEngineAsksTheKind:
 
         loop = AgentLoop.__new__(AgentLoop)
         loop._state = SimpleNamespace(ledger=Ledger(), turn=0)
-        loop._config = SimpleNamespace(kind=_Kind())
+        loop._config = SimpleNamespace(kind=_Kind(), origin_turn="t-5")
         loop.ctx = None
         loop.messages = []
         loop.task_log = []
@@ -422,6 +425,7 @@ class TestEngineAsksTheKind:
         # 사람의 새 말(main 상자의 말·창의 요청)마다 진전 없는 응답의 연속 수를 0 으로 — 메일·기록은 아니다
         loop._dispatch = SimpleNamespace(reset_no_progress=lambda: resets.append(1))
         loop._intake()
+        assert asked == ["t-5"]
         assert len(resets) == 2
         assert [m["content"] for m in loop.messages] == [
             "[dj]: steer",

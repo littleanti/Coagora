@@ -110,12 +110,14 @@ def ask_person(
     *,
     owner: str,
     stopped,
+    origin_turn: str,
     command: str | None = None,
     danger_spans: list[tuple[int, int]] | None = None,
 ) -> tuple[str, Decision]:
     """``c-N`` 을 열고 그 자리에서 답·정지를 기다린다 — ``(c-N, Decision)``. `answerable` 이 참일 때만 부른다.
     ``owner`` 는 묻는 루프의 소유자(``main``·``agent:<키>``·그 밖), ``stopped`` 는 그 런의 정지를 읽는 콜러블
-    (`RunContext.stopped`, 없으면 None)."""
+    (`RunContext.stopped`, 없으면 None), ``origin_turn`` 은 그 런의 턴(F7 — 확인 줄에 적힌다, 턴 없는 런은 "").
+    기본값이 없다 — 여는 자리마다 턴을 정한다."""
     c = Confirm(
         id=item_ids.next_id(item_ids.CONFIRM),
         asker=owner.removeprefix("agent:"),
@@ -126,7 +128,10 @@ def ask_person(
         danger_spans=list(danger_spans or []),
     )
     decision = session_slots.get_agent_registry().ask_confirm(
-        c, stopped=stopped, wait_input=session_slots.get_confirm_wait_input()
+        c,
+        stopped=stopped,
+        wait_input=session_slots.get_confirm_wait_input(),
+        origin_turn=origin_turn,
     )
     return c.id, decision
 

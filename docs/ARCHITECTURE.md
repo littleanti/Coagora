@@ -78,6 +78,7 @@ agent_cli/
 ├── instance_file.py         세션별 `web.json`·`status.json` 쓰기·읽기·지우기 — 서버와 렌더러가 같이 쓴다(`fsio` 만 import)
 ├── concurrency_metrics.py   동시성 계측 `--concurrency-metrics` — 프로세스 전역 `<session>/concurrency.jsonl` 기록(`emit`)과 계측 시계 `now_ms`(`fsio` 만 import)
 ├── main_input.py            main 앞 사람의 입력 `MainInput` — 창구의 main 상자에 봉투로 넣기·보이기·취소·런을 열 것 기다리기
+├── turns.py                 턴 장부 `TurnRegistry` — 창구의 턴 칸 위에 `t-N` id·동시 턴 상한, 다음 턴 열기·닫기·목록 (PORT_DESIGN F7)
 ├── item_ids.py              열린 항목 id `<접두>-<토큰>` 의 할당·해석 — 접두가 닫는 법을 말한다 (docs/ledger/DESIGN.md)
 ├── images.py                그림 종류에 고유한 것 — 형식·크기 판정, 자리표시, 축소, 손상본 판정, 공급자 조각 모양, 능력 프로브 그림 (docs/vision/DESIGN.md)
 ├── video.py                 영상 종류에 고유한 것 — 형식 판정(파일 머리), 자리표시·크기 표기, 못 받는 모델의 줄, 공급자 조각 모양 표 (docs/vision/DESIGN.md §16)
@@ -166,7 +167,7 @@ agent_cli/
 │   ├── envelope.py          봉투 `Envelope`(머리 + 불투명 payload)와 종류별 만드는 함수 — 닫는 법(`closes_by`)은 여기서만 정한다
 │   ├── request_book.py      요청 장부 `RequestBook`·줄 `Row` — 줄 전이표(`CLOSES`)와 이름 있는 질문(빚·기다림·열린 요청·질문)
 │   ├── postbox.py           주소 하나의 상자 `Postbox` — 줄 선 것·런이 든 것, 꺼내는 순서와 이름 있는 수(락 없음)
-│   └── office.py            창구 `PostOffice` — 모든 변경이 이름 있는 메서드 하나(한 락 구간), 도착 조회 `arrived`·기다림 표시, 불변식 `check_consistency`
+│   └── office.py            창구 `PostOffice` — 모든 변경이 이름 있는 메서드 하나(한 락 구간), 도착 조회 `arrived`·기다림 표시, 턴 칸(`next_turn`·`close_turn`), 불변식 `check_consistency`
 ├── prompts/                 모델이 읽는 글 — 시스템 프롬프트·꼬리·압축 지침 (docs/prompt-notation/DESIGN.md)
 │   ├── __init__.py          패키지 표식(docstring)
 │   ├── system_prompt.py     능력에 맞춘 시스템 프롬프트 섹션 조립, 지시사항 파일 읽기·쓰기, 도구 설명 교체
@@ -377,7 +378,7 @@ agent-cli.py                 하위 호환 래퍼 — `agent_cli.main.app` 실�
 | 4 | `context/` · `prompts/` · `providers/` (한 묶음) |
 | 3 | `dialects/` · `mcp/` · `web/` |
 | 2 | `tools/` · `render/` · `pump` · `actor` · `setup` |
-| 1 | `session/` · `config` · `hooks/` · `media` · `memory` · `monitor/` · `schedule/` · `verbose` · `main_input` · `browser` · `web_sources` · `instance_file` · `concurrency_metrics` · `wake` |
+| 1 | `session/` · `config` · `hooks/` · `media` · `memory` · `monitor/` · `schedule/` · `verbose` · `main_input` · `turns` · `browser` · `web_sources` · `instance_file` · `concurrency_metrics` · `wake` |
 | 0 | `post/` · `paths` · `images` · `video` · `fsio` · `constants` · `item_ids` · `thinking_tags` · `net_errors` · `jobs` · `snapshot` · `snapshot_nested` · `code_index/` · `knobs` · `command_table` · `extras` · `model_check` · `resource_loader` · `token_estimator` · `agent_icon` · `session_slots` · `terminate` · `agents/` |
 
 `context/`·`prompts/`·`providers/` 는 패키지 단위로 서로를 모듈 수준에서 import 한다(모듈 단위로는 순환이 없다).
@@ -527,7 +528,7 @@ AgentLoop.run()
     ├─ OnSessionStart 훅 → 주입된 시스템 섹션 반영
     ├─ while _should_continue():                        ← stop_event 가 서면 _interrupted
     │    ├─ _interrupted → _on_interrupt()
-    │    ├─ _intake()            ← 종류의 intake(): main 상자·받은편지함 항목을 도착 순서로 흡수
+    │    ├─ _intake()            ← 종류의 intake(런의 턴): main 상자(턴이 있으면 그 턴에 가는 것)·받은편지함 항목을 도착 순서로 흡수
     │    ├─ show_open_items()    ← 장부를 화면에 (main 런만)
     │    └─ _execute_turn()
     │         ├─ 지시사항·메모리 변경 반영, PreLLMCall 훅
@@ -807,15 +808,32 @@ run 은 터미널 줄 — 대기 중 친 `/`·`@` 명령은 그 자리에서 라
 회신·통지 메일은 장부 항목을 만들지 않는다(`loop/core.py::is_reply_or_notice` — 회신은 기다리던 항목을 닫을 뿐, 통지는 읽으면 끝);
 요청만 받는 쪽에 빚을 만든다.
 
-**턴** (docs/parallel-turns/PORT_DESIGN.md F6·D2-b): 런은 자기가 속한 턴(`LoopConfig.origin_turn` ← `Start.origin_turn`, id 는 `t-N`)을
-든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌다: 런 → 호출자 `Caller.origin_turn`(루프 안 `from_loop`, 루프 밖 `@agent`·`/skill` 은
-`main_session`) → 요청(`message` 핸들러·`agent` 도구의 과제·run, `AgentRegistry.request(origin_turn=)`) → 받은편지함 항목의 `origin_turn` →
-봉투 머리 `Envelope.turn` → 장부 줄 `Row.turn`. 회신은 갚는 길(`reply`·답 없음·정지·지워지는 요청에 먼저 보내는 회신)과 무관하게
-배달될 때 창구가 요청 줄의 턴을 회신 머리에 단다(`PostOffice._to_turn` — `deliver`·`pay`·`end_run`). 흡수는 턴을 고를 수 있다:
-`PostOffice.absorb(addr, turn=)`·`AgentRegistry.absorb_main(turn)` 은 그 턴 앞으로 온 것만 가져가고 다른 턴의 것과 무소유 우편(모니터·예약·
-사망 통지, 턴 없는 요청의 회신)은 줄에 남긴다; 턴을 고르지 않는 흡수는 전부 가져간다. 스킬 런은 호출자의 턴을 물려받는다(`SkillLoop.start`) —
-스킬 런은 main 의 메일을 흡수하지 않지만 호출자의 주소로 요청하므로, 그 회신이 부른 턴으로 돌아간다. 턴을 여는 쪽은 아직 없다 — 펌프의
-런과 main 의 턴 경계 흡수는 턴 없이 돈다(직렬).
+**턴** (docs/parallel-turns/PORT_DESIGN.md F6·F7, D1·D2·D2-b): 런은 자기가 속한 턴(`LoopConfig.origin_turn` ← `Start.origin_turn`,
+id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌다: 런 → 호출자 `Caller.origin_turn`(루프 안 `from_loop`, 루프 밖 `@agent`·
+`/skill` 은 `main_session`) → 요청(`message` 핸들러·`agent` 도구의 과제·run, `AgentRegistry.request(origin_turn=)`) → 받은편지함 항목의
+`origin_turn` → 봉투 머리 `Envelope.origin_turn` → 장부 줄 `Row.origin_turn`. 사람에게 건 질문(`QuestionPort.ask` → `register_question`)과
+확인(`confirm.ask_person` → `ask_confirm`)도 묻는 런의 턴을 그 줄에 적는다 — 엔진이 묻는 것(`ask`·진전 없음 확인)은 런의 턴을 넘기고,
+도구가 여는 확인(`shell`·`_confine`)은 턴 없이(`origin_turn=""`) 연다 — `RunContext` 에 턴이 없다. 질문
+(`QuestionPort.ask`)·확인(`confirm.ask_person`)의 `origin_turn` 은 기본값이 없다 — 묻는 자리마다 턴을 정한다. 회신·답은 갚는 길(`reply`·답 없음·정지·지워지는 요청에 먼저 보내는 회신·사람의
+답)과 무관하게 배달될 때 창구가 그 줄의 턴을 머리에 단다(`PostOffice._with_origin_turn` — `deliver`·`pay`·`end_run`·`answer`). 줄이
+사라진 회신은 턴이 없다.
+
+턴의 칸은 창구가 우편과 한 락 아래 든다. 열린 턴마다 소유자가 하나이고 한 소유자의 열린 턴은 하나다. 봉투는 소유자의 열린 턴에
+간다: 턴이 적힌 봉투는 그 턴의 소유자(끝난 턴이면 그 소유자의 다음 턴), 아니면 만든 쪽이 머리에 적은 `Envelope.turn_owner`(사람의
+말 — `MainInput.enqueue` 가 접속 `conn_id`, 없으면 주소를 적는다; 예약 발화는 비운다), 둘 다 없으면 시스템(`SYSTEM`) — 모니터·예약
+발화·사망 통지·턴 없는 요청의 회신·줄이 사라진 회신·잊은 턴의 회신. 창구는 소유자를 같다/다르다로만 비교한다. 턴을 여는 것은
+`PostOffice.next_turn` 하나다: 어느 열린 턴에도 가지 않는 첫 깨우는 봉투가 그 소유자의 턴을 연다(열린 턴이 상한이면 하나가 닫힐 때까지
+기다린다 — 시스템 턴도 센다). `turns.TurnRegistry` 가 그 위에 id(공유 카운터의 `t-N`, 재개는 기록의 `origin_turn` 에서 잇는다 —
+`item_ids.observe_records`)와 상한을 얹는다(`open_next`·`close`·`open_turns`). 턴은 저장하지 않는다 — 재개한 장부는 비어 있다.
+`close_turn` 은 장부의 줄·줄 선 봉투가 더 가리키지 않는 끝난 턴을 잊는다.
+
+흡수와 도착 조회는 턴을 고를 수 있다: `PostOffice.absorb(addr, origin_turn=)`·`arrivals(…, origin_turn=)` 은 그 열린 턴에 가는 것만 —
+그 소유자의 말과 그의 턴 앞으로 온 우편, 시스템 턴이면 무소유 우편 — 보고 꺼낸다(열린 턴이 아니면 `TurnError`); 턴을 고르지 않으면
+전부다. 루프는 런의 턴으로 묻는다: 흡수 `kind.intake(origin_turn)` → `Mailbox.take(origin_turn)`(main 은 `AgentRegistry.absorb_main`),
+`wait` 의 도착 판정·제자리 대기 `Mailbox.arrivals`·`wait(origin_turn=)` → `AgentRegistry.arrivals_for`·`arrived_for`. 턴은 main 의
+상자만 가른다 — 에이전트·private·스킬 런의 상자는 런 하나의 것이라 턴을 받고 보지 않는다. 스킬 런은 호출자의 턴을 물려받는다
+(`SkillLoop.start`) — 스킬 런은 main 의 메일을 흡수하지 않지만 호출자의 주소로 요청하므로, 그 회신이 부른 턴으로 돌아간다. 턴을 여는
+쪽(펌프)은 아직 `TurnRegistry` 를 쓰지 않는다 — 펌프의 런과 main 의 턴 경계 흡수는 턴 없이 돈다(직렬).
 
 ### 6.3 run_skill 결과
 

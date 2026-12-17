@@ -87,7 +87,7 @@ def _observations(ctx) -> list[dict]:
 
 
 def _open_question(reg, key: str, text: str = "which directory should I use?") -> str:
-    qid, err = reg.question_port(key).ask(text)
+    qid, err = reg.question_port(key).ask(text, origin_turn="")
     assert not err, err
     return qid
 
@@ -253,7 +253,7 @@ def test_plain_words_on_the_web_go_to_main_and_the_question_stays_open(
         "main": lambda: s.reg.question_port(None),
         "skill": lambda: s.reg.question_port(address="skill:s-1"),
     }[asker]()
-    qid, err = port.ask("which directory should I use?")
+    qid, err = port.ask("which directory should I use?", origin_turn="")
     assert not err
     s.say("use src/util", nickname="dj")
     t = s.pump_in_thread()

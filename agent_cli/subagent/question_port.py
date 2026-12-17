@@ -210,16 +210,19 @@ class QuestionPort:
         self.me = address or ("main" if key is None else f"agent:{key}")
         self.asker = address or ("main" if key is None else key)
 
-    def ask(self, text: str) -> tuple[str, str]:
+    def ask(self, text: str, *, origin_turn: str) -> tuple[str, str]:
         """사람에게 질문 등록 — ``(id, err)``, err 가 비면 성공 (v10.77.0, B).
 
         주소는 언제나 사람(❓ 트레이)이다. 에이전트·main 에게 무언가 필요하면
         `message` 다 — 그건 요청이고 상대가 `reply` 를 빚진다. 종전의 ``to``
         (원 요청자 기본·에이전트 주소)는 에이전트가 빚지는 질문(q-)과 `answer`
         도구를 만들었는데, 실제 기록에서 `answer` 11회가 전부 실패했다. main 도 같은 길이다(6b) — 열린 질문은
-        트레이·`/questions` 의 목록에 서고, 사람이 답하거나 닫아서 닫힌다.
+        트레이·`/questions` 의 목록에 서고, 사람이 답하거나 닫아서 닫힌다. ``origin_turn`` 은 묻는 런의 턴(F7) — 답이
+        그 턴 앞으로 간다(턴 없는 런은 ""). 기본값이 없다 — 묻는 자리마다 턴을 정한다.
         """
-        return self._reg.register_question(self.asker, text, name=self.name)
+        return self._reg.register_question(
+            self.asker, text, name=self.name, origin_turn=origin_turn
+        )
 
     def debts(self) -> list[dict]:
         """이 런이 아직 갚지 않은 회신 빚 (v9.22.0) — main·상주 **같은 코드**.

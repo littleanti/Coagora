@@ -712,17 +712,30 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
             return ()
         return tuple(map(view_of_inbox_item, self._taken(tm)))
 
-    def arrivals_for(self, addr: str, *, waking_only: bool, words: bool) -> tuple:
+    def arrivals_for(
+        self, addr: str, *, waking_only: bool, words: bool, origin_turn: str = ""
+    ) -> tuple:
         """``addr`` 앞에 **이미 도착해 다음 턴 경계에 배달될** 봉투(도착 순서, 창구의 `PostOffice.arrivals`). main·에이전트·
-        private 주소만 — 명단에 없는 에이전트와 그 밖 주소는 비었다. 읽기만 한다."""
+        private 주소만 — 명단에 없는 에이전트와 그 밖 주소는 비었다. 읽기만 한다. ``origin_turn`` 은 묻는 런의 턴 — 턴은
+        main 의 상자만 가른다(그 턴이 흡수할 것만 — `absorb_main`). 에이전트·private 상자는 런 하나의 것이라 보지 않는다."""
         if addr.startswith("agent:") and addr.split(":", 1)[1] not in self._agents:
             return ()
-        if addr == "main" or addr.startswith("agent:") or is_private_owner(addr):
+        if addr == "main":
+            return self._post.arrivals(
+                addr, waking_only=waking_only, words=words, origin_turn=origin_turn
+            )
+        if addr.startswith("agent:") or is_private_owner(addr):
             return self._post.arrivals(addr, waking_only=waking_only, words=words)
         return ()
 
-    def arrived_for(self, addr: str, *, waking_only: bool, words: bool) -> int:
-        return len(self.arrivals_for(addr, waking_only=waking_only, words=words))
+    def arrived_for(
+        self, addr: str, *, waking_only: bool, words: bool, origin_turn: str = ""
+    ) -> int:
+        return len(
+            self.arrivals_for(
+                addr, waking_only=waking_only, words=words, origin_turn=origin_turn
+            )
+        )
 
     # ── 회신 빚 장부 (v9.22.1 — main·상주 공통) ──────
     # 요청(`expects_reply=True` 항목 / main 에 배달된 `message`)은 빚이다.
@@ -1956,10 +1969,13 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
 
         return handler
 
-    def absorb_main(self, turn: str = "") -> list[dict]:
+    def absorb_main(self, origin_turn: str = "") -> list[dict]:
         """main 의 턴 경계 — 상자의 줄 선 것 전부를 지금 런의 흡수 항목으로(도착 순서, `intake_item`).
-        무엇이든 꺼냈으면 대기열을 다시 그린다. ``turn`` 을 주면 그 턴 앞으로 온 것만(F6, `PostOffice.absorb`)."""
-        out = [intake_item(e) for e in self._post.absorb("main", turn=turn)]
+        무엇이든 꺼냈으면 대기열을 다시 그린다. ``origin_turn`` 을 주면 그 턴에 가는 것만(F7 — 그 소유자의 말과 그의
+        턴 앞으로 온 회신·답, 시스템 턴이면 무소유 우편; `PostOffice.absorb`)."""
+        out = [
+            intake_item(e) for e in self._post.absorb("main", origin_turn=origin_turn)
+        ]
         if out:
             self._pending_changed()
         return out
@@ -2360,7 +2376,7 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
                 lines=(),
                 success=False,
                 stopped=stopped,
-                # 여기서 턴을 정하지 않는다 — 요청 줄에 턴이 있으면 창구가 배달 때 그 턴을 단다(`PostOffice._to_turn`)
+                # 여기서 턴을 정하지 않는다 — 요청 줄에 턴이 있으면 창구가 배달 때 그 턴을 단다(`PostOffice._with_origin_turn`)
                 origin_turn="",
             )
             if not isinstance(built, str):

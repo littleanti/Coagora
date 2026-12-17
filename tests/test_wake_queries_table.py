@@ -121,7 +121,7 @@ def test_wait_arrived_per_address(reg, name, owner, on_roster, envs, count):
         _workerless(reg, owner.split(":", 1)[1])
     for env in envs:
         reg._post.deliver(env)
-    assert len(_mailbox(owner, reg).arrivals()) == count
+    assert len(_mailbox(owner, reg).arrivals("")) == count
 
 
 def test_private_mail_is_arrived(reg):
@@ -131,11 +131,11 @@ def test_private_mail_is_arrived(reg):
         text="done",
         author="main",
     )
-    assert _mailbox("harness:x", reg).arrivals() == ("notice",)
+    assert _mailbox("harness:x", reg).arrivals("") == ("notice",)
 
 
 def test_no_registry_arrives_nothing(slots):
-    assert _mailbox("harness:x", None).arrivals() == ()
+    assert _mailbox("harness:x", None).arrivals("") == ()
 
 
 class TestMainInPlaceWake:
@@ -145,14 +145,18 @@ class TestMainInPlaceWake:
         """기다리는 도중 온 사람의 말은 ``wait_input`` 이 맡는다 — 줄 선 명령을 그 자리에서 라우팅하려고."""
         reg._post.deliver(W(1))
         mb = _mailbox("main", reg, wait_input=lambda timeout: True)
-        why = mb.wait(stop_event=threading.Event(), still_waiting=lambda: True)
+        why = mb.wait(
+            origin_turn="", stop_event=threading.Event(), still_waiting=lambda: True
+        )
         assert why == "input"
 
     def test_a_quiet_reply_does_not_wake_it(self, reg):  # 5b: 깨우는 봉투만
         reg._post.deliver(Q(1))
         mb = _mailbox("main", reg, wait_input=lambda timeout: False)
         # 기다릴 것이 없다고 답한다 — 깨우지 않는 회신은 도착분이 아니므로 "nothing" 으로 돌아온다(막히지 않는다)
-        why = mb.wait(stop_event=threading.Event(), still_waiting=lambda: False)
+        why = mb.wait(
+            origin_turn="", stop_event=threading.Event(), still_waiting=lambda: False
+        )
         assert why == "nothing"
 
 

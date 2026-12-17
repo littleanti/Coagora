@@ -57,7 +57,7 @@ def test_a_skill_run_asks_under_its_own_address(reg):
 def test_the_person_closes_a_question_without_an_answer(reg):
     """닫기는 답과 같은 길 — 묻는 쪽에게 사실의 봉투(``closed``, 줄 없는 ``n-``)가 가고 질문 줄은 닫힌다."""
     key = spawn_idle(reg)
-    qid, err = reg.question_port(key).ask("which directory?")
+    qid, err = reg.question_port(key).ask("which directory?", origin_turn="")
     assert not err
     seen: list = []
 
@@ -86,7 +86,7 @@ def test_the_person_closes_a_question_without_an_answer(reg):
 
 def test_only_the_person_closes_a_question(reg):
     key = spawn_idle(reg)
-    qid, _ = reg.question_port(key).ask("which directory?")
+    qid, _ = reg.question_port(key).ask("which directory?", origin_turn="")
     assert (
         reg.close_question(qid, by="agent:x")
         == f'question "{qid}" is addressed to the person, not "agent:x"'
@@ -112,7 +112,7 @@ def test_the_board_sees_an_open_question(reg, tmp_path, monkeypatch, asker):
         "agent": lambda: reg.question_port(spawn_idle(reg)),
         "skill": lambda: reg.question_port(address="skill:s-1"),
     }[asker]()
-    qid, err = port.ask("which directory?")
+    qid, err = port.ask("which directory?", origin_turn="")
     assert not err
 
     def board():
@@ -135,7 +135,7 @@ def test_the_board_sees_an_open_question(reg, tmp_path, monkeypatch, asker):
 def test_close_command_needs_the_number_and_closes_only_that(reg):
     """번호가 없으면 사용법만 — 질문이 하나뿐이어도 짐작해 닫지 않는다(답과 같은 규칙)."""
     key = spawn_idle(reg)
-    qid, _ = reg.question_port(key).ask("which directory?")
+    qid, _ = reg.question_port(key).ask("which directory?", origin_turn="")
     assert _dispatch("/close", reg).lines == [(CLOSE_USAGE, False)]
     assert _dispatch(f"/close {qid} now", reg).lines == [(CLOSE_USAGE, False)]
     assert [q.id for q in reg.open_human_questions()] == [qid]
@@ -155,8 +155,8 @@ def _client(reg):
 
 def test_the_question_path_answers_and_closes(reg):
     key = spawn_idle(reg)
-    q1, _ = reg.question_port(key).ask("first?")
-    q2, _ = reg.question_port(key).ask("second?")
+    q1, _ = reg.question_port(key).ask("first?", origin_turn="")
+    q2, _ = reg.question_port(key).ask("second?", origin_turn="")
     client = _client(reg)
     r = client.post(f"/api/questions/{q1}/answer?token=t", json={"content": "yes"})
     assert r.status_code == 200
@@ -178,8 +178,8 @@ def test_the_question_path_answers_and_closes(reg):
 
 def test_main_reads_the_answer_and_the_close_as_envelopes(reg):
     """main 의 질문에 온 답·닫힘은 메일로 — 에이전트가 읽는 것과 같은 봉투·같은 글, 줄 없는 ``n-``."""
-    q1, _ = reg.question_port(None).ask("which directory?")
-    q2, _ = reg.question_port(None).ask("json or yaml?")
+    q1, _ = reg.question_port(None).ask("which directory?", origin_turn="")
+    q2, _ = reg.question_port(None).ask("json or yaml?", origin_turn="")
     assert reg.answer_question(q1, "use src/util", by="user:dj") == ""
     assert reg.close_question(q2, by="user:dj") == ""
     answer, closed = [build_reply_record(m)["content"] for m in absorbed_mail(reg)]
@@ -199,7 +199,7 @@ def test_main_reads_the_answer_and_the_close_as_envelopes(reg):
 
 
 def test_mains_open_question_rides_mains_tail_and_wakes_main(reg):
-    qid, _ = reg.question_port(None).ask("which directory?")
+    qid, _ = reg.question_port(None).ask("which directory?", origin_turn="")
     led = Ledger()
     led.bind_questions(reg.question_port(None))
     assert led.questions_block(can_wait=True) == (
@@ -215,8 +215,8 @@ def test_mains_question_has_a_terminal_line_and_is_listed(reg, monkeypatch):
     r = MinimalRenderer(Console(file=buf, width=200))
     monkeypatch.setattr(render_mod, "get_renderer", lambda: r)
     key = spawn_idle(reg)
-    q1, _ = reg.question_port(None).ask("which directory?")
-    q2, _ = reg.question_port(key).ask("json or yaml?")
+    q1, _ = reg.question_port(None).ask("which directory?", origin_turn="")
+    q2, _ = reg.question_port(key).ask("json or yaml?", origin_turn="")
     lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
     i = lines.index(f"❓ [main → user] {q1}")
     assert lines[i + 1] == "which directory?"
@@ -262,7 +262,7 @@ def test_on_a_terminal_the_skills_wait_reads_the_typed_line():
 def test_a_skill_runs_questions_close_when_the_skill_ends(reg):
     """스킬 런이 끝나면 그 런이 건 열린 질문은 닫힌다 — 답을 받을 쪽이 없다(죽은 에이전트와 같은 규칙)."""
     port = reg.question_port(address="skill:s-1")
-    qid, err = port.ask("which name?")
+    qid, err = port.ask("which name?", origin_turn="")
     assert not err
     assert [(q.id, q.asker) for q in reg.open_human_questions()] == [(qid, "skill:s-1")]
     reg.close_questions_of("skill:s-1")
@@ -279,7 +279,7 @@ def test_plain_words_in_the_web_chat_box_stay_mains_request(reg, asker):
         "agent": lambda: reg.question_port(spawn_idle(reg)),
         "skill": lambda: reg.question_port(address="skill:s-1"),
     }[asker]()
-    qid, _ = port.ask("which directory?")
+    qid, _ = port.ask("which directory?", origin_turn="")
     server = WebServer(WebRenderer(), token="t")
     server.agent_registry = reg
     r = TestClient(create_app(server), base_url="http://localhost").post(
@@ -303,7 +303,7 @@ def test_a_skill_runs_question_has_a_terminal_line_and_one_label(reg, monkeypatc
     ports = SkillLoop.make_ports(
         agent_registry=reg, owner="main", address="skill:s-1", name="demo"
     )
-    qid, err = ports.questions.ask("which name?")
+    qid, err = ports.questions.ask("which name?", origin_turn="")
     assert not err
     lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
     i = lines.index(f"❓ [skill demo → user] {qid}")

@@ -737,6 +737,7 @@ class TurnDispatcher:
             ),
             owner=self.cfg.kind.ports.owner,
             stopped=self.state.stop_event.is_set,
+            origin_turn=self.cfg.origin_turn,
         )
         if decision.action != confirm.APPROVE:
             self.state.stop_note = (
@@ -1280,7 +1281,7 @@ class TurnDispatcher:
             self._refuse(NO_PROGRESS_WAIT_REFUSED)
             return _CONTINUE
         mailbox = self.cfg.kind.ports.mailbox
-        arrivals = mailbox.arrivals()
+        arrivals = mailbox.arrivals(self.cfg.origin_turn)
         if arrivals:
             _append_observation(
                 self.state.messages,
@@ -1393,6 +1394,7 @@ class TurnDispatcher:
         mailbox.arm_checkin(on.checkin_ids)
         try:
             return mailbox.wait(
+                origin_turn=self.cfg.origin_turn,
                 stop_event=self.state.stop_event,
                 still_waiting=lambda: bool(mailbox.wake_sources()),
             )
@@ -1406,7 +1408,7 @@ class TurnDispatcher:
         구간을 연다(`_begin_segment`). 같은 런을 잇는다."""
         if why == "input":
             # `wait_input` 이 사람의 말을 보았다 — 그 사이 취소돼 상자에 없어도 사람이 쓴 것은 사실이다
-            kinds = mailbox.arrivals() or (USER,)
+            kinds = mailbox.arrivals(self.cfg.origin_turn) or (USER,)
             left = mailbox.awaited()
             ids = ", ".join(str(r.get("id")) for r in left)
             still = (
@@ -1612,7 +1614,7 @@ class TurnDispatcher:
         lines = []
         refused = 0
         for q in questions:
-            qid, err = port.ask(q)
+            qid, err = port.ask(q, origin_turn=self.cfg.origin_turn)
             if err:
                 refused += 1
                 lines.append(f"could not ask: {err}")

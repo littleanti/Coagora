@@ -72,7 +72,7 @@ class ResidentLoop(LoopKind):
             key=tm.key,
             message_handler=registry.message_handler(f"agent:{tm.key}"),
             questions=registry.question_port(tm.key),
-            inbox=lambda: registry.absorb_pending(tm),
+            inbox=lambda origin_turn: registry.absorb_pending(tm),
             peer_roster=self.peer_roster,
             agent_registry=registry,
         )
@@ -117,10 +117,10 @@ class ResidentLoop(LoopKind):
         """세션이 끝나는 중인가 — main 상자가 닫혔다(`shutdown_all` 이 맨 먼저 닫는다, 5e1). main 과 같은 사실이다."""
         return self.registry._post.is_closed("main")
 
-    def intake(self) -> list[dict]:
+    def intake(self, origin_turn: str) -> list[dict]:
         """런 도중 받은편지함에 도착한 항목을 지금 흡수한다 (v9.25.0) — 11시간 런 동안
-        오케스트레이터 메시지 8건이 안 읽히던 것."""
-        return list(self.ports.mailbox.take() or [])
+        오케스트레이터 메시지 8건이 안 읽히던 것. 상자는 이 에이전트의 것이라 턴을 보지 않는다(`Mailbox`)."""
+        return list(self.ports.mailbox.take(origin_turn) or [])
 
     def prompt_profile(self) -> PromptProfile:
         return PromptProfile(

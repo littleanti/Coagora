@@ -1,7 +1,7 @@
 """봉투 — 나르는 것의 모양 하나 (시안 §3).
 
 머리는 우편·장부가 읽는다: 누가 누구에게(``src``·``dst``), 무엇이(``kind``), 무엇에 대한 회신인가(``re``), 닫는
-법(``closes_by`` — 만드는 쪽이 정한다), 깨우는가·저장하는가, 어느 턴의 것인가(``turn``). ``text`` 는 본문 — 장부
+법(``closes_by`` — 만드는 쪽이 정한다), 깨우는가·저장하는가, 어느 턴의 것인가(``origin_turn``·``turn_owner``). ``text`` 는 본문 — 장부
 줄과 읽기 전용 조회가 그대로 옮기며 해석하지 않는다. ``payload`` 는 글을 짓는 쪽만 읽는다(이미지·런 메타·
 작업 정보 등). 우편·장부는 payload 를 열지 않는다.
 
@@ -35,9 +35,13 @@ class Envelope:
     closes_by: ClosesBy | None = None
     wakes: bool = True
     ts: float = 0.0
-    #: 이 봉투가 속한 턴(``t-N``, docs/parallel-turns/PORT_DESIGN.md F6) — 요청은 보낸 턴, 회신은 그 요청을 보낸 턴
-    #: (`PostOffice` 가 요청의 줄에서 옮겨 적는다). 비면 어느 턴의 것도 아니다(직렬 실행은 늘 비어 있다).
-    turn: str = ""
+    #: 이 봉투가 속한 턴(``t-N``, docs/parallel-turns/PORT_DESIGN.md F6 — 레코드의 ``origin_turn`` 과 같은 이름, 레코드의
+    #: ``turn`` 은 LLM 턴 번호다) — 요청은 보낸 턴, 회신·질문의 답은 그 요청·질문을 건 턴(`PostOffice` 가 그 줄에서
+    #: 옮겨 적는다). 비면 어느 턴의 것도 아니다(직렬 실행은 늘 비어 있다).
+    origin_turn: str = ""
+    #: 이 봉투를 받을 턴의 소유자(F7 — D2) — 만드는 쪽이 정한다: 사람의 말이면 그 사람(`MainInput.enqueue`). 창구는
+    #: 같다/다르다로만 비교한다. 턴이 적힌 봉투는 그 턴의 소유자가 이것보다 앞서고, 둘 다 비면 무소유(시스템 턴, D2-b).
+    turn_owner: str = ""
     payload: Mapping[str, Any] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
@@ -102,12 +106,23 @@ def words(
     dst: str,
     text: str,
     *,
+    turn_owner: str = "",
     ts: float = 0.0,
     payload: Mapping[str, Any] | None = None,
 ) -> Envelope:
     """사람의 말 — 줄 없이 상자에 선다(main 앞: 꺼내기 전에는 취소·명령으로 빠질 수 있고, 줄은 받는 쪽이 집을 때
-    연다). 재시작하면 대기 중이던 말은 사라진다(봉투는 저장하지 않는다 — 5c-0)."""
-    return Envelope(id, "request", src, dst, text, ts=ts, payload=payload or _EMPTY)
+    연다). 재시작하면 대기 중이던 말은 사라진다(봉투는 저장하지 않는다 — 5c-0). ``turn_owner`` 는 그 말을 받을 턴의
+    소유자 — 비면 무소유(예약 발화)."""
+    return Envelope(
+        id,
+        "request",
+        src,
+        dst,
+        text,
+        turn_owner=turn_owner,
+        ts=ts,
+        payload=payload or _EMPTY,
+    )
 
 
 def notice(

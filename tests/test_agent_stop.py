@@ -87,7 +87,7 @@ class Stage:
             self._ev(self.started, tag).set()
             self._ev(self.absorb, tag).wait(10)
             if tag.startswith("GULP"):
-                kind.intake()
+                kind.intake("")
             if tag.startswith(("DIE", "GULP")):
                 raise WorkerDies(tag)
             return ToolResult(True, output=f"{tag} done")
@@ -102,7 +102,7 @@ class Stage:
         if not tag.startswith("HOLD"):
             self.ran.append(tag)
             # 그 런의 첫 흡수가 읽은 것 — 들고 있던 항목(``opens_run`` 거짓)이 여기서 보인다
-            self.absorbed_by.setdefault(tag, []).extend(kind.intake())
+            self.absorbed_by.setdefault(tag, []).extend(kind.intake(""))
             return ToolResult(True, output=f"{tag} done")
         ctx.add(
             {
@@ -133,7 +133,7 @@ class Stage:
         absorb = self._ev(self.absorb, tag)
         while not start.stop_event.is_set():
             if absorb.is_set() and not self._ev(self.absorbed, tag).is_set():
-                kind.intake()
+                kind.intake("")
                 self._ev(self.absorbed, tag).set()
             time.sleep(0.002)
         self.stopped.append(tag)
@@ -787,14 +787,14 @@ class TestStopEverythingAgentRequesters:
         assert held_items(res) == [] and _inbox_rows(res) == []
 
     def test_a_stop_reply_to_an_agent_carries_no_turn(self, reg, stage):
-        """에이전트 앞 정지 회신은 턴을 들지 않는다 — 턴은 요청 줄에서만 온다(F6, `PostOffice._to_turn`)."""
+        """에이전트 앞 정지 회신은 턴을 들지 않는다 — 턴은 요청 줄에서만 온다(F6, `PostOffice._with_origin_turn`)."""
         res, sub = self._resident_with_sub_run(reg, stage)
         assert reg.stop_all_runs(wakes_requesters=False) == [sub.key]
         assert until(lambda: len(held_items(res)) == 1)
         (held,) = held_items(res)
         assert "origin_turn" not in held
         replies = [e for e in reg._post.mail(f"agent:{res.key}") if e.kind == "reply"]
-        assert [e.turn for e in replies] == [""]
+        assert [e.origin_turn for e in replies] == [""]
 
     def test_stop_all_agents_wakes_the_resident(self, reg, stage):
         res, sub = self._resident_with_sub_run(reg, stage)

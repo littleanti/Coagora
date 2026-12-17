@@ -75,8 +75,9 @@ class Row:
     state: State = "queued"
     how: How | None = None
     closed_in_run: str = ""
-    #: 요청을 보낸 턴 — 봉투의 ``turn`` (F6). 그 요청에 대한 회신이 이 턴 앞으로 간다(`PostOffice`)
-    turn: str = ""
+    #: 줄을 연 턴 — 요청은 봉투의 ``origin_turn`` (F6), 질문·확인은 묻는 턴. 그 줄에 대한 회신·답이 이 턴 앞으로 간다
+    #: (`PostOffice`). 비면 턴 없이 연 줄이다(직렬)
+    origin_turn: str = ""
     #: 부르는 쪽의 것 — 장부는 읽지도 비교하지도 않고 그대로 돌려준다(질문의 물은 때·런 등, D3)
     meta: Any = field(default=None, compare=False)
 
@@ -94,7 +95,9 @@ class RequestBook:
         kind = ROW_KIND.get((env.kind, env.closes_by or ""))
         if kind is None:
             raise RowError(f"no row for a {env.kind}/{env.closes_by} envelope")
-        return self._add(Row(env.id, env.src, env.dst, kind, env.text, turn=env.turn))
+        return self._add(
+            Row(env.id, env.src, env.dst, kind, env.text, origin_turn=env.origin_turn)
+        )
 
     def open_human(self, rid: str, src: str, dst: str, text: str) -> Row:
         """봉투 없이 곧바로 집힌 사람의 말(u-) — main 의 입력은 입력 큐를 지나 상자에 들지 않는다."""
@@ -112,15 +115,52 @@ class RequestBook:
         return self._add(Row(rid, creditor, debtor, "r", text, state="picked"))
 
     def open_question(
-        self, qid: str, asker: str, target: str, text: str, *, meta: Any = None
+        self,
+        qid: str,
+        asker: str,
+        target: str,
+        text: str,
+        *,
+        meta: Any = None,
+        origin_turn: str = "",
     ) -> Row:
         """에이전트가 사람에게 묻는다(q-) — 봉투 없이 picked. 사람의 답이 닫는다. ``meta`` 는 해석하지 않는다."""
-        return self._add(Row(qid, asker, target, "q", text, state="picked", meta=meta))
+        return self._add(
+            Row(
+                qid,
+                asker,
+                target,
+                "q",
+                text,
+                state="picked",
+                origin_turn=origin_turn,
+                meta=meta,
+            )
+        )
 
-    def open_confirm(self, cid: str, asker: str, text: str, *, meta: Any = None) -> Row:
+    def open_confirm(
+        self,
+        cid: str,
+        asker: str,
+        text: str,
+        *,
+        meta: Any = None,
+        origin_turn: str = "",
+    ) -> Row:
         """도구 호출 하나가 사람의 확인을 기다린다(c-, 6d) — 봉투 없이 picked. 사람의 답이나 기다리던 쪽의 떠남이
         닫는다. ``meta`` 는 해석하지 않는다."""
-        return self._add(Row(cid, asker, "user", "c", text, state="picked", meta=meta))
+        return self._add(
+            Row(
+                cid,
+                asker,
+                "user",
+                "c",
+                text,
+                state="picked",
+                origin_turn=origin_turn,
+                meta=meta,
+            )
+        )
 
     def pick(self, rid: str) -> Row:
         """런이 집었다 — queued → picked."""

@@ -1,12 +1,13 @@
 """F6 — 턴 출처(``origin_turn``)와 회신 라우팅의 기반 (docs/parallel-turns/PORT_DESIGN.md F6, D1·D2-b).
 
-턴을 여는 쪽(F7)은 아직 없다 — 여기서는 가짜 턴 id 로 기반을 고정한다:
+레코드는 가짜 턴 id 로, 우편은 창구가 연 턴(`PostOffice.next_turn`)으로 기반을 고정한다(턴의 열기·라우팅 규칙 전부는
+``tests/test_turns.py``):
 
 - 레코드: 턴에 속한 런의 레코드(캐시·history)에만 ``origin_turn`` 이 붙는다(스레드별). 턴 없는 기록은 키가 없다.
 - 턴 id: ``t-N`` 은 요청·배달과 같은 번호 공간이고(D1), 재개하면 기록에서 번호를 이어받아 겹치지 않는다.
 - 재개: 기록의 ``origin_turn`` 은 다시 열어도 남고 모델에게 가는 메시지에는 실리지 않는다.
 - 우편: 요청의 턴이 그 줄에 적히고, 회신은 갚는 길(명시 회신·답 없음·지워진 요청)과 무관하게 그 턴 앞으로 간다.
-  턴을 고른 흡수는 자기 턴의 것만 가져간다 — 다른 턴의 것과 무소유 우편은 줄에 남는다(D2-b).
+  턴을 고른 흡수는 자기 턴에 가는 것만 가져간다 — 다른 턴의 것과 무소유 우편은 줄에 남는다(무소유는 시스템 턴의 것, D2-b).
 
 연구 분기 ``tests/test_reply_attribution.py`` 의 ``TestSerialPathUnchanged``·``TestParallelAttribution`` 을 main 의
 API 로 옮긴 것이 앞의 두 클래스다(연구 분기의 ``id``/``reply_to`` 는 main 의 ``request_id`` 가 맡으므로 귀속 대상은
@@ -25,7 +26,7 @@ import pytest
 from agent_cli import item_ids
 from agent_cli.context.manager import ContextManager, origin_turn_scope
 from agent_cli.post import envelope
-from agent_cli.post.office import PostOffice
+from agent_cli.post.office import PostOffice, Turn
 
 #: 모든 기다림의 시한(초) — 넘으면 테스트가 실패한다(매달리지 않는다)
 _BOUND = 10
@@ -306,25 +307,34 @@ AGENT = "agent:a"
 
 
 def _requested(po: PostOffice, rid: str, turn: str, dst: str = AGENT) -> None:
-    po.deliver(replace(envelope.request(rid, "main", dst, f"job {rid}"), turn=turn))
+    po.deliver(
+        replace(envelope.request(rid, "main", dst, f"job {rid}"), origin_turn=turn)
+    )
 
 
 def _answer(rid: str, src: str = AGENT) -> envelope.Envelope:
     return envelope.reply(f"n-{rid}", src, "main", f"answer {rid}", re=rid)
 
 
+def _open(po: PostOffice, tid: str, owner: str) -> None:
+    """``owner`` 의 말 하나로 턴 ``tid`` 를 연다(창구의 `next_turn` — id 는 부르는 쪽이 준다)."""
+    po.deliver(envelope.words(f"u-{tid}", owner, "main", "hi", turn_owner=owner))
+    turn, env = po.next_turn("main", timeout=0, limit=8, new_id=lambda: tid)
+    assert (turn, env.id) == (Turn(tid, owner), f"u-{tid}")
+
+
 class TestPostOfficeRouting:
     def test_the_request_turn_is_written_on_its_row(self):
         po = PostOffice()
         _requested(po, "r-1", "t-1")
-        assert po.row("r-1").turn == "t-1"
+        assert po.row("r-1").origin_turn == "t-1"
 
     def test_explicit_reply_goes_to_the_requesting_turn(self):
         po = PostOffice()
         _requested(po, "r-1", "t-1")
         assert po.next_run(AGENT, timeout=0).id == "r-1"
         po.pay(AGENT, "r-1", _answer("r-1"), run_id="r-1")
-        assert [e.turn for e in po.queued("main")] == ["t-1"]
+        assert [e.origin_turn for e in po.queued("main")] == ["t-1"]
         po.check_consistency()
 
     def test_run_end_reply_goes_to_the_requesting_turn(self):
@@ -334,7 +344,7 @@ class TestPostOfficeRouting:
         po.end_run(
             AGENT, run_id="r-1", outcome="stopped", replies={"r-1": _answer("r-1")}
         )
-        assert [e.turn for e in po.queued("main")] == ["t-1"]
+        assert [e.origin_turn for e in po.queued("main")] == ["t-1"]
         po.check_consistency()
 
     def test_reply_to_a_request_that_was_never_picked_goes_to_its_turn(self):
@@ -343,7 +353,7 @@ class TestPostOfficeRouting:
         _requested(po, "r-1", "t-1")
         po.deliver(_answer("r-1"))
         po.remove_queued(AGENT)
-        assert [e.turn for e in po.queued("main")] == ["t-1"]
+        assert [e.origin_turn for e in po.queued("main")] == ["t-1"]
         po.check_consistency()
 
     def test_serial_reply_has_no_turn(self):
@@ -351,34 +361,38 @@ class TestPostOfficeRouting:
         _requested(po, "r-1", "")
         po.next_run(AGENT, timeout=0)
         po.pay(AGENT, "r-1", _answer("r-1"), run_id="r-1")
-        assert [e.turn for e in po.queued("main")] == [""]
+        assert [e.origin_turn for e in po.queued("main")] == [""]
 
     def test_scoped_absorb_takes_only_its_own_turn(self):
         po = PostOffice()
-        po.deliver(replace(_answer("r-1"), turn="t-1"))
+        _open(po, "t-1", "user:a")
+        _open(po, "t-2", "user:b")
+        po.deliver(replace(_answer("r-1"), origin_turn="t-1"))
         po.deliver(envelope.system("n-9", "monitor", "main", "fired"))  # 무소유
-        po.deliver(replace(_answer("r-2"), turn="t-2"))
-        assert [e.id for e in po.absorb("main", turn="t-1")] == ["n-r-1"]
-        assert [e.id for e in po.absorb("main", turn="t-2")] == ["n-r-2"]
-        # 무소유 우편은 남의 일을 하는 턴이 가져가지 않는다(D2-b) — 턴을 고르지 않는 흡수(직렬)가 받는다
+        po.deliver(replace(_answer("r-2"), origin_turn="t-2"))
+        assert [e.id for e in po.absorb("main", origin_turn="t-1")] == ["n-r-1"]
+        assert [e.id for e in po.absorb("main", origin_turn="t-2")] == ["n-r-2"]
+        # 무소유 우편은 남의 일을 하는 턴이 가져가지 않는다(D2-b) — 시스템 턴이나 턴을 고르지 않는 흡수(직렬)가 받는다
         assert [e.id for e in po.queued("main")] == ["n-9"]
         assert [e.id for e in po.absorb("main")] == ["n-9"]
 
     def test_unscoped_absorb_takes_everything_in_arrival_order(self):
         po = PostOffice()
-        po.deliver(replace(_answer("r-1"), turn="t-1"))
+        po.deliver(replace(_answer("r-1"), origin_turn="t-1"))
         po.deliver(envelope.system("n-9", "monitor", "main", "fired"))
         assert [e.id for e in po.absorb("main")] == ["n-r-1", "n-9"]
 
 
 class TestTwoTurnsNeverMix:
-    """완료 기준(F6): 가짜 턴 id 두 개의 회신이 섞이지 않는다 — 회신이 엇갈려 도착하고 두 턴이 동시에 흡수해도."""
+    """완료 기준(F6): 두 턴의 회신이 섞이지 않는다 — 회신이 엇갈려 도착하고 두 턴이 동시에 흡수해도."""
 
     def test_interleaved_replies_reach_only_their_turn(self):
         po = PostOffice()
+        _open(po, "t-1", "user:a")
+        _open(po, "t-2", "user:b")
         turns = {"t-1": ["r-11", "r-12"], "t-2": ["r-21", "r-22"]}
-        issued = threading.Barrier(3)
-        all_replied = threading.Barrier(3)
+        issued = threading.Barrier(3, timeout=_BOUND)
+        all_replied = threading.Barrier(3, timeout=_BOUND)
         got: dict[str, list[str]] = {}
         errors: list[BaseException] = []
 
@@ -386,24 +400,30 @@ class TestTwoTurnsNeverMix:
             try:
                 for rid in turns[tid]:
                     _requested(po, rid, tid, dst=f"agent:{rid}")
-                issued.wait(timeout=_BOUND)
-                all_replied.wait(timeout=_BOUND)
-                got[tid] = [e.re for e in po.absorb("main", turn=tid)]
+                issued.wait()
+                all_replied.wait()
+                got[tid] = [e.re for e in po.absorb("main", origin_turn=tid)]
             except BaseException as e:  # pragma: no cover - 실패 보고용
                 errors.append(e)
 
         threads = [threading.Thread(target=turn, args=(t,)) for t in turns]
-        for t in threads:
-            t.start()
-        issued.wait(timeout=_BOUND)
-        # 엇갈린 순서로 갚는다 — t-2, t-1, t-2, t-1
-        for rid in ("r-21", "r-11", "r-22", "r-12"):
-            dst = f"agent:{rid}"
-            assert po.next_run(dst, timeout=0).id == rid
-            po.pay(dst, rid, _answer(rid, src=dst), run_id=rid)
-        all_replied.wait(timeout=_BOUND)
-        for t in threads:
-            t.join(timeout=_BOUND)
+        try:
+            for t in threads:
+                t.start()
+            issued.wait()
+            # 엇갈린 순서로 갚는다 — t-2, t-1, t-2, t-1
+            for rid in ("r-21", "r-11", "r-22", "r-12"):
+                dst = f"agent:{rid}"
+                assert po.next_run(dst, timeout=0).id == rid
+                po.pay(dst, rid, _answer(rid, src=dst), run_id=rid)
+            all_replied.wait()
+        except BaseException:
+            for b in (issued, all_replied):
+                b.abort()  # 턴 스레드가 시한까지 매달리지 않게
+            raise
+        finally:
+            for t in threads:
+                t.join(timeout=_BOUND)
         assert not errors and not any(t.is_alive() for t in threads)
         assert got == {"t-1": ["r-11", "r-12"], "t-2": ["r-21", "r-22"]}
         assert po.queued("main") == ()
@@ -412,10 +432,10 @@ class TestTwoTurnsNeverMix:
 
 @pytest.mark.parametrize("turn", ["", "t-4"])
 def test_item_turn_becomes_the_envelope_turn(turn):
-    """에이전트 받은편지함 항목의 ``origin_turn`` 이 봉투의 ``turn`` 이 된다 — 없으면 빈 값(직렬 봉투는 그대로)."""
+    """에이전트 받은편지함 항목의 ``origin_turn`` 이 봉투의 ``origin_turn`` 이 된다 — 없으면 빈 값(직렬 봉투는 그대로)."""
     from agent_cli.subagent.agent_mail import envelope_of_item
 
     item = {"id": "r-1", "text": "job", "author": "main", "expects_reply": True}
     if turn:
         item["origin_turn"] = turn
-    assert envelope_of_item(item, AGENT).turn == turn
+    assert envelope_of_item(item, AGENT).origin_turn == turn

@@ -19,6 +19,7 @@ import pytest
 
 import agent_cli.render as render_mod
 from agent_cli import item_ids
+from agent_cli.post.envelope import words as post_words
 from agent_cli.resource_loader import ResourceLoader
 from agent_cli.runtime import session_has_live_work
 from agent_cli.session.records import is_format_intervention
@@ -1163,7 +1164,7 @@ class TestLoopWiring:
         # 레지스트리 없는 종류는 받을 메일이 없다
         from tests.loop_kinds import make_kind
 
-        assert make_kind().intake() == []
+        assert make_kind().intake("") == []
         reg.shutdown_all()
 
 
@@ -1281,7 +1282,7 @@ def make_asking_runner(question="which branch?"):
         # 답 런에서는 다시 묻지 않는다 — 묻고 또 묻는 고리가 테스트를 멈춘다.
         if start.query.startswith("── answer ["):
             return _FakeLoopResult(output=f"resumed with: {start.query}"), 0.01
-        qid, err = ports.questions.ask(question)
+        qid, err = ports.questions.ask(question, origin_turn="")
         return _FakeLoopResult(output=f"asked {qid or err}"), 0.01
 
     return runner
@@ -1334,7 +1335,7 @@ class TestAskRouting:
         def runner(kind, start, ctx):
             seen.append(start.query)
             if not start.query.startswith("── answer ["):
-                kind.ports.questions.ask("which branch?")
+                kind.ports.questions.ask("which branch?", origin_turn="")
             return _FakeLoopResult(output="ok"), 0.01
 
         reg = make_registry(tmp_path, runner=runner)
@@ -4377,15 +4378,22 @@ def _until(reg, pred) -> bool:
 
 def _main_mail_turns(reg) -> dict[str, str]:
     """main 상자에 줄 선 회신 → ``{요청 id: 회신의 턴}``."""
-    return {e.re: e.turn for e in reg._post.mail("main")}
+    return {e.re: e.origin_turn for e in reg._post.mail("main")}
+
+
+def _open_turn(reg, tid: str, owner: str) -> None:
+    """``owner`` 의 말 하나로 main 의 턴 ``tid`` 를 연다(창구의 `next_turn` — 펌프가 할 일)."""
+    reg._post.deliver(post_words(f"u-{tid}", owner, "main", "hi", turn_owner=owner))
+    turn, _env = reg._post.next_turn("main", timeout=0, limit=8, new_id=lambda: tid)
+    assert (turn.id, turn.owner) == (tid, owner)
 
 
 class TestReplyTurnAttribution:
     """회신이 **요청한 턴**으로 돌아가는가 (연구 분기 `TestReplyTurnAttribution` 의 main 이식).
 
-    연구 분기의 ``drain_replies(turn_id)`` 는 main 의 ``absorb_main(turn)``(우편 `PostOffice.absorb`)이다. 하나는 뜻을
-    바꿨다: 연구 분기는 턴을 고른 흡수가 무소유 회신도 가져갔지만(먼저 묻는 턴이 임자), main 은 D2-b 를 따라 남의 일을
-    하는 턴에 끼우지 않는다 — 무소유 우편은 턴을 고르지 않는 흡수(오늘의 직렬 경계)가 받는다.
+    연구 분기의 ``drain_replies(turn_id)`` 는 main 의 ``absorb_main(origin_turn)``(우편 `PostOffice.absorb`)이다. 하나는
+    뜻을 바꿨다: 연구 분기는 턴을 고른 흡수가 무소유 회신도 가져갔지만(먼저 묻는 턴이 임자), main 은 D2-b 를 따라 남의
+    일을 하는 턴에 끼우지 않는다 — 무소유 우편은 시스템 턴이나 턴을 고르지 않는 흡수(직렬 경계)가 받는다.
     """
 
     def test_serial_mode_absorbs_everything(self, tmp_path):
@@ -4403,6 +4411,8 @@ class TestReplyTurnAttribution:
         k1, _ = reg.spawn()
         k2, _ = reg.spawn()
         a, b = item_ids.next_id(item_ids.REPLY), item_ids.next_id(item_ids.REPLY)
+        _open_turn(reg, "t-1", "user:a")
+        _open_turn(reg, "t-2", "user:b")
         assert reg.request(k1, "job-a", item_id=a, origin_turn="t-1") == ""
         assert reg.request(k2, "job-b", item_id=b, origin_turn="t-2") == ""
         assert _until(reg, lambda: len(_main_mail_turns(reg)) == 2)
@@ -4419,6 +4429,7 @@ class TestReplyTurnAttribution:
         reg = make_registry(tmp_path)
         key, _ = reg.spawn()
         rid = item_ids.next_id(item_ids.REPLY)
+        _open_turn(reg, "t-7", "user:a")
         assert reg.request(key, "job", item_id=rid) == ""  # 턴 없음
         assert _until(reg, lambda: rid in _main_mail_turns(reg))
         assert reg.absorb_main("t-7") == []
@@ -4450,7 +4461,7 @@ class TestReplyTurnAttribution:
         assert reg.request(key, "job", item_id=rid, origin_turn="t-3") == ""
         assert _until(reg, lambda: rid in _main_mail_turns(reg))
         (mail,) = reg._post.mail("main")
-        assert (mail.text, mail.turn) == ("the answer", "t-3")
+        assert (mail.text, mail.origin_turn) == ("the answer", "t-3")
         reg.shutdown_all()
 
     def test_message_tool_passes_origin_turn(self, tmp_path):

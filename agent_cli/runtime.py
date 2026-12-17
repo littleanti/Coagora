@@ -860,10 +860,11 @@ class MainLoop(LoopKind):
         """main 상자가 닫혔는가(`MainInput.closed`) — 세션이 끝나는 중이다(5e1)."""
         return bool(self._session_closed is not None and self._session_closed())
 
-    def intake(self) -> list[dict]:
-        """main 상자의 줄 선 것 전부 — 도착 순서(사람의 말의 라우팅은 엔진, ``mailbox.take``)."""
+    def intake(self, origin_turn: str) -> list[dict]:
+        """main 상자의 줄 선 것 전부 — 도착 순서(사람의 말의 라우팅은 엔진, ``mailbox.take``). 턴에 속한 런은 그 턴에
+        가는 것만(F7 — `AgentRegistry.absorb_main`)."""
         mailbox = self.ports.mailbox
-        return list(mailbox.take() or []) if mailbox.has_inbox else []
+        return list(mailbox.take(origin_turn) or []) if mailbox.has_inbox else []
 
     def prompt_profile(self) -> PromptProfile:
         return PromptProfile(

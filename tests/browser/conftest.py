@@ -166,6 +166,7 @@ class WebStack:
             choices or confirm.safety_choices("once", "always"),
             owner="main",
             stopped=lambda: self._uv.should_exit,
+            origin_turn="",
             **kw,
         )
         return (d.action, d.note)
