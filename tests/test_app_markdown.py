@@ -677,3 +677,140 @@ class TestHumanSize:
         sizes += [1048576, 4260297, 3 * 1024**3 // 2, 5 * 1024**4]
         got = _markdown("humanSize", "input.map(humanSize)", sizes)
         assert json.loads(got) == [human_size(n) for n in sizes]
+
+
+#: 카드 꼬리 배관(복사 단추·틀·스크롤)과 모델 시점의 묶음이 만지는 만큼의 요소 — 대역의 요소보다 조금 더. ``made`` 가
+#: 만든 요소 전부다.
+_FAKE_DOM = (
+    "globalThis.requestAnimationFrame = function () { return 0; };\n"  # 스크롤 병합
+    "const made = [];\n"
+    "const noop = function () {};\n"
+    "function fakeEl() {\n"
+    "  const cls = new Set();\n"
+    "  return {\n"
+    "    dataset: {}, style: {}, children: [], hidden: false, textContent: '',\n"
+    "    classList: { add: (...c) => c.forEach((x) => cls.add(x)),\n"
+    "      remove: (...c) => c.forEach((x) => cls.delete(x)),\n"
+    "      toggle: (c, on) => { if (on === undefined ? !cls.has(c) : on) cls.add(c); else cls.delete(c); },\n"
+    "      contains: (c) => cls.has(c) },\n"
+    "    appendChild(c) { this.children.push(c); return c; },\n"
+    "    insertBefore: noop, removeChild: noop, remove: noop, insertAdjacentElement: noop,\n"
+    "    addEventListener: noop, setAttribute: noop,\n"
+    "    querySelector: () => fakeEl(), querySelectorAll: () => [],\n"
+    "  };\n"
+    "}\n"
+    "document.createElement = function () { const e = fakeEl(); made.push(e); return e; };\n"
+    "const tick = () => new Promise((r) => setTimeout(r, 0));\n"  # 모델 시점의 다시 보기는 한 박자 뒤다
+)
+
+
+class TestCardsBoundToTheirRecord:
+    """병렬 턴의 카드는 자기 레코드보다 먼저 그려져 서수 대신 열쇠(``card``)를 싣는다 — ``card_hidx`` 가 그 카드와, 그
+    카드에서 열린 스코프 카드(``scope_start`` 의 ``card``)를 함께 그 서수로 묶는다(F8). 서수를 처음부터 실은 스코프는
+    그대로다."""
+
+    def _fire(self, events: list) -> str:
+        return (
+            f"for (const [name, d] of {json.dumps(events)}) {{\n"
+            "  globalThis.__sse.fire(name, { ts: 1, label: 's', ...d });\n"
+            "}\n"
+        )
+
+    def test_card_hidx_binds_the_card_and_the_scopes_opened_from_it(self):
+        events = [
+            ("user_message", {"content": "hi", "author": "ann", "card": 7}),
+            ("scope_start", {"task_id": "sk-1", "kind": "skill", "card": 7}),
+            ("scope_start", {"task_id": "sk-2", "kind": "skill", "hidx": 3}),
+        ]
+        events = [(n, {"task_id": "t-1", "parent": "t-1", **d}) for n, d in events]
+        body = (
+            _FAKE_DOM
+            + "const bound = () => made.filter((e) => e.dataset.hidx !== undefined)\n"
+            "  .map((e) => [e.dataset.taskId || '', e.dataset.hidx]).sort();\n"
+            + self._fire(events)
+            + "const before = bound();\n"
+            "globalThis.__sse.fire('card_hidx', { cards: [7], hidx: 5 });\n"
+            "process.stdout.write(JSON.stringify({ before, after: bound() }));\n"
+        )
+        out = json.loads(_run_node_harness(body, dom_stub=True))
+        assert out == {
+            "before": [["sk-2", "3"]],
+            "after": [["", "5"], ["sk-1", "5"], ["sk-2", "3"]],
+        }
+
+    def test_a_card_bound_out_of_the_models_view_folds(self):
+        """묶인 카드는 모델 시점을 다시 본다 — 그 서수가 컨테이너의 뷰에서 빠진 것(``gone.hidx`` 보다 작다)이면 "컨텍스트
+        밖" 으로 접히고, 아직 보이는 서수면 그대로다. 묶이기 전에는 서수가 없어 빠졌는지 모른다."""
+        events = [
+            (
+                "scope_start",
+                {"task_id": "sk-0", "kind": "skill", "parent": "", "hidx": 1},
+            ),
+            ("ctx_view", {"task_id": "sk-0", "gone": {"hidx": 6}}),
+            (
+                "scope_start",
+                {"task_id": "sk-1", "kind": "skill", "parent": "sk-0", "card": 7},
+            ),
+            (
+                "scope_start",
+                {"task_id": "sk-2", "kind": "skill", "parent": "sk-0", "card": 8},
+            ),
+        ]
+        body = (
+            _FAKE_DOM
+            + "const folded = () => made.filter((e) => e.classList.contains('ctx-folded'))\n"
+            "  .map((e) => [e.dataset.taskId, e.dataset.hidx, e.dataset.ctxKey]);\n"
+            + self._fire(events)
+            + "await tick();\n"
+            "const before = folded();\n"
+            "globalThis.__sse.fire('card_hidx', { cards: [7], hidx: 5 });\n"
+            "globalThis.__sse.fire('card_hidx', { cards: [8], hidx: 6 });\n"
+            "await tick();\n"
+            "process.stdout.write(JSON.stringify({ before, after: folded() }));\n"
+        )
+        out = json.loads(_run_node_harness(body, dom_stub=True))
+        assert out == {"before": [], "after": [["sk-1", "5", "sk-0"]]}
+
+
+class TestTheQueueGrace:
+    """main 앞 메일 줄은 유예(1.5 초) 뒤에 선다 — 유예는 단조 시계로 잰다. 유예 중에 벽시계가 뒤로 가도(시각 맞추기)
+    유예 끝의 다시 그리기가 메일 줄을 세운다(종전엔 벽시계로 재서 다음 queue 이벤트까지 서지 않았다)."""
+
+    def test_the_mail_row_stands_after_the_grace_even_if_the_wall_clock_steps_back(
+        self,
+    ):
+        pending = [
+            {
+                "id": "u-1",
+                "conn_id": "",
+                "nickname": "ann",
+                "text": "user ask",
+                "media": [],
+            },
+            {
+                "id": "n-2",
+                "conn_id": "",
+                "nickname": "job",
+                "text": "done",
+                "mail": True,
+            },
+        ]
+        body = (
+            _FAKE_DOM + "let mono = 1000, wall = 1797557133000;\n"
+            "performance.now = () => mono;\n"
+            "Date.now = () => wall;\n"
+            "const timers = [];\n"
+            "globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };\n"
+            "const rows = () => made.filter((e) => e.classList.contains('queue-text')).map((e) => e.textContent);\n"
+            f"globalThis.__sse.fire('queue', {{ pending: {json.dumps(pending)} }});\n"
+            "const first = rows();\n"
+            "made.length = 0;\n"
+            "mono += 1520; wall -= 1600;\n"  # 유예가 지났고, 그 사이 벽시계가 1.6 초 뒤로 갔다
+            "timers.filter(([, ms]) => ms >= 1500).forEach(([fn]) => fn());\n"
+            "process.stdout.write(JSON.stringify({ first, after: rows() }));\n"
+        )
+        out = json.loads(_run_node_harness(body, dom_stub=True))
+        assert out == {
+            "first": ["⏳ [ann] user ask"],
+            "after": ["⏳ [ann] user ask", "⏳ [job] done"],
+        }

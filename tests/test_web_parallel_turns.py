@@ -6,7 +6,8 @@
   때만 본다, 직렬은 무시). 병렬이면 주지 않은 ``--lock-scope`` 가 conflict 다(준 값이 이긴다). run 에는 둘 다 없다.
 - 부트 배선(실제 ``web()`` 을 uvicorn 직전까지): 직렬은 `MainActor` 그대로, 병렬은 그 상한의 `TurnsActor`. 사람의 말이
   그 사람의 턴이 되어 ``main-<턴>`` 스레드에서 돈다. ``/api/stop`` 은 모든 턴을 멈춘다. 끄면 턴이 모두 닫힌다.
-- 화면: ``worker_state`` 는 직렬이면 ``{busy}`` 그대로, 병렬이면 ``{busy, active_turns, pending_turns}``. status.json 의
+- 화면: ``worker_state`` 는 직렬이면 ``{busy}`` 그대로, 병렬이면 ``{busy, active_turns, pending_turns, opened_turns}``
+  (``opened_turns`` 는 F8 ``+pt.16``). status.json 의
   ``active_turns`` 는 0 이면 없다. 턴마다 렌더러 스코프 하나(``kind="turn"``), 확인 카드는 그 턴의 이름표, 📋 띠는 주인마다의
   장부의 합.
 - 완료 시험(벤치 ``e2_hol`` 의 축소판): 두 사람 — B 의 첫 모델 호출은 A 의 턴 길이와 무관하다. A 의 턴은 B 의 첫 호출을
@@ -21,6 +22,7 @@ from __future__ import annotations
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from starlette.testclient import TestClient
@@ -353,7 +355,12 @@ class TestQueuedMessageBecomesATurn:
             _until(
                 lambda: (
                     web.renderer.hub.sticky_payload("worker_state")
-                    == {"busy": True, "active_turns": 1, "pending_turns": 0}
+                    == {
+                        "busy": True,
+                        "active_turns": 1,
+                        "pending_turns": 0,
+                        "opened_turns": 1,
+                    }
                 ),
                 "worker_state shows the open turn",
             )
@@ -371,7 +378,12 @@ class TestQueuedMessageBecomesATurn:
             _until(
                 lambda: (
                     web.renderer.hub.sticky_payload("worker_state")
-                    == {"busy": False, "active_turns": 0, "pending_turns": 0}
+                    == {
+                        "busy": False,
+                        "active_turns": 0,
+                        "pending_turns": 0,
+                        "opened_turns": 1,
+                    }
                 ),
                 "the turn closes",
             )
@@ -451,7 +463,12 @@ class TestQueuedMessageBecomesATurn:
             _until(
                 lambda: (
                     web.renderer.hub.sticky_payload("worker_state")
-                    == {"busy": True, "active_turns": 1, "pending_turns": 1}
+                    == {
+                        "busy": True,
+                        "active_turns": 1,
+                        "pending_turns": 1,
+                        "opened_turns": 1,
+                    }
                 ),
                 "B waits for a slot",
             )
@@ -497,7 +514,13 @@ class TestQueuedMessageBecomesATurn:
             assert started_a.wait(_BOUND)
             _until(
                 lambda: (
-                    state() == {"busy": True, "active_turns": 1, "pending_turns": 0}
+                    state()
+                    == {
+                        "busy": True,
+                        "active_turns": 1,
+                        "pending_turns": 0,
+                        "opened_turns": 1,
+                    }
                 ),
                 "A's turn is open",
             )
@@ -509,7 +532,13 @@ class TestQueuedMessageBecomesATurn:
             )
             _until(
                 lambda: (
-                    state() == {"busy": True, "active_turns": 1, "pending_turns": 1}
+                    state()
+                    == {
+                        "busy": True,
+                        "active_turns": 1,
+                        "pending_turns": 1,
+                        "opened_turns": 1,
+                    }
                 ),
                 "the report waits for a slot and is counted",
             )
@@ -517,7 +546,13 @@ class TestQueuedMessageBecomesATurn:
             assert started_b.wait(_BOUND)
             _until(
                 lambda: (
-                    state() == {"busy": True, "active_turns": 1, "pending_turns": 0}
+                    state()
+                    == {
+                        "busy": True,
+                        "active_turns": 1,
+                        "pending_turns": 0,
+                        "opened_turns": 2,
+                    }
                 ),
                 "the report's turn opened and the count fell",
             )
@@ -635,17 +670,19 @@ class TestActiveTurns:
         r = WebRenderer(session_dir=str(tmp_path))
         r.worker_busy()
         assert r.hub.sticky_payload("worker_state") == {"busy": True}
-        r.turn_counts(2, 1)
+        r.turn_counts(2, 1, 3)
         assert r.hub.sticky_payload("worker_state") == {
             "busy": True,
             "active_turns": 2,
             "pending_turns": 1,
+            "opened_turns": 3,
         }
         r.worker_idle()
         assert r.hub.sticky_payload("worker_state") == {
             "busy": False,
             "active_turns": 2,
             "pending_turns": 1,
+            "opened_turns": 3,
         }
 
     def test_the_same_counts_are_not_sent_twice(self, tmp_path):
@@ -654,8 +691,8 @@ class TestActiveTurns:
         r.hub.register(conn)
         while not conn.queue.empty():
             conn.queue.get()
-        r.turn_counts(1, 0)
-        r.turn_counts(1, 0)
+        r.turn_counts(1, 0, 1)
+        r.turn_counts(1, 0, 1)
         got = []
         while not conn.queue.empty():
             got.append(conn.queue.get())
@@ -663,18 +700,19 @@ class TestActiveTurns:
 
     def test_status_carries_active_turns_only_when_some_are_open(self, tmp_path):
         r = WebRenderer(session_dir=str(tmp_path))
-        r.turn_counts(2, 0)
+        r.turn_counts(2, 0, 2)
         assert read_status_file(tmp_path)["active_turns"] == 2
-        r.turn_counts(0, 3)
+        r.turn_counts(0, 3, 2)
         assert "active_turns" not in read_status_file(tmp_path)
+        assert "opened_turns" not in read_status_file(tmp_path)
 
     def test_a_late_viewer_gets_the_counts(self, tmp_path):
         r = WebRenderer(session_dir=str(tmp_path))
-        r.turn_counts(1, 2)
+        r.turn_counts(1, 2, 4)
         snap = r.hub.register(WebConnection(id="late"))
         assert (
             "worker_state",
-            {"busy": False, "active_turns": 1, "pending_turns": 2},
+            {"busy": False, "active_turns": 1, "pending_turns": 2, "opened_turns": 4},
         ) in snap
 
     def test_the_status_file_writer(self, tmp_path):
@@ -703,6 +741,7 @@ class TestBroadcastQueue:
             "busy": False,
             "active_turns": 0,
             "pending_turns": 2,
+            "opened_turns": 0,
         }
 
 
@@ -799,12 +838,12 @@ class TestStickyStepsAreOneStep:
 
     def test_worker_state_counts_do_not_overwrite_a_later_busy(self, tmp_path):
         r = WebRenderer(session_dir=str(tmp_path))
-        r.turn_counts(0, 1)  # 한 사람이 자리를 기다린다
+        r.turn_counts(0, 1, 0)  # 한 사람이 자리를 기다린다
         step = _StepProbe(r._worker_state_step, "P")
         r._worker_state_step = step
         gate, entered = _hold_publish(r, "worker_state", "Q")
         # Q — 대기열 걸음이 턴 수를 떴다(busy 는 아직 거짓)
-        q = threading.Thread(target=lambda: r.turn_counts(1, 0), name="Q")
+        q = threading.Thread(target=lambda: r.turn_counts(1, 0, 1), name="Q")
         # P — 펌프가 턴을 열며 바쁨을 낸다
         p = threading.Thread(target=r.worker_busy, name="P")
         try:
@@ -824,17 +863,18 @@ class TestStickyStepsAreOneStep:
             "busy": True,
             "active_turns": 1,
             "pending_turns": 0,
+            "opened_turns": 1,
         }
 
     def test_worker_state_counts_do_not_overwrite_a_later_idle(self, tmp_path):
         r = WebRenderer(session_dir=str(tmp_path))
         r.worker_busy()
-        r.turn_counts(1, 0)  # 마지막 턴 하나가 돈다
+        r.turn_counts(1, 0, 1)  # 마지막 턴 하나가 돈다
         step = _StepProbe(r._worker_state_step, "P")
         r._worker_state_step = step
         gate, entered = _hold_publish(r, "worker_state", "Q")
         # Q — 그 턴이 닫혀 대기열 걸음이 턴 수를 떴다(busy 는 아직 참)
-        q = threading.Thread(target=lambda: r.turn_counts(0, 0), name="Q")
+        q = threading.Thread(target=lambda: r.turn_counts(0, 0, 1), name="Q")
         # P — 방이 한가해져 펌프가 한가함을 낸다. 그 걸음에 들어오려 하거나(걸음이 있으면 Q 를 기다린다) 걸음 없이
         # 다 냈으면 진행한다 — 어느 쪽이든 Q 를 풀어 준 뒤의 마지막 값을 본다
         p = threading.Thread(
@@ -854,6 +894,7 @@ class TestStickyStepsAreOneStep:
             "busy": False,
             "active_turns": 0,
             "pending_turns": 0,
+            "opened_turns": 1,
         }
         # Q 의 내기가 끝나기 전에는 P 가 뜨지 않는다
         assert step.held_when_tried is True
@@ -967,11 +1008,15 @@ class TestOpenItemsUnion:
         """턴이 닫히면(`WebSurface.turn_ended`) 그 턴 런의 장부가 띠에서 빠진다 — 항목도, 예산의 최소도."""
         r = WebRenderer(session_dir=str(tmp_path))
         surface = WebSurface(
-            renderer=r, server=None, ctx=None, binding=None, dispatch=lambda *a: False
+            renderer=r,
+            server=MagicMock(),
+            ctx=None,
+            binding=None,
+            dispatch=lambda *a: False,
         )
         a, b = Turn("t-1", "conn-a"), Turn("t-2", "conn-b")
-        surface.turn_began(a, {"message": {"text": "A"}})
-        surface.turn_began(b, {"message": {"text": "B"}})
+        surface.turn_began(a, {"message": {"text": "A"}}, threading.Event())
+        surface.turn_began(b, {"message": {"text": "B"}}, threading.Event())
         r.open_items(_snap("u-1", left=3), owner="main:conn-a")
         r.open_items(_snap("r-2", left=1), owner="main:conn-b")
         assert r.hub.sticky_payload("open_items")["budget"]["left"] == 1
@@ -1014,7 +1059,7 @@ class TestTurnScopesAndConfirmLabels:
     def _surface(self, renderer):
         return WebSurface(
             renderer=renderer,
-            server=None,
+            server=MagicMock(),
             ctx=None,
             binding=None,
             dispatch=lambda *a: False,
@@ -1026,8 +1071,11 @@ class TestTurnScopesAndConfirmLabels:
             (SYSTEM, None, "system"),
             ("user:alice", None, "alice"),
             ("user", None, "user"),
-            ("conn-a", {"text": "hi", "nickname": "ann"}, "ann"),
+            # 사람의 지금 별명 — 말에 적힌(보낼 때의) 별명이 아니라
+            ("conn-a", {"text": "hi", "nickname": "ann"}, "zed"),
             ("conn-a", None, "zed"),  # 우편이 연 턴 — 지금 별명
+            # 끊긴 접속 — 말의 별명
+            ("conn-x", {"text": "hi", "nickname": "ann"}, "ann"),
             ("conn-x", None, "?"),
         ],
     )
@@ -1036,7 +1084,9 @@ class TestTurnScopesAndConfirmLabels:
         r.hub.set_nickname("conn-a", "zed")
         surface = self._surface(r)
         turn = Turn("t-7", owner)
-        surface.turn_began(turn, {"message": item} if item else {"mail": {}})
+        surface.turn_began(
+            turn, {"message": item} if item else {"mail": {}}, threading.Event()
+        )
         surface.turn_ended(turn)
         snap = r.hub.register(WebConnection(id="v"))
         (start,) = [d for e, d in snap if e == "scope_start"]
@@ -1061,7 +1111,7 @@ class TestTurnScopesAndConfirmLabels:
         r = WebRenderer()
         surface = self._surface(r)
         turn = Turn("t-3", "conn-a")
-        surface.turn_began(turn, {"message": {"text": "hi"}})
+        surface.turn_began(turn, {"message": {"text": "hi"}}, threading.Event())
         surface.turn_ended(turn)
         snap = r.hub.register(WebConnection(id="v"))
         (end,) = [d for e, d in snap if e == "scope_end"]
@@ -1073,7 +1123,7 @@ class TestTurnScopesAndConfirmLabels:
         r = WebRenderer(session_dir=str(tmp_path))
         surface = self._surface(r)
         turn = Turn("t-2", "user:alice")
-        surface.turn_began(turn, {"message": {"text": "do it"}})
+        surface.turn_began(turn, {"message": {"text": "do it"}}, threading.Event())
         surface.turn_ended(turn)
         lines = [
             json.loads(x)
@@ -1088,7 +1138,7 @@ class TestTurnScopesAndConfirmLabels:
         r = WebRenderer()
         surface = self._surface(r)
         turn = Turn("t-7", "user:alice")
-        surface.turn_began(turn, {"message": {"text": "do it"}})
+        surface.turn_began(turn, {"message": {"text": "do it"}}, threading.Event())
         try:
             r.open_confirms(
                 [
@@ -1118,5 +1168,8 @@ class TestRunHasNoTurns:
         }
         assert {"turn_began", "turn_ended"} <= hooks <= set(dir(surface))
         turn = Turn("t-1", "user")
-        assert surface.turn_began(turn, {"message": {"text": "x"}}) is None
+        assert (
+            surface.turn_began(turn, {"message": {"text": "x"}}, threading.Event())
+            is None
+        )
         assert surface.turn_ended(turn) is None

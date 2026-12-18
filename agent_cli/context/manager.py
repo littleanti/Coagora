@@ -257,6 +257,8 @@ class _TurnSlot:
     session_state: str = ""
     #: 이 칸에서 마지막으로 붙인 레코드의 history 서수 (`own_last_ordinal`)
     last_ordinal: int | None = None
+    #: 자기 레코드를 기다리는 카드가 있다 (`card_ordinal`) — 이 칸의 다음 레코드가 그 카드를 묶는다(`add`)
+    card_awaits: bool = False
     #: 압축을 부른 루프의 요약기와 경계 요청의 방 (`set_compactor`)
     compactor: Callable[..., str] | None = None
     boundary_room: Callable[[], int] | None = None
@@ -572,9 +574,11 @@ class ContextManager:
         if origin:
             message["origin_turn"] = origin
         msg_tokens = self._scaled_tokens(message)  # 실측 앵커와 같은 척도
+        ordinal = self._history_ordinal
         self._cache.append(message)
-        self._cache_hidx.append(self._history_ordinal)  # P0-8a: history 정렬
-        self._turn_slot().last_ordinal = self._history_ordinal
+        self._cache_hidx.append(ordinal)  # P0-8a: history 정렬
+        slot = self._turn_slot()
+        slot.last_ordinal = ordinal
         self._history_ordinal += 1
         self.last_added_at = time.time()
         # Incremental render: keep the natural-language mirror in step so
@@ -586,6 +590,10 @@ class ContextManager:
             self._nl_cache.append(self._render_record(len(self._cache) - 1))
         self._cache_tokens += msg_tokens
         self._append_to_history(message)
+        if slot.card_awaits:
+            # 이 턴의 레코드를 기다리던 카드(`card_ordinal`)가 이 서수로 묶인다
+            slot.card_awaits = False
+            get_renderer().turn_record_added(origin, ordinal)
         # Return the stored message so callers can render exactly what was
         # stored (live card == ctx == resume).
         return message
@@ -626,9 +634,22 @@ class ContextManager:
 
     @property
     def next_ordinal(self) -> int:
-        """다음 ``add`` 가 받을 history 서수 — 레코드보다 먼저 그려지는 카드
-        (assistant·final·사용자 에코)가 자기 레코드를 가리키는 데 쓴다 (v10.6.0)."""
+        """다음 ``add`` 가 받을 history 서수 — 런이 기록한 것을 가르는 기준(`records_since`)·감사 구간의 끝. 레코드보다
+        먼저 그리는 카드는 :meth:`card_ordinal` 을 쓴다."""
         return self._history_ordinal
+
+    @_locked
+    def card_ordinal(self) -> int | None:
+        """레코드보다 **먼저** 그리는 카드(말풍선·행동·최종 답)가 가리킬 자기 레코드의 서수 (v10.6.0). 턴 구간 밖(직렬)은
+        :attr:`next_ordinal` — 다음 레코드가 그 카드의 것이다. 턴 구간 안(병렬 턴, F8)은 None: 그 사이 다른 턴이 레코드를
+        붙일 수 있어 지금은 알 수 없다 — 렌더러에 그 카드가 레코드를 기다린다고 알리고(`card_awaits_record`), 그 턴의 다음
+        레코드가 붙을 때(`add`) 그 서수로 묶는다(`turn_record_added`). 직렬의 "다음 레코드" 를 턴마다로 읽은 것이다."""
+        origin = self._origin()
+        if not origin:
+            return self._history_ordinal
+        self._turn_slots[origin].card_awaits = True
+        get_renderer().card_awaits_record(origin)
+        return None
 
     @property
     def last_ordinal(self) -> int | None:

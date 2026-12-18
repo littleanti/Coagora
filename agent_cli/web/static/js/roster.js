@@ -138,9 +138,11 @@ let qPending = [];
 // 종전처럼 떴다 사라지는 줄(사용자 지적)이 되기 때문.
 // 큐에서 빠진 메일은 곧 주입된 것이다(메일박스 drain = 관찰 주입).
 const Q_MAIL_GRACE_MS = 1500;
-const qMailSince = {}; // id → 처음 본 시각 (유예 판정)
+// 유예는 단조 시계(`performance.now`)로 잰다 — 벽시계(`Date.now`)는 시각 맞추기로 뒤로 갈 수 있고, 유예 중에 뒤로
+// 가면 유예 끝의 다시 그리기가 아직 유예라 보고 지나가 다음 queue 이벤트까지 메일 줄이 서지 않는다.
+const qMailSince = {}; // id → 처음 본 시각 (유예 판정, 단조)
 function qVisible(it) {
-  return !it.mail || Date.now() - qMailSince[it.id] >= Q_MAIL_GRACE_MS;
+  return !it.mail || performance.now() - qMailSince[it.id] >= Q_MAIL_GRACE_MS;
 }
 
 function qScheduleRemove(id) {
@@ -324,7 +326,7 @@ es.addEventListener("queue", function (e) {
   pending.forEach(function (it) {
     qPrevById[it.id] = it;
     if (it.mail && qMailSince[it.id] === undefined) {
-      qMailSince[it.id] = Date.now();
+      qMailSince[it.id] = performance.now();
       graceTimer = true;
     }
   });

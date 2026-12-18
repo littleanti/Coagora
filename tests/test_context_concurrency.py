@@ -152,6 +152,7 @@ _LOCKED_CALLS = {
     "get_raw_messages": lambda c, d: c.get_raw_messages(),
     "records_since": lambda c, d: c.records_since(0),
     "cache_ordinals": lambda c, d: c.cache_ordinals(),
+    "card_ordinal": lambda c, d: c.card_ordinal(),
     "record_on_media": lambda c, d: c.record_on_media("description", {}),
     "reconcile_actual_tokens": lambda c, d: c.reconcile_actual_tokens(100),
     "fold_resolved_interventions": lambda c, d: c.fold_resolved_interventions(),

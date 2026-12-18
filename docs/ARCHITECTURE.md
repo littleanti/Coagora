@@ -219,7 +219,7 @@ agent_cli/
 │   ├── runner.py            종류들이 공유하는 두 단계 — 역할 오버레이(`apply_role_overrides`)·ctx 생성
 │   ├── profiles.py          에이전트 프로파일 카탈로그 로더(`agents/` 하나)
 │   ├── run_agent.py         `agent` run 의 진입 — 거부 판정 → `spawn(ends_after_task)` → 과제 요청(`launch_run`·`start_run`), run 의 훅
-│   ├── agent_stop.py        사람의 정지(■ 런 정지·✕ 제거) 규칙 한 장 `STOP_RULES`·런의 정지 `LinkedStop`·stopped/removed 회신 문장
+│   ├── agent_stop.py        사람의 정지(■ 런 정지·✕ 제거) 규칙 한 장 `STOP_RULES`·런의 정지 `LinkedStop`·조용한 정지 `stopped_quietly`·stopped/removed 회신 문장
 │   ├── delegation_checks.py 에이전트를 띄우기 전 거부 판정(빈 과제·provider·순환·깊이) — run·spawn 공통
 │   ├── resident_loop.py     에이전트(run·spawn)의 루프 종류 `ResidentLoop`
 │   ├── agents_live.py       `AgentRegistry`·`AgentInstance` — 명단·상한·스레드·agents.json 저장 시점, spawn·`message` 라우팅·메일함·회신 배달(`pay_debt`)·보낸 쪽 기록(기다리는 회신)·읽기 전용 조회(`queued_for`·`taken_by`)
@@ -305,7 +305,7 @@ agent_cli/
 │   ├── base.py              `Renderer` 기본 인터페이스
 │   ├── minimal.py           `MinimalRenderer` — 상자 없는 들여쓰기 터미널 렌더러
 │   ├── web.py               `WebRenderer` — 렌더러 이벤트를 SSE 로
-│   └── web_hub.py           `EventHub` — SSE 구독자·재접속 재생 버퍼·스티키·뷰어 별명
+│   └── web_hub.py           `EventHub` — SSE 구독자·재접속 재생 버퍼·스티키·뷰어 별명·접속 뒤의 사람(viewer id)
 └── web/                     `agent-cli web` 서버와 정적 UI (선택 의존성)
     ├── __init__.py          패키지 표식(docstring)
     ├── server.py            FastAPI 앱 `create_app` 과 `WebServer`(렌더러·워커 스레드·API 상태)
@@ -542,7 +542,11 @@ AgentLoop.run()
 ```
 
 **정지는 턴 경계에서.** 신호는 `stop_event`(threading.Event) 하나다. CLI 는 첫 Ctrl+C 가 `_interrupted` 와 `stop_event` 를 세우고 두 번째가 `KeyboardInterrupt` 다.
-web 의 Stop 은 `POST /api/stop` → `WebServer.trigger_stop()` → 펌프 표면이 `set_stop_handle` 로 걸어 둔 이벤트를 세운다.
+web 의 Stop 은 `POST /api/stop` → `WebServer.trigger_stop()` → 펌프 표면이 `set_stop_handle` 로 걸어 둔 이벤트를 세운다. Stop everything
+(범위 `all`)은 세우기 전에 그 이벤트를 `AgentRegistry.quiet_stops`(약한 참조 집합)에 넣는다 — 그 플래그(병렬 턴이면 그 플래그를 부모로 둔
+턴의 `LinkedStop`)로 멈춘 런의 정지 회신은 받는 쪽을 깨우지 않는다(`agent_stop.stopped_quietly`, 런 끝 정리가 그 런의 플래그로 묻는다).
+다음 런·턴은 새 플래그로 돌아 조용하지 않다. 병렬 턴 하나의 정지는 `POST /api/turn/{id}/stop` → `WebServer.stop_turn` 이 그 턴의
+`LinkedStop` 자신을 세운다(방의 플래그는 그대로).
 `_on_interrupt` 는 `{role: user, tool: "interrupt", content: INTERRUPT_NOTICE}` 관찰 레코드를 남긴다.
 
 #### 저장과 표현
@@ -720,7 +724,7 @@ ContextManager 하나를 여러 스레드가 만진다 — 쓰는 쪽은 그 ctx
   프로세스 하나다. history.jsonl·turns.jsonl·failures.jsonl·verbose.jsonl·concurrency.jsonl·scopes.jsonl 이 이 길로 쓴다.
 - **락 순서**: 부수효과 관문(§6.7) → ctx `_lock` → 렌더러 `_lock` → `fsio` 덧붙이기 락. 앞의 것을 쥔 채 뒤의 것을 잡을 수는 있어도 거꾸로는 없다.
   관문 구간은 ContextManager 를 만지지 않는다(도구는 `RunContext` 만 받고 관찰은 놓은 뒤 기록한다). ctx 락 안에서 부르는 것 — 렌더러(모델 시점·
-  매체 표시·현재 스코프), 압축 핀의 열린 요청 조회(`Ledger.pin_ids` → 레지스트리 `_cv`) — 은 어느 것도 자기 락을 쥔 채 ctx 의 잠긴 메서드를
+  매체 표시·현재 스코프·카드 묶기), 압축 핀의 열린 요청 조회(`Ledger.pin_ids` → 레지스트리 `_cv`) — 은 어느 것도 자기 락을 쥔 채 ctx 의 잠긴 메서드를
   부르지 않는다. 요약·설명 호출, 압축 진행 알림, 압축의 turns.jsonl 기록은 ctx 락 밖이다. 렌더러는 자기 락을 놓은 뒤에 ctx 를 읽고(`prompt_scope_info`·`_finalize_prompt_scope` 는 값
   하나, `replay_from_history` 는 락 밖), 레지스트리는 `_cv` 안에서 값 하나만 읽는다. `fsio` 락 안에는 열기·쓰기·닫기(실패 때 `mkdir`)뿐이다.
 
@@ -855,7 +859,11 @@ id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌�
 `route(…, stop=, origin_turn=)`), 아니면 런(`Start.origin_turn` = 턴 id)을 돌리고 그 턴의 끝 정리(`_settle` — 정지 회신·답 없음 회신은
 그 턴이 든 빚만)를 한 뒤, 어떻게 끝나든 턴을 닫는다. 런 도중 턴 경계에서 흡수한 명령도 그 턴의 정지로 간다(`TurnsActor.route`). 정지는
 턴마다 자기 플래그(`agent_stop.LinkedStop` — 엔진이 스스로 세우는 정지는 그 턴만)이고 그 플래그는 방의 플래그와 main 상자의 닫힘을
-함께 본다. 방의 플래그는 표면(■·Ctrl+C)과 main 상자(닫기)에 걸린다 — 방 전체의 정지다. 이미 선 방의 플래그는 새 턴에 물려주지 않는다.
+함께 본다. 표면은 턴 묶음을 열 때 그 플래그를 받는다(`turn_began(turn, opened, stop)` — 웹은 턴 하나의 정지에 건다). 방의 플래그는
+표면(■·Ctrl+C)과 main 상자(닫기)에 걸린다 — 방 전체의 정지다. 이미 선 방의 플래그는 새 턴에 물려주지 않는다. 멈춘 턴의 정지 회신이
+받는 쪽을 깨우는가는 그 턴의 플래그가 정한다(`AgentRegistry.quiet_stops` — 위 "정지는 턴 경계에서"). 턴 스레드를 띄우다 실패하면 펌프가
+그 말풍선을 내고, 그마저 실패해도 시작의 실패를 그대로(그 원인·문맥 그대로) 던진다 — 말풍선의 실패는 표면의 오류 길(`run_failed`,
+웹은 화면에 알린다)로 따로 알리고, 표면이 받지 않으면 시작의 실패의 비어 있는 문맥(`__context__`)에 단다(`_echo_after_failure`).
 열린 턴이 하나도 없을 때(방이 조용해질 때) 방의 플래그를 풀고, 그동안 끝난 런들을 한 구간으로 감사하고(`SessionAuditor.runs_ended`),
 표면에 한가함을 알린다. 표면이 삼키지 않은 턴의 예외(턴의 일, 턴 닫기)는 main 상자를 닫아 다른 턴과 펌프를 끝내고, 턴이 모두 끝난 뒤
 펌프가 처음 것을 다시 던진다. 펌프 자신의 예외(턴 열기의 실패·Ctrl+C)는 열다 만 턴을 닫고 main 상자를 닫은 뒤, 돌던 턴이 모두 끝나기를
@@ -1333,20 +1341,49 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
 - 읽은 값을 내는 일은 읽기와 내기가 한 걸음이다: 다른 곳의 상태를 떠서 스티키·status.json 으로 내는 함수 — 명단(`AgentRegistry._notify_roster`), 대기열(`WebServer.broadcast_queue`), 작업(`JobRegistry._changed`), 노브(`WebServer.broadcast_knobs`), status.json(`WebRenderer._publish_status`), 입력창 상태(`WebRenderer.worker_busy`·`worker_idle`·
 `turn_counts` — `_worker_state_step`), 📋 띠(`WebRenderer.open_items`·`close_open_items` — `_open_items_step`) — 는 여러 스레드가 부르므로 각자 그 일만 하는 락 하나로 뜨기와 내기를 묶는다. 묶지 않으면 먼저 뜬 값이 나중에 나가 새 값을 덮는다. 그 락은 그 걸음에만 쓴다(레지스트리의 `_cv`·작업 표의 락·렌더러의 `_lock` 을 쥔 채 렌더러를 부르지 않는다).
 - 관문: 순수 ASGI `_AuthMiddleware` 하나가 요청 출처(`_origin_refusal` — `Host` 이름·`Origin`, 403)를 먼저, 인증(401)을 그다음에 본다. 엔드포인트에는 둘 다 없다.
-- 다중 뷰어 — 모두 동등하게 입력·대기열을 쓸 수 있다.
+- 다중 뷰어 — 모두 동등하게 입력·대기열을 쓸 수 있다. 접속(`WebConnection.id`, 스트림마다의 전송 id — 대기열 취소·명단)과 사람은 따로다:
+  사람은 스트림을 연 브라우저의 viewer id(`/api/stream?viewer=`, `WebConnection.viewer`), 없으면 접속 id 다(`EventHub.person_of`). 말은
+  `/api/input` 본문의 `viewer` 로 사람을 댈 수 있고 그것이 앞선다(`WebServer.sender` — 스트림이 먼저 닫힌 말·스트림 없는 호출자). viewer id 는
+  병렬 방에서만 효력이 있다 — 두 문 모두 `WebServer.viewer_in_effect` 하나가 검사하고(틀리면 400) 직렬 방이면 버린다(""; 그 아래 허브·대기열은
+  viewer 없는 접속만 본다). 방이 병렬인지는 main 상자가 턴의 상자인가(`parallel_turns`)이고, 서버를 지을 때 `parallel` 이 세운다 — 펌프의
+  `TurnRegistry` 보다 먼저 붙은 스트림도 같이 판정되게. 허브는
+  viewer id 마다 별명을 접속이 끊긴 뒤에도 든다(`_viewer_names` — 돌아온 브라우저가 되찾는다). 주는 별명(`_assign_nickname_locked`)은 다른
+  열린 사람의 것과 겹치지 않는다: 아무도 갖지 않고 기억되지도 않은 풀 이름 → 열린 사람이 갖지 않은 풀 이름(떠난 브라우저의 것도 된다) →
+  `<풀 이름> #<k>`(k 는 열린 이름을 피해 센다). 돌아온 브라우저의 이름을 그 사이 다른 열린 사람이 가졌으면 새로 뽑아 그것을 기억한다 — 그
+  사람의 탭이 이미 열려 있으면 그 이름 그대로다. 고른 별명은 겹칠 수 있다. 별명은 viewer 가 있으면 사람의 것이라 `set_nickname` 이 그
+  사람의 열린 접속 모두를 바꾼다(없으면 접속마다).
+  모델이 읽는 작성자는 `person_name`(모르면 `?`), 화면의 이름표는 `person_label`(이름 없는 viewer 는 그 id)이다. 대기열 취소의 소유권은
+  사람이 아니라 말을 넣은 접속이다(`MainInput.cancel`). 사람 id 의 형식과 예약어(`system`·주소·항목 id 꼴)는
+  `main_input.person_id_refusal` 하나가 판정한다 — `/api/stream` 의 viewer 와 `/api/input` 본문의 `conn_id`·`viewer`(확인 명령보다 먼저).
 - 병렬 턴: `web --concurrency-contract parallel` 이 `SessionSpec.parallel_turns` 를 `--max-concurrent-turns` 로 세우고(`main._parallel_turns`),
-  `--lock-scope` 를 주지 않았으면 `conflict` 로 연다. 사람은 접속(`conn_id`)이다. 턴 수는 `WebServer.broadcast_queue` 가 대기열과 같은
-  걸음에서 창구(`PostOffice.turn_counts` — 열린 턴, 상한에 막혀 기다리는 소유자)를 떠 `WebRenderer.turn_counts` 로 낸다 — `worker_state` 가
-  `{busy, active_turns, pending_turns}` 가 되고 status.json 은 열린 턴이 있을 때만 `active_turns` 를 싣는다(직렬은 창구에 턴이 없어 `{busy}`
-  그대로). 그 걸음은 main 상자가 바뀔 때마다 돈다 — 사람의 말은 `MainInput` 의 알림(넣기·꺼내기·취소·턴 열기·닫기), 메일은
-  레지스트리의 알림(`AgentRegistry.on_pending_change` — 메일이 서거나 흡수·회수될 때). 그래서 상한이 찬 동안 선 보고·메일도 곧바로
-  `pending_turns` 에 든다. 턴마다 `WebSurface.turn_began` 이 그 턴 스레드의
-  렌더러 스코프(`kind="turn"`, 이름표 `main · t-N · <사람>`)를 열고, 확인 카드(`WebRenderer.open_confirms`)는 묻는 턴의 이름표를 받는다.
-  📋 띠(`WebRenderer.open_items`)는 열린 항목이 있는 일 주인마다 마지막 장부를 들고 그 합을 낸다(남은 예산은 그 가운데 가장 적은 것,
-  빈 장부는 주인을 뺀다). 장부는 턴의 런의 것이라 턴이 닫히면 `WebSurface.turn_ended` 가 그 주인을 뺀다(`close_open_items`) — 그 턴이 건
-  요청의 회신 기다림도 함께 빠진다(런의 끝은 그 턴이 든 빚과 사람의 요청을 닫지만 그 턴이 건 요청은 닫지 않는다): 회신이 와서 그 사람의
-  다음 턴을 열 때까지 띠에 없고, 그 다음 턴의 장부도 턴마다라 싣지 않는다(병렬 턴의 한계). 띠와 `worker_state` 는 턴들이 저마다 내므로
-  뜨고 내는 일이 한 걸음이다(아래 "읽기와 내기가 한 걸음"). `/api/stop` 은 방의 정지라 모든 턴을 멈춘다.
+  `--lock-scope` 를 주지 않았으면 `conflict` 로 연다. 말의 주인(턴의 소유자, 그 사람의 일의 주인 `main:<사람>`)은 위의 사람이다
+  (`WebServer.enqueue` → `MainInput.enqueue(person=)`). 턴 수는 `WebServer.broadcast_queue` 가 대기열과 같은
+  걸음에서 창구(`PostOffice.turn_counts` — 열린 턴, 상한에 막혀 기다리는 소유자 `waiting_owners`, 이제까지 연 턴)를 떠
+  `WebRenderer.turn_counts` 로 낸다 — `worker_state` 가 `{busy, active_turns, pending_turns, opened_turns}` 가 되고 status.json 은 열린 턴이
+  있을 때만 `active_turns` 를 싣는다(직렬은 창구에 턴이 없어 `{busy}` 그대로). 그 걸음은 main 상자가 바뀔 때마다 돈다 — 사람의 말은
+  `MainInput` 의 알림(넣기·꺼내기·취소·턴 열기·닫기), 메일은 레지스트리의 알림(`AgentRegistry.on_pending_change` — 메일이 서거나
+  흡수·회수될 때). 그래서 상한이 찬 동안 선 보고·메일도 곧바로 `pending_turns` 에 든다.
+- 턴의 화면: 턴마다 `WebSurface.turn_began` 이 그 턴을 서버의 턴 표(`WebServer.add_turn` — 턴·그 턴을 연 말의 id·그 턴의 정지; `GET
+  /api/turns` 가 읽고 `POST /api/turn/{id}/stop` 이 세운다, 직렬은 둘 다 409)에 건 뒤 그 턴 스레드의 렌더러 스코프(`kind="turn"`, 이름표
+  `main · t-N · <사람>`)를 열고, `turn_ended` 는 턴 표에서 먼저 뺀 뒤 스코프를 닫는다. 확인 카드(`WebRenderer.open_confirms`)는 묻는 턴의
+  이름표를 받는다. 렌더러는 턴 스코프의 사슬 안에서 난 이벤트에 `turn_id` 를 단다(`_shape` — 스코프 사슬을 거슬러 `kind="turn"` 을 찾는다;
+  직렬에는 턴 스코프가 없다). 스티키(`set_sticky`)는 달지 않는다 — 방의 상태라 늦게 붙은 화면의 스냅샷과 라이브가 같아야 한다. ⏳·🔁 띠(`wait_in_place`·`stale_loop`)는 턴 자신의 루프(스레드의 가장 안쪽 스코프가 턴)이면
+  `<이름>:<턴>` 스티키와 `turn_id` 를 실은 같은 이벤트로 내고(status.json 은 방의 것만), 턴이 닫히면 `WebRenderer.turn_closed` 가 거둔다.
+  🧵 잡의 주인이 사람의 일(`main:<사람>`)이면 `jobs_changed` 가 `owner_label`(`WebRenderer.person_label`)을 단다.
+- 레코드보다 먼저 그리는 카드의 서수: 카드가 가리킬 레코드는 `ContextManager.card_ordinal()` 이 정한다 — 턴 구간 밖(직렬)은
+  `next_ordinal`, 병렬 턴 안은 그 사이 다른 턴이 기록할 수 있어 None 이고 렌더러에 그 턴의 레코드를 기다린다고 알린다
+  (`card_awaits_record(턴)` — 다음 카드 이벤트가 `hidx` 대신 열쇠 `card` 를 싣는다). 그 턴의 칸이 다음 레코드를 붙이면 `add` 가
+  `turn_record_added(턴, 서수)` 를 부르고 렌더러가 영속 이벤트 `card_hidx {cards, hidx}` 로 묶는다(프런트 `timeline.js` 가 그 카드에
+  `data-hidx` 를 달고 모델 시점을 다시 본다). 그 카드에서 열린 스코프는 컨테이너의 마지막 카드의 서수(`_container_hidx`) 대신 그 열쇠
+  (`_container_card`)를 싣고 같은 `card_hidx` 로 묶인다 — 묶일 때 재개 사이드카에 `scope_hidx` 를 적어 `_scope_replay_events` 가 그
+  스코프에 서수를 준다(열쇠는 프로세스마다라 재생하지 않는다). 턴이 닫히면 남은 열쇠는 잊는다.
+- 📋 띠(`WebRenderer.open_items`)는 열린 항목이 있는 일 주인마다 마지막 장부를 들고 그 합을 낸다(남은 예산은 예산이 있는 주인 가운데
+  가장 적은 것, 빈 장부는 주인을 뺀다). 병렬 턴의 주인은 그 사람이다. 턴이 닫히면 `WebSurface.turn_ended` 가 그 주인의 장부에서 그 턴의
+  런이 닫은 것을 빼고(`close_open_items`) 회신 기다림(`source="awaiting"`)만 예산 없이 남긴다. 기다림의 출처는 우편 장부의 열린 r 줄이다 —
+  회신이 닿을 때 닫히고, 턴이 닫혀도 열려 있으며 그 동안 창구가 그 턴의 소유자를 기억한다. 그래서 화면의 장부 사본(`Ledger.snapshot` →
+  `QuestionPort.awaited_on_screen` → `AgentRegistry.person_awaited_replies`)은 그 사람의 턴들이 기다리는 것 전부를 싣고, 모델의 꼬리
+  (`awaited`)는 그 턴의 것이다. 띠와 `worker_state` 는 턴들이 저마다 내므로 뜨고 내는 일이 한 걸음이다(아래 "읽기와 내기가 한 걸음").
+  `/api/stop` 은 방의 정지라 모든 턴을 멈춘다.
 - `--base-path <prefix>`: 프런트 URL 이 전부 상대 경로이고 `index` 가 `<base href="<prefix>/">` 를 넣어, 리버스 프록시의 경로 접두 밑에서 돈다.
 - 세션별 `web.json`(주소·토큰·pid, 있으면 title·endpoint)과 `status.json` 을 `instance_file.py` 가 쓴다 — 바깥 오케스트레이터(보드)가 읽는다. `--idle-timeout` 이면 `web/idle.py` 가 스스로 끝낸다.
 - 프런트(`web/static/`)는 빌드 없는 ES 모듈이다(docs/web-modules/DESIGN.md). 요소는 `dom.js` 의 `el(tag, classes, text)`(세 번째 인자는 textContent)로 만들고,

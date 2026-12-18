@@ -239,9 +239,10 @@ class Ledger:
 
         항목 순서: 기다리는 회신(v10.141.0 — 띠의 머리가 "Waiting for N reply" 로 말한다),
         행동으로 닫는 빚, `complete` 로 닫는 요청 마지막. 빚의 ``turns`` 는 포트가 연 때를
-        모르므로 ``None``."""
+        모르므로 ``None``. 기다리는 회신은 사람이 보는 것이다(`QuestionPort.awaited_on_screen` — main 의 병렬 턴이면
+        그 사람의 턴들이 기다리는 것 전부, F8). 꼬리(`block`)는 이 런의 것(`awaited`)이다."""
         items: list[dict] = []
-        for r in self.awaited():
+        for r in self._from_port("awaited_on_screen"):
             items.append(
                 {
                     "id": str(r.get("id") or ""),

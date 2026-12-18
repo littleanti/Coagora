@@ -1142,8 +1142,8 @@ class TestStaticUI:
         fn = js_fn_body(js, "ensureTaskGroup")
         # v9.8.0: `finishCard(card, {task_id: parent}, 자기채널)` — 중첩 위치는
         # 부모가, 채널 귀속은 자기가 정한다. 종전엔 append 뒤에 `data-ch` 를
-        # 다시 칠했다.
-        assert "finishCard(card, { task_id: parent }" in fn
+        # 다시 칠했다. (F8: 부른 카드의 열쇠 ``card`` 도 함께 넘긴다.)
+        assert "finishCard(card, { task_id: parent, card: cardKey }" in fn
         assert "$messages.appendChild(card)" not in fn  # 루트 직결 회귀 가드
         # scope_start 핸들러가 parent 를 실제로 넘겨야 배선이 산다.
         handler = js.split('es.addEventListener("scope_start"', 1)[1].split(
@@ -1348,7 +1348,7 @@ class TestStaticUI:
         from agent_cli.web.surface import WebSurface
 
         renderer = MagicMock()
-        ctx = MagicMock(next_ordinal=7)
+        ctx = MagicMock(**{"card_ordinal.return_value": 7})
         surface = WebSurface(
             renderer=renderer,
             server=MagicMock(),

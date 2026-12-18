@@ -317,9 +317,11 @@ class TestDebtsArePerTurn:
             reply_debts=lambda addr, *, origin_turn: (
                 asked.append((addr, origin_turn)) or []
             ),
-            main_stop_wakes=True,
         )
-        assert agent_stop.answer_main_debts(registry, [], origin_turn="t-2") == 0
+        assert (
+            agent_stop.answer_main_debts(registry, [], origin_turn="t-2", wakes=True)
+            == 0
+        )
         assert asked == [("main", "t-2")]
 
 
@@ -340,7 +342,7 @@ class _Registry(FakeRegistry):
             owner, activity, stopped=stopped, origin_turn=origin_turn, **meta
         )
 
-    def answer_main_debts_as_stopped(self, records, *, origin_turn):
+    def answer_main_debts_as_stopped(self, records, *, origin_turn, stop):
         self.stopped.append(origin_turn)
 
 
@@ -961,7 +963,7 @@ class _Surface:
     def echo(self, item):
         pass
 
-    def turn_began(self, turn, opened):
+    def turn_began(self, turn, opened, stop):
         pass
 
     def turn_ended(self, turn):

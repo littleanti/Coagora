@@ -461,15 +461,111 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 ### F8 — 턴 화면·턴 단위 정지
 
 - **내용**:
-  - SSE 이벤트에 `turn` 필드를 붙인다(scope 에서 유도).
+  - SSE 이벤트에 턴 필드(`turn_id`)를 붙인다(scope 에서 유도).
   - `app.js` 에 턴별 카드·레인과 활성 턴 칩을 만든다.
-  - `GET /api/turns`: `{id, owner, opened_by}` 만 돌려주고 본문 텍스트는 넣지 않는다.
+  - `GET /api/turns`: `{id, owner, label, opened_by}` 만 돌려주고 본문 텍스트는 넣지 않는다.
   - `POST /api/turn/{id}/stop`(D3).
   - 대기 중인 턴도 목록에 보이고 취소할 수 있다. 취소는 기존 `/api/queue/cancel` 을 재사용한다.
 - **이식할 연구 테스트**: `TestPerTurnInterrupt`, `TestStopAllParallel`, `test_turn_registry` 의 interrupt 그룹.
 - **새 테스트**: `tests/web_static.py` 로 턴별 카드가 분리되는지 본다. `AGENT_CLI_BROWSER_TESTS=1` 에서 두 턴을 동시에 스트리밍하는 브라우저 테스트를 둔다. serial 에서 `/api/turns` 는 409 다.
 - **문서**: REFERENCE web(턴 표시, 정지 단추). ARCHITECTURE web hub·static 절.
 - **완료**: 브라우저 테스트가 통과한다(`RELEASING.md` 는 static 을 바꾸면 브라우저 테스트를 요구한다).
+- **나눔 (2026-12-18)**: 두 커밋 — `+pt.16` 서버 쪽(끝점·정지 의미·정체·띠·카드 서수), `+pt.17` 화면(static·브라우저 테스트). 그래서 F9 는 `+pt.18`, F12 는 그 뒤 번호다. 두 커밋 모두 직렬은 바이트가 같다(SSE 스트림·`status.json`·history·oracle).
+- **`+pt.16` 에서 정한 것** (권고안 — 착수 때 정한 것을 구현 결과로 정정):
+  - **턴 끝점**:
+    - `GET /api/turns`(병렬)는 `{turns:[{id, owner, label, opened_by}], waiting:[{owner, label}]}` 를 돌려준다. 말 본문은 없다.
+      - `opened_by` 는 `u-N` 이나 `mail` 이다.
+      - `label` 은 사람의 표시 이름이다. 시스템 턴은 `system`.
+      - 직렬은 409.
+    - `POST /api/turn/{id}/stop` 은 그 턴의 정지 깃발만 세운다. 방 깃발·다른 턴·에이전트는 그대로 돈다. 모르는 턴이나 닫힌 턴은 404, 직렬은 409.
+    - 방의 누구나 아무 턴을 멈출 수 있다. 보는 이는 모두 동등하고 `/api/stop` 과 같은 규칙이다. 연구 분기는 턴의 주인만 멈추게 했지만 그 규칙은 따르지 않았다.
+  - **"Stop everything" 의 조용함**:
+    - `main_stop_wakes` 를 없애고 `AgentRegistry.quiet_stops` 를 두었다. "Stop everything" 이 세운 정지 깃발을 담는 약한 집합이다.
+    - 런의 `LinkedStop` 이나 그 부모인 방 깃발이 이 집합에 있으면, 그 런의 정지 회신은 턴을 깨우지 않는다.
+    - 집합은 사람이 아니라 깃발을 담는다. 그래도 효과는 사람별과 같다:
+      - 한 사람에게 열린 턴은 하나뿐이다(`_open_turns` 가 주인에서 턴으로 간다). 그래서 그 사람의 다음 턴은 멈춘 턴이 정리된 뒤에야 새 깃발로 열린다.
+      - 이미 세워진 방 깃발은 새 턴에 다시 주지 않고 새 깃발을 묶는다.
+    - 다른 사람의 턴이 열려도 조용함은 풀리지 않는다. 턴 하나만 멈추면 조용하지 않다.
+    - 검증 시나리오로 확인한 결과, 한 사람의 턴 셋이 차례로 조용 → 깸 → 조용이었다. 직렬은 HEAD 와 같다.
+  - **사람의 정체 = 브라우저의 viewer id**:
+    - **받는 곳**: `GET /api/stream?viewer=` 와 `/api/input` 본문의 `viewer`. 본문으로 받으므로 스트림 없이도 사람이 정해진다 — 새로고침 경합을 막고, F12 벤치가 쓸 길이 된다.
+    - **한 곳에서 정한다**: 요청을 사람으로 바꾸는 곳은 `WebServer.sender(conn_id, viewer)` 하나다.
+    - **형식**:
+      - 1–64 자의 `[A-Za-z0-9_-]` 이고 첫 글자는 영숫자다.
+      - 예약된 값은 400 이다. 대소문자를 무시하고 `system`·`main`·`user`·`agent`, 그리고 항목 id 꼴(`u-`·`n-`·`r-`·`q-`·`c-`·`t-`)이 해당한다.
+      - `/api/input` 의 `conn_id` 에도 두 방식 모두 같은 규칙을 쓴다. 직렬이 달라지는 것은 이것 하나다. 실제 브라우저의 16 hex·테스트·벤치는 모두 통과한다.
+    - **viewer 는 병렬에서만 효과가 있다**:
+      - 직렬은 형식만 검사하고 값을 버린다. 갈림은 `WebServer.viewer_in_effect` 한 곳뿐이다.
+      - 그래서 `+pt.17` 화면이 직렬에서도 viewer 를 보내도 직렬은 바이트가 같다(viewer 를 보내는 직렬 web 시나리오로 비교).
+      - 방이 병렬인지는 서버를 만들 때 정한다(`WebServer(parallel=)`). 턴 레지스트리는 uvicorn 이 뜬 뒤에 만들어지므로, 그렇게 하지 않으면 부팅 중에 연 스트림이 viewer 를 잃는다.
+    - **한 브라우저의 두 탭은 한 사람이다**:
+      - 열린 턴도 하나, 이름도 하나다. 한 탭에서 이름을 바꾸면 다른 탭도 바뀌고, 턴 카드 제목은 사람의 이름을 쓴다.
+      - 대기열 취소는 지금처럼 메시지·접속별이다(D4). 대기열 항목은 사람이 접속과 다를 때 `person` 을 싣는다.
+    - **이름**:
+      - 다시 온 viewer 는 자기 이름을 돌려받는다.
+      - 서버가 주는 이름은 지금 열려 있는 다른 사람의 이름과 겹치지 않는다. 사람이 직접 고른 이름은 겹칠 수 있다.
+      - 뽑는 차례: 살아 있지도 기억되지도 않은 풀 이름 → 살아 있지 않은 풀 이름(없는 viewer 의 기억된 이름도 다시 쓸 수 있다) → `<풀 이름> #k`(k 는 겹치지 않을 때까지 센다).
+      - 돌아온 viewer 의 기억된 이름을 지금 다른 사람이 쓰고 있으면 새로 뽑고, 그것을 기억한다.
+      - 이미 접속한 viewer 의 다른 탭은 그 사람의 지금 이름을 그대로 받는다 — 한 사람이 두 이름을 갖지 않게.
+      - 기억은 한 세션에서 브라우저마다 짧은 줄 하나라 따로 줄이지 않는다.
+      - 이름 없는 viewer 는 화면에는 id 로, 모델에는 `?` 로 보인다.
+    - **사칭**: viewer 를 아는 사람은 그 사람으로 말할 수 있다. 보는 이는 토큰을 나눈 동등한 사람이라 막지 않는다. 이것으로 본문이나 기다리는 회신이 새로 드러나지는 않는다.
+  - **📋 띠의 기다리는 회신**:
+    - 근거는 우편국의 열린 회신 줄이다(`awaited_replies` 가 읽는 것). 회신이 오면 정확히 닫히고, 턴보다 오래 산다.
+    - 턴이 닫혀도 기다리는 항목은 띠에 남는다(`close_open_items`).
+    - 그 사람의 다음 턴은 그 사람의 턴들이 기다리는 회신을 모두 띠에 싣는다(`awaited_on_screen` → `person_awaited_replies`).
+    - 모델의 `## Open Items` 꼬리는 그대로 턴별이다(`awaited`). 사람 단위로 모으는 것은 화면뿐이다.
+  - **카드 `hidx`**:
+    - `ContextManager.card_ordinal()` 이 정한다:
+      - 턴 밖(직렬)에서는 `next_ordinal` 이다.
+      - 턴 안에서는 값이 없다. 대신 카드가 키 `card` 를 싣고, 그 턴의 다음 레코드가 영속 사건 `card_hidx {cards, hidx}` 로 카드를 묶는다.
+    - 키 달린 카드에서 연 스킬·런 범위도 `card` 를 싣고, 같은 사건으로 호출자 `hidx` 를 받는다. 재개할 때는 사이드카의 `scope_hidx` 로 받는다.
+    - 레코드를 남기지 않는 명령의 카드는 `hidx` 없이 남는다.
+    - 카드·범위 장부(`_container_card`·`_scopes_awaiting` 등)는 `turn_record_added`·`turn_closed` 에서 렌더러 `_lock` 안에서 바꾼다(ctx → 렌더러, 문서의 순서). `_shape` 는 HEAD 의 `_container_hidx` 처럼 그 턴의 사건이 그 턴의 스레드에서 난다는 것에 기댄다.
+  - **스레드 시작 실패 뒤의 되울림 실패**:
+    - 시작 실패를 자기 사슬 그대로 올린다.
+    - 되울림 실패는 `surface.run_failed` 로 알린다. surface 가 받지 못하면 — `run_failed` 가 던져도 받지 못한 것으로 친다 — 시작 실패의 `__context__` 가 비어 있을 때만 거기에 붙인다.
+    - 시작 실패의 원인으로 잇지는 않는다.
+  - **연 턴 수**: 병렬 `worker_state` 에 늘기만 하는 `opened_turns` 를 싣는다(`PostOffice.turn_counts` 의 셋째 값). 직렬은 `{busy}` 그대로다.
+  - **SSE `turn_id`**:
+    - 이름이 `turn` 이 아닌 것은 `turn` 이 이미 LLM 턴 번호이기 때문이다.
+    - 턴 안에서 난 사건에 병렬에서만 붙는다. 안에서 연 스킬·에이전트 범위의 사건도 포함한다.
+    - 방 sticky(`worker_state`·`queue`·`open_items`·`jobs` …)는 턴 스레드에서 내도 싣지 않는다 — 실시간에도, 재생에도.
+  - **⏳/🔁 띠는 턴별**:
+    - 턴별 sticky 슬롯 `waiting_in_place:<t>`·`stuck:<t>` 에 둔다. 사건 이름은 같고 `turn_id` 를 싣는다.
+    - 그 턴 자신의 루프만 그린다. 턴이 닫히면 지운다(정지·오류로 닫혀도).
+    - `status.json` 에는 방 슬롯만 싣는다.
+    - **지금 화면의 한계**: 이 슬롯을 방 띠에 그려서 한 턴의 지움이 다른 턴의 띠를 가린다. `+pt.17` 이 닫는다. 그때까지 병렬(opt-in)에서만 생긴다.
+  - **잡 칩**: `main:<사람>` 잡에 `owner_label` 을 싣는다(`jobs` sticky·`status.json`·`/api/health`). 모델에는 보이지 않는다.
+  - **메일 줄 유예는 단조 시계로 잰다** (5차):
+    - 대기열의 메일 줄은 처음 본 뒤 1.5초가 지나야 선다(`roster.js` `Q_MAIL_GRACE_MS`). 그 경과를 벽시계(`Date.now`)로 재면, 유예 중에 시계가 뒤로 갈 때 유예 끝의 다시 그리기가 "아직 유예" 로 보고 지나가고, 다음 `queue` 사건까지 메일 줄이 서지 않는다.
+    - 이 기계의 WSL 벽시계는 약 31초마다 약 1.6초 뒤로 간다. 그래서 `performance.now()`(단조)로 잰다.
+    - 브라우저 `test_mail_queue.py` 의 흔들림 셋(재접속 테스트, `test_busy_mail…`, `test_no_hint_line…`)이 모두 이것이었고 HEAD 에서도 났다. HEAD 와 번갈아 돌려 재접속 테스트 HEAD 4/30 → 0/30, 파일 전체 HEAD 5/20 → 0/20.
+    - 처음에 회귀로 본 수치(HEAD 0/62 대 트리 7/63)는 한쪽씩 몰아 돌린 것이 시계 주기와 맞물린 탓이었다. 흔들림 비교는 번갈아 돌린다.
+    - node 테스트 `TestTheQueueGrace` 가 단조 시계는 나아가고 벽시계는 뒤로 갈 때 두 줄이 다 서는지 본다(옛 코드에서 실패).
+  - **테스트**:
+    - 새 파일 `tests/test_web_turn_control.py`.
+    - 연구 테스트와의 대응:
+      - `TestPerTurnInterrupt` → `TestTurnEndpoints`·`TestStoppingOneTurnInARunningRoom`.
+      - `TestStopAllParallel` → `TestQuietStops`, 그리고 `+pt.15` 의 방 정지 끝-끝 테스트.
+      - `test_turn_registry` 의 interrupt 그룹 → 404·턴 정지 테스트.
+      - `test_interrupted_turn_releases_the_gate` → 턴 정지 뒤 같은 사람의 다음 말이 새 턴을 연다.
+    - 직렬 비교: oracle 51 파일, web 추가, 스킬, "Stop everything", viewer 변형이 모두 HEAD 와 같다.
+  - **기존 틈(정리 목록)**:
+    - 브라우저 테스트 `test_task_group_collapse::test_header_toggles_and_body_padding_click_collapses` 가 브라우저 전체 실행에서 HEAD 에서도 실패한다(단독으로는 통과). 펼친 본문이 750 px 뷰포트보다 커서 바닥을 따라가는 목록이 스크롤되고, 테스트의 클릭이 화면 밖에 떨어진다.
+    - 기준선 실패 `test_export_endpoints_are_gone` 의 원인: 편집 설치가 추적하지 않는 `agent_cli/integrations/__pycache__` 를 이름공간 패키지로 잡는다.
+- **`+pt.17` 착수 때 정한 것** (권고안):
+  - **화면**: 턴 카드·레인·활성 턴 칩. 턴 목록과 턴별 정지 단추. 기다리는 턴 취소(`/api/queue/cancel`).
+    - "Stopping…" 은 busy 가 꺼지거나 `opened_turns` 가 늘 때 푼다.
+    - ⏳/🔁 띠는 턴 카드 안에 그린다 — 위의 중간 한계를 닫는다. ⏳ 의 "type to steer it" 은 그 턴의 사람에게만 보인다.
+    - 잡 칩은 `owner_label` 을 보인다.
+    - 취소 UI 는 메시지·접속 단위다(`/api/turns` 는 기다리는 사람을 보인다).
+    - `stream_stall`(스트림 멈춤 표시)도 방 sticky 슬롯 하나라 턴마다 나눌지 ⏳/🔁 와 함께 정한다.
+  - **클라이언트**: viewer id 를 `localStorage` 에 두고 `/api/stream` 과 `/api/input` 모두에 보낸다.
+  - **테스트**: 두 턴을 동시에 스트리밍하는 브라우저 테스트. `tests/browser/` 전체가 통과해야 한다.
+- **환경**: 이 기계의 WSL 에서 브라우저 테스트가 돈다. 2026-12-18 에 Playwright 가 기대하는 Chromium 1259 를 받았다. 그 전에 구현 담당이 "Chromium 없음" 으로 본 것은 판이 맞지 않았던 탓이다.
+  - WSL 벽시계가 약 31초마다 약 1.6초 뒤로 간다. 클라이언트의 경과 시간 판정은 단조 시계로 하고, 흔들림 비교는 HEAD 와 번갈아 돌린다.
+  - node 는 Windows 에만 있다. Windows 에서는 `PYTHONUTF8=1` 로 돌린다 — 없으면 node 출력을 cp949 로 읽어 node 테스트가 실패한다.
 
 ### F9 — 턴 스코핑 `--turn-scoping` (parallel 에서만 작동, 기본 on)
 

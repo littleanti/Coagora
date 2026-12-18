@@ -17,7 +17,11 @@ from agent_cli.web.surface import WebSurface
 
 @pytest.fixture
 def parts():
-    renderer, server, ctx = MagicMock(), MagicMock(), MagicMock(next_ordinal=3)
+    renderer, server, ctx = (
+        MagicMock(),
+        MagicMock(),
+        MagicMock(**{"card_ordinal.return_value": 3}),
+    )
     dispatch = MagicMock(return_value=False)
     surface = WebSurface(
         renderer=renderer,

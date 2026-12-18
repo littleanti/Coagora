@@ -1490,9 +1490,8 @@ def s11_stop_everything(root: Path) -> dict:
     def stop_everything(msgs):
         s = box["s"]
         assert s.recorder.main_waiting.wait(_PATIENCE_S)
-        s.reg.main_stop_wakes = (
-            False  # 서버의 Stop everything 과 같이 — main 의 정지 회신도 깨우지 않는다
-        )
+        # 서버의 Stop everything 과 같이 — 그 정지로 멈춘 main 의 정지 회신도 깨우지 않는다(세우기 앞에)
+        s.reg.quiet_stops.add(s.surface.stop)
         s.surface.stop.set()  # main 먼저 (서버·Ctrl+C 와 같은 순서)
         box["stopped"] = s.reg.stop_all_runs(wakes_requesters=False)
         return call("shell", command="true")
@@ -3374,9 +3373,8 @@ def s32_quiet_reply_then_waking_mail(root: Path) -> dict:
     def stop_everything(msgs):
         s = box["s"]
         assert s.recorder.main_waiting.wait(_PATIENCE_S)
-        s.reg.main_stop_wakes = (
-            False  # 서버의 Stop everything 과 같이 — main 의 정지 회신도 깨우지 않는다
-        )
+        # 서버의 Stop everything 과 같이 — 그 정지로 멈춘 main 의 정지 회신도 깨우지 않는다(세우기 앞에)
+        s.reg.quiet_stops.add(s.surface.stop)
         s.surface.stop.set()  # main 먼저 (서버·Ctrl+C 와 같은 순서)
         box["stopped"] = s.reg.stop_all_runs(wakes_requesters=False)
         return call("shell", command="true")

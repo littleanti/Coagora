@@ -52,6 +52,9 @@ class FakeRegistry:
     def __init__(self, working=()):
         self.working = list(working)
         self.calls: list = []
+        self.quiet_stops: set = (
+            set()
+        )  # "Stop everything" 이 누른 정지 플래그(`AgentRegistry.quiet_stops`)
 
     def working_agents(self):
         return list(self.working)
@@ -236,8 +239,19 @@ class TestWebStop:
         reg.working = ["agt-5"]
         r = client.post("/api/stop?token=t", json={"scope": "all"})
         assert r.json() == {"stopped": True, "agents": ["agt-5"]} and ev.is_set()
-        # Stop all agents 의 회신은 main 을 깨우고, Stop everything 의 것은 깨우지 않는다
+        # Stop all agents 의 회신은 main 을 깨우고, Stop everything 의 것은 깨우지 않는다 — main 이 갚는 것도(그 정지
+        # 플래그가 조용한 정지다)
         assert reg.calls == [("all", "user", True), ("all", "user", False)]
+        assert reg.quiet_stops == {ev}
+
+    def test_stopping_main_alone_is_not_quiet(self, web):
+        server, client = web
+        reg = FakeRegistry()
+        server.agent_registry = reg
+        ev = threading.Event()
+        server.set_stop_handle(ev)
+        assert client.post("/api/stop?token=t").json()["stopped"] is True
+        assert ev.is_set() and reg.quiet_stops == set()
 
     def test_default_scope_is_main_and_bad_scope_is_400(self, web):
         server, client = web

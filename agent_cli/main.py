@@ -2547,6 +2547,8 @@ def web(
         # 세션의 모델 바인딩 (v10.43.0) — ✨ directive 생성·🧠/📐 칩의 능력 조회가
         # 복사본이 아니라 이걸 읽는다.
         binding=binding,
+        # 병렬 방은 처음부터 턴의 방 — 뷰어 id 는 거기서만 효력이 있다 (F8)
+        parallel=bool(parallel_turns),
     )
 
     # Prime the session-info ``ready`` so a client opening the page

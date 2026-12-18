@@ -14,24 +14,53 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable
 
 from agent_cli import item_ids
 from agent_cli.constants import EMPTY_WORDS, INPUT_IS_COMMAND, is_blank_words
 from agent_cli.post.envelope import Envelope, is_human_words, words
-from agent_cli.post.office import CLOSED, PostOffice
+from agent_cli.post.office import CLOSED, SYSTEM, PostOffice
 
-__all__ = ["CLOSED", "MAIN", "EmptyWords", "MainInput", "human_addr", "intake_item"]
+__all__ = [
+    "CLOSED",
+    "MAIN",
+    "EmptyWords",
+    "MainInput",
+    "human_addr",
+    "intake_item",
+    "person_id_refusal",
+]
 
 #: 사람의 입력을 받는 주소
 MAIN = "main"
+
+#: 사람 id(병렬 턴의 소유자 — 브라우저의 뷰어 id, 없으면 접속 id)의 모양: 글자·숫자로 시작하는 64 자까지의
+#: 글자·숫자·``_``·``-``
+_PERSON_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+#: 사람 id 로 받지 않는 이름(대소문자 무관) — 주소의 이름
+_RESERVED_PERSON_IDS = frozenset({SYSTEM, MAIN, "user", "agent"})
 
 
 def human_addr(nickname: str | None) -> str:
     """사람의 주소 — 별명이 있으면 ``user:<별명>``, 없으면(``run`` 의 argv 질의·터미널 줄) ``user``. main 앞 사람의
     말·에이전트 채널 입력·main 입력창의 ``@agt-…`` 요청이 같은 규칙을 쓴다 (v10.149.4)."""
     return f"user:{nickname}" if nickname else "user"
+
+
+def person_id_refusal(value) -> str:
+    """사람 id 로 받을 수 없으면 그 까닭(사람이 읽는 한 줄), 받으면 "". 사람 id 는 병렬 턴의 소유자이고 그 사람의 일의
+    주인(``main:<id>``)이다 — 주소(``system``·``main``·``user``·``agent``, ``:`` 가 든 것)나 장부 항목 id(``t-3``·``u-5``
+    — `item_ids.prefix_of`)처럼 보이는 것을 받으면 시스템 턴·다른 주소·턴 id 와 겹친다."""
+    if not isinstance(value, str) or not _PERSON_ID.fullmatch(value):
+        return (
+            "must be 1-64 letters, digits, '_' or '-', starting with a letter or digit"
+        )
+    lowered = value.lower()
+    if lowered in _RESERVED_PERSON_IDS or item_ids.prefix_of(lowered):
+        return f"'{value}' is reserved"
+    return ""
 
 
 class EmptyWords(ValueError):
@@ -71,14 +100,16 @@ class MainInput:
         nickname=None,
         media: list[dict] | None = None,
         src: str | None = None,
+        person: str = "",
         origin_turn: str,
     ) -> dict:
         """사람의 말 하나를 상자 끝에 — 그 항목을 돌려준다. id 는 장부 형식(``u-N``, 세션 할당기 하나)이고 그 문자열이
         꼬리·`answers`·기록의 `request_id`·웹 취소까지 같다. ``src`` 는 봉투의 보낸 이 — 없으면 그 사람(`human_addr`),
         예약 발화는 ``schedule:<id>``(`constants.schedule_addr`). 명령인가는 여기서 한 번 판정해 봉투에 싣는다.
 
-        그 말을 받을 턴의 소유자(봉투의 ``turn_owner``, F7 — D2)는 그 사람이다: 접속(``conn_id`` — 공정성은 접속 단위다, D4),
-        접속이 없으면 주소. ``src`` 가 주어진 말(예약 발화)은 사람의 것이 아니다 — 무소유(시스템 턴, D2-b). ``origin_turn``
+        그 말을 받을 턴의 소유자(봉투의 ``turn_owner``, F7 — D2)는 그 사람이다: ``person``(웹 — 브라우저의 뷰어 id, F8),
+        없으면 접속(``conn_id``), 접속도 없으면 주소. 항목의 ``conn_id`` 는 그대로 접속이다 — 대기열 취소의 소유권은 접속
+        단위다(D4). ``src`` 가 주어진 말(예약 발화)은 사람의 것이 아니다 — 무소유(시스템 턴, D2-b). ``origin_turn``
         은 그 말을 받을 턴이 정해진 말(StaleGuard 의 Hint — 그것을 물은 런의 턴)이다 — 그 턴의 소유자가 받는다. 그런 턴이
         없는 말(사람이 친 말·예약 발화·되돌아간 명령)은 "".
 
@@ -92,13 +123,15 @@ class MainInput:
             src or human_addr(nickname),
             MAIN,
             text,
-            turn_owner="" if src else (conn_id or human_addr(nickname)),
+            turn_owner="" if src else (person or conn_id or human_addr(nickname)),
             origin_turn=origin_turn,
             payload={
                 "conn_id": conn_id or "",
                 "nickname": nickname,
                 "media": list(media or []),
                 INPUT_IS_COMMAND: command,
+                # 접속이 아닌 사람(뷰어)의 말이면 그 사람 — 항목이 싣고 다닌다(되돌아간 명령이 다시 설 때 같은 사람)
+                **({"person": person} if person and person != conn_id else {}),
             },
         )
         self.post.deliver(env)
@@ -222,7 +255,8 @@ class MainInput:
 
     @staticmethod
     def item_of(env: Envelope) -> dict:
-        """사람의 말 봉투 → 화면·펌프의 항목 ``{id, conn_id, nickname, text, media, command}``."""
+        """사람의 말 봉투 → 화면·펌프의 항목 ``{id, conn_id, nickname, text, media, command}`` — 접속이 아닌 사람(뷰어,
+        F8)의 말이면 ``person`` 도."""
         p = env.payload
         return {
             "id": env.id,
@@ -231,6 +265,7 @@ class MainInput:
             "text": env.text,
             "media": list(p.get("media") or []),
             "command": bool(p.get(INPUT_IS_COMMAND)),
+            **({"person": p["person"]} if p.get("person") else {}),
         }
 
 

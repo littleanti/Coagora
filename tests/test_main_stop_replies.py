@@ -43,10 +43,10 @@ def _scene(tmp_path, monkeypatch, *, everything: bool):
     _, err = s.reg.message_handler(f"agent:{key}")("main", "which file?", True)
     assert not err
     assert entered.wait(10)
+    box["stop"] = s.surface.stop
     if everything:
-        s.reg.main_stop_wakes = (
-            False  # 서버의 Stop everything 이 main 을 멈추기 앞에 하는 일
-        )
+        # 서버의 Stop everything 이 main 을 멈추기 앞에 하는 일(`WebServer.trigger_stop(quiet=True)`)
+        s.reg.quiet_stops.add(s.surface.stop)
     s.surface.stop.set()
     if everything:
         s.reg.stop_all_runs(wakes_requesters=False)
@@ -54,7 +54,7 @@ def _scene(tmp_path, monkeypatch, *, everything: bool):
     until(
         lambda: s.reg.reply_debts("main", origin_turn="") == [], "main's debt answered"
     )
-    return s, key
+    return s, key, box["stop"]
 
 
 def _history_users(tm) -> list[str]:
@@ -68,7 +68,7 @@ def _history_users(tm) -> list[str]:
 def test_a_stopped_main_answers_its_requester_with_a_stop_reply_that_wakes(
     tmp_path, monkeypatch
 ):
-    s, key = _scene(tmp_path, monkeypatch, everything=False)
+    s, key, _stop = _scene(tmp_path, monkeypatch, everything=False)
     try:
         tm = s.reg.get(key)
         until(lambda: tm.handled >= 1 and tm.state == "idle", "the reply opened a run")
@@ -82,22 +82,27 @@ def test_a_stopped_main_answers_its_requester_with_a_stop_reply_that_wakes(
 
 
 def test_stop_everything_does_not_wake_the_requester(tmp_path, monkeypatch):
-    s, key = _scene(tmp_path, monkeypatch, everything=True)
+    s, key, stop = _scene(tmp_path, monkeypatch, everything=True)
     try:
         queued = s.reg._post.queued(f"agent:{key}")
         assert [e.wakes for e in queued] == [False]
         assert "The user stopped main" in queued[0].text
         assert s.reg.get(key).handled == 0  # 런을 열지 않았다
-        assert s.reg.main_stop_wakes is False  # 다음 main 런이 열리면 다시 선다
+        assert stop in s.reg.quiet_stops  # 조용함은 그 런의 플래그의 것이다
     finally:
         s.close()
 
 
 @pytest.mark.parametrize("everything", [False, True])
-def test_the_next_main_run_resets_the_quiet_mark(tmp_path, monkeypatch, everything):
-    s, _key = _scene(tmp_path, monkeypatch, everything=everything)
+def test_the_next_main_run_is_not_quiet(tmp_path, monkeypatch, everything):
+    """다음 main 런은 새 플래그로 돈다 — 그 플래그는 "Stop everything" 의 것이 아니다(직렬의 "새 런이 다시 세운다")."""
+    s, _key, stop = _scene(tmp_path, monkeypatch, everything=everything)
     try:
         s.say("MAIN next", nickname="dj")
-        until(lambda: s.reg.main_stop_wakes is True, "the next run reset it")
+        until(
+            lambda: s.surface.stop is not None and s.surface.stop is not stop,
+            "the next run binds its own stop",
+        )
+        assert s.surface.stop not in s.reg.quiet_stops
     finally:
         s.close()

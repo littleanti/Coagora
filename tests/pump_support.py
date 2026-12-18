@@ -35,7 +35,7 @@ class FakeSurface:
     def echo(self, item):
         self.calls.append(("echo", item.get("text")))
 
-    def turn_began(self, turn, opened):
+    def turn_began(self, turn, opened, stop):
         self.calls.append(("turn_began", turn.id, turn.owner))
 
     def turn_ended(self, turn):

@@ -294,8 +294,10 @@ class TurnDispatcher:
         return _CONTINUE
 
     def _next_hidx(self) -> int | None:
-        """레코드보다 **먼저** 그리는 카드(행동·최종답)의 history 서수 (v10.6.0)."""
-        return getattr(self.ctx, "next_ordinal", None)
+        """레코드보다 **먼저** 그리는 카드(행동·최종답)의 history 서수 (v10.6.0, `ContextManager.card_ordinal` — 병렬 턴이면
+        None 이고 그 턴의 다음 레코드가 카드를 묶는다). 서수를 모르는 ctx(테스트 더미)는 None."""
+        card_ordinal = getattr(self.ctx, "card_ordinal", None)
+        return card_ordinal() if card_ordinal is not None else None
 
     def _record_emission(self, llm_text: str) -> None:
         """옵트인 원문 기록 (Phase 5 — docs/dialects/PHASE5.md §7).
@@ -509,8 +511,8 @@ class TurnDispatcher:
         else:
             turn.record = self.cfg.dialect.serialize_assistant_for_history(llm_text)
 
-        # 이 턴이 기록할 첫 레코드의 서수 — 턴 끝에 그 구간을 StaleGuard 에 먹인다
-        turn_start = self._next_hidx()
+        # 이 턴이 기록할 첫 레코드의 서수 — 턴 끝에 그 구간을 StaleGuard 에 먹인다(그 턴의 것만 읽는다 — `records_since`)
+        turn_start = getattr(self.ctx, "next_ordinal", None)
         self.tools.take_turn_calls()  # 앞 턴 밖에서 남은 것이 섞이지 않게
         dispatch_started = time.monotonic()
         try:

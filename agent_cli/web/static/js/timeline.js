@@ -167,7 +167,7 @@ function noteScopeChannel(taskId, parent, ctxDir, channel) {
  * `skill` → 🪄 보라 레일, `harness` → 🔎 하니스 작업. 에이전트(run·상주)는 여기
  * 오지 않는다 (``noteScopeChannel`` 참조) — 채널의 런 블록이다. 그 밖의 종류
  * (채널이 생기기 전 세션의 run 기록)는 레일 없는 카드 `agent: task` 로 재생한다. */
-function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx) {
+function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx, cardKey) {
   if (taskGroups[taskId]) return taskGroups[taskId];
 
   const card = el("div", ["card", "card-task-group"]);
@@ -246,7 +246,8 @@ function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx) {
   // `ts` 를 주지 않는 이유: 헤더 우상단은 이미 `✓ (2.1s)` 가 쓰고 있어
   // 코너 배지가 겹친다(어제 왕래 줄에서 겪은 그 부류). 스코프 카드는 소요
   // 시간을 `meta` 에 따로 보이므로 시각이 없어도 잃는 게 없다.
-  finishCard(card, { task_id: parent }, scopeChannel[taskId]);
+  // ``cardKey`` — 부른 카드가 아직 자기 레코드를 모른다(병렬 턴): 그 카드의 `card_hidx` 가 이 카드도 묶는다.
+  finishCard(card, { task_id: parent, card: cardKey }, scopeChannel[taskId]);
 
   const group = {
     card: card,
@@ -332,6 +333,10 @@ export function appendToTimeline(cardEl, taskId, channel) {
  * 받으면 귀속 누락이 "필드를 잊었다"가 아니라 **"인자를 안 넘겼다"** 가 된다.
  * main 에 일부러 두려면 `MAIN` 을 명시한다. */
 export const MAIN = { task_id: "" };
+// 자기 레코드를 아직 모르는 카드(병렬 턴 — 레코드보다 먼저 그려진다)와 그 카드에서
+// 열린 스코프 카드: 열쇠 → [{card, task}]. 서버의 `card_hidx` {cards, hidx} 가 그
+// 서수로 묶는다(F8).
+const cardsAwaitingRecord = {};
 export function finishCard(cardEl, ev, channel) {
   stampCard(cardEl, ev && ev.ts);
   // 표시 전용 주석 — 서버의 `note_next()` 가 `_emit` 에서 실어 보낸다.
@@ -343,10 +348,28 @@ export function finishCard(cardEl, ev, channel) {
     cardEl.appendChild(n);
   }
   appendToTimeline(cardEl, (ev && ev.task_id) || "", channel);
+  if (ev && ev.card != null) {
+    (cardsAwaitingRecord[ev.card] = cardsAwaitingRecord[ev.card] || []).push({
+      card: cardEl,
+      task: ev.task_id || "",
+    });
+  }
   ctxApplyToCard(cardEl, (ev && ev.task_id) || "");
   attachCopy(cardEl);
   scheduleScroll();
 }
+
+es.addEventListener("card_hidx", function (e) {
+  const d = JSON.parse(e.data);
+  (d.cards || []).forEach(function (k) {
+    const waiting = cardsAwaitingRecord[k] || [];
+    delete cardsAwaitingRecord[k];
+    waiting.forEach(function (it) {
+      it.card.dataset.hidx = String(d.hidx);
+      ctxApplyToCard(it.card, it.task);
+    });
+  });
+});
 
 // ── Delegate task lifecycle ────────────────
 //
@@ -382,6 +405,7 @@ es.addEventListener("scope_start", function (e) {
         d.kind || "run",
         d.parent || "",
         d.hidx,
+        d.card,
       );
   // Register the parent link + light up the ancestors' "child running" hint.
   // AFTER ensureTaskGroup so the new card is already nested inside its parent.

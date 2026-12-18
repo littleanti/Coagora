@@ -38,6 +38,7 @@ replayed — they are runtime UX, not state.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import threading
 import time
@@ -45,13 +46,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 
-from agent_cli.constants import is_turn_owner
+from agent_cli.constants import is_turn_owner, person_of_work
 from agent_cli.fsio import append_line, atomic_write_json
 from agent_cli.instance_file import write_status_file
 from agent_cli.render.base import Renderer
 from agent_cli.render.web_hub import EventHub, _JsonReady
 from agent_cli.session.records import is_final_record
 from agent_cli.token_estimator import estimate_tokens
+from agent_cli.turns import SYSTEM
 
 # 모델 시점(v10.6.0): history 레코드 하나를 그리는 이벤트 — ``note_record`` 의
 # ``hidx`` 가 이들에만 붙는다.
@@ -178,8 +180,9 @@ class WebRenderer(Renderer):
         # Worker busy/idle mirror (set by worker_busy/worker_idle) — a plain
         # queryable bool for the idle-reaper, independent of the sticky payload.
         self._worker_busy = False
-        #: 병렬 턴의 ``(열린 턴, 기다리는 턴)`` — 직렬은 None(``worker_state`` 가 ``busy`` 만 싣는다, `turn_counts`)
-        self._turn_counts: tuple[int, int] | None = None
+        #: 병렬 턴의 ``(열린 턴, 기다리는 턴, 이제까지 연 턴)`` — 직렬은 None(``worker_state`` 가 ``busy`` 만 싣는다,
+        #: `turn_counts`)
+        self._turn_counts: tuple[int, int, int] | None = None
         # 🔎 감사 런 진행 중 (v10.42.0) — status.json `auditing` 의 소스. 하니스
         # 작업 실행기의 on_change 가 note_harness 로 갱신한다.
         self._auditing = False
@@ -226,9 +229,24 @@ class WebRenderer(Renderer):
         # 다음 카드 이벤트가 가리킬 history 레코드 서수 (v10.6.0, 모델 시점) —
         # 스레드 로컬, 카드 이벤트 하나가 소비한다.
         self._pending_hidx: dict[int, int] = {}
+        #: 스레드 → 그 스레드의 다음 카드 이벤트가 레코드를 기다리는 턴 (F8 — 병렬 턴의 레코드보다 먼저 그리는 카드,
+        #: `card_awaits_record`) — 스레드 로컬, 카드 이벤트 하나가 소비해 열쇠(``card``)를 받는다.
+        self._card_awaits: dict[int, str] = {}
+        #: 턴 → 그 턴의 다음 레코드를 기다리는 카드들의 열쇠 (`turn_record_added` 가 묶는다). 한 턴의 카드와 레코드는 그
+        #: 턴의 루프 한 스레드가 차례로 낸다.
+        self._cards_awaiting: dict[str, list[int]] = {}
+        #: 레코드를 기다리는 카드의 열쇠 — 세션에서 하나씩 는다
+        self._card_keys = itertools.count(1)
         # 컨테이너(스코프 task_id, main 은 "")별 마지막 카드의 history 서수 —
         # 그 안에서 열리는 인라인 카드가 "나를 부른 레코드" 로 싣는다 (v10.24.1).
         self._container_hidx: dict[str, int] = {}
+        #: 컨테이너(병렬 턴)의 마지막 카드가 아직 자기 레코드를 모르면 그 열쇠 (F8) — 그 안에서 열리는 스코프가 서수
+        #: 대신 싣는다(`begin_scope`). 그 카드가 묶이면(`turn_record_added`) 서수(``_container_hidx``)로 바뀐다.
+        self._container_card: dict[str, int] = {}
+        #: 열쇠 → 그 카드가 놓인 컨테이너
+        self._card_container: dict[int, str] = {}
+        #: 열쇠 → 그 카드에서 열린 스코프들 — 묶일 때 재개 사이드카에 그 서수를 적는다(``scope_hidx``)
+        self._scopes_awaiting: dict[int, list[str]] = {}
         # 스코프(task_id) → 스트리밍 누적 {stream_chars, thinking_chars, last_*}.
         # 인스턴스 하나로 두면 동시에 도는 에이전트들의 토큰이 더해진다 (v9.9.0).
         self._tick_state: dict[str, dict[str, float]] = {}
@@ -298,6 +316,29 @@ class WebRenderer(Renderer):
         """`_tick_state` 의 키 — main 은 빈 task_id 라 ``""`` 로 떨어진다."""
         return self._current_task_id() or ""
 
+    def _turn_of_scope(self, scope: str) -> str:
+        """스코프 ``scope`` 가 든 main 의 병렬 턴 — 그 자신이나 부모 사슬의 ``kind="turn"`` 스코프(`begin_scope`)의 id,
+        없으면 "". 직렬에는 턴 스코프가 없다."""
+        seen: set[str] = set()
+        while scope and scope not in seen:
+            seen.add(scope)
+            meta = self._prompt_scope_labels.get(scope)
+            if meta is None:
+                return ""
+            if meta.get("kind") == "turn":
+                return scope
+            scope = str(meta.get("parent") or "")
+        return ""
+
+    def _own_turn(self) -> str:
+        """호출 스레드가 main 의 병렬 턴 자신의 루프를 돌고 있으면(가장 안쪽 스코프가 턴 스코프) 그 턴 id, 아니면 "" —
+        그 턴 안에서 부른 스킬·에이전트의 루프는 턴 자신이 아니다."""
+        with self._lock:
+            stack = self._thread_prompt_scopes.get(threading.get_ident())
+            top = stack[-1] if stack else ""
+            meta = self._prompt_scope_labels.get(top) if top else None
+        return top if meta is not None and meta.get("kind") == "turn" else ""
+
     def _emit(
         self,
         event: str,
@@ -319,6 +360,7 @@ class WebRenderer(Renderer):
         data: dict[str, Any],
         *,
         persistent: bool,
+        stamp_turn: bool = True,
     ) -> _JsonReady:
         """이벤트 하나의 와이어 모양을 만들고 한 번 직렬화한다 — 모든 팬아웃
         (``_emit`` 과 스티키의 라이브 송출)이 지나는 단일 지점.
@@ -332,11 +374,22 @@ class WebRenderer(Renderer):
         ``task_id`` (the ``scope_start``/``scope_end`` lifecycle markers fill
         it in themselves) and for events whose data shape is
         deliberately bare.
+
+        ``stamp_turn`` False (the room's stickies — `set_sticky`): no
+        ``turn_id`` even when a turn's thread sets it — the slot is the room's,
+        and its snapshot replay carries none either.
         """
         tid = threading.get_ident()
         task_id = self._current_task_id()
         if task_id is not None and "task_id" not in data:
             data = {**data, "task_id": task_id}
+        # 병렬 턴 안에서 난 이벤트는 그 턴의 id 를 싣는다 (F8) — 스코프 사슬에 턴 스코프가 있을 때만(직렬에는 없다).
+        # ``turn`` 은 이미 LLM 턴의 번호라 이름이 ``turn_id`` 다.
+        turn_id = (
+            self._turn_of_scope(str(data.get("task_id") or "")) if stamp_turn else ""
+        )
+        if turn_id and "turn_id" not in data:
+            data = {**data, "turn_id": turn_id}
         # 표시 전용 주석 — 다음 카드 하나에 배지로 붙는다 (v9.8.0).
         # `task_id` 와 **같은 자리·같은 방식**(스레드 로컬 → 자동 부착)이다.
         # 여기 두는 이유: `_emit` 이 단일 팬아웃 지점이라 **모든 타임라인 객체**가
@@ -347,13 +400,28 @@ class WebRenderer(Renderer):
         if note and "note" not in data:
             data = {**data, "note": note}
         if event in _CARD_EVENTS and "hidx" not in data:
-            hidx = self._pending_hidx.pop(tid, None)
-            if hidx is not None:
-                data = {**data, "hidx": hidx}
+            awaiting = self._card_awaits.pop(tid, "")
+            if awaiting:
+                # 자기 레코드를 아직 모르는 카드 — 열쇠를 달고, 그 턴의 다음 레코드가 묶는다(``card_hidx``)
+                key = next(self._card_keys)
+                self._cards_awaiting.setdefault(awaiting, []).append(key)
+                data = {**data, "card": key}
+            else:
+                hidx = self._pending_hidx.pop(tid, None)
+                if hidx is not None:
+                    data = {**data, "hidx": hidx}
+        container = str(data.get("task_id") or "")
         if event in _CARD_EVENTS and data.get("hidx") is not None:
-            self._container_hidx[str(data.get("task_id") or "")] = data["hidx"]
+            self._container_hidx[container] = data["hidx"]
+            self._container_card.pop(container, None)
+        elif event in _CARD_EVENTS and "card" in data:
+            # 그 안에서 열릴 스코프는 앞 카드의 서수가 아니라 이 카드의 열쇠를 "나를 부른 레코드" 로 싣는다
+            self._container_hidx.pop(container, None)
+            self._container_card[container] = data["card"]
+            self._card_container[data["card"]] = container
         elif event == "scope_end":  # 닫힌 스코프는 더는 누구의 부모도 아니다
-            self._container_hidx.pop(str(data.get("task_id") or ""), None)
+            self._container_hidx.pop(container, None)
+            self._container_card.pop(container, None)
         # Server-stamp emit time once, at the single fan-out point, so every
         # card-producing event (incl. delegate/skill inner cards, which route
         # through here with their ``task_id``) carries a ``ts``. Baked into the
@@ -399,8 +467,10 @@ class WebRenderer(Renderer):
         ``ready`` prepends (top-bar first), the rest append. Always live
         (non-persistent): the slot holds the latest, the buffer holds history.
 
-        렌더러 쪽 몫은 라이브 송출의 모양(``_shape``)과 status.json 정책이다."""
-        live = self._shape(event, payload, persistent=False)
+        렌더러 쪽 몫은 라이브 송출의 모양(``_shape``)과 status.json 정책이다. 슬롯은 방의 것이라 병렬 턴의 스레드가
+        세워도 ``turn_id`` 를 달지 않는다(라이브도 스냅샷도) — 턴의 슬롯(``<이름>:<턴>``)은 payload 에 제 ``turn_id``
+        를 싣는다(`stale_loop`·`wait_in_place`)."""
+        live = self._shape(event, payload, persistent=False, stamp_turn=False)
         self.hub.set_sticky(name, event, payload, live=live, position=position)
         if _flips_status(name):  # busy / awaiting / knob flipped → refresh file
             self._publish_status()
@@ -532,7 +602,10 @@ class WebRenderer(Renderer):
         card: the calling step, or the user's command for a slash-invoked
         skill). The chat judges the whole card by it: once that record leaves
         the parent's context, the card folds into "컨텍스트 밖 대화" with the
-        rest (v10.24.1). Absent when the parent's cards carry no ordinal."""
+        rest (v10.24.1). Absent when the parent's cards carry no ordinal. When
+        the parent's latest card is still waiting for its record (a parallel
+        turn's, F8) the event carries that card's key ``card`` instead, and the
+        card's ``card_hidx`` binds this scope's ordinal too."""
         tid = threading.get_ident()
         with self._lock:
             stack = self._thread_prompt_scopes.setdefault(tid, [])
@@ -540,6 +613,11 @@ class WebRenderer(Renderer):
             # parent off the stack; a cross-thread worker gets it passed in.
             eff_parent = stack[-1] if parent is None and stack else (parent or "")
             caller_hidx = self._container_hidx.get(eff_parent)
+            # 부른 카드가 아직 자기 레코드를 모른다(병렬 턴, F8) — 그 열쇠를 싣고 그 카드와 함께 묶인다. 한 컨테이너에
+            # 서수와 열쇠가 함께 있지 않다(`_shape`·`turn_record_added` 가 하나를 놓고 다른 하나를 단다).
+            caller_card = self._container_card.get(eff_parent)
+            if caller_card is not None:
+                self._scopes_awaiting.setdefault(caller_card, []).append(task_id)
             self._thread_to_task[tid] = task_id
             stack.append(task_id)
             # Remember the chip-row label for this scope; the snapshot itself
@@ -564,6 +642,8 @@ class WebRenderer(Renderer):
             payload["ctx_dir"] = ctx_dir
         if caller_hidx is not None:
             payload["hidx"] = caller_hidx
+        elif caller_card is not None:
+            payload["card"] = caller_card
         self._emit("scope_start", payload, persistent=True)
 
     def end_scope(
@@ -943,6 +1023,7 @@ class WebRenderer(Renderer):
         "turn_error": "history 에 쓰지 않는다 (의도 — 런 실패는 재생하지 않음)",
         "agent_roster": "sticky — 재접속엔 실리고 resume 은 registry 가 재구성",
         "agent_cleared": "kill 시점의 정리 신호 (상태가 아님)",
+        "card_hidx": "병렬 턴의 카드를 그 레코드 서수에 묶는 신호 — resume 재생의 카드는 서수를 처음부터 싣는다",
     }
 
     def _replay_record(
@@ -1184,12 +1265,20 @@ class WebRenderer(Renderer):
             return []
         out: list[tuple[float, str, dict[str, Any]]] = []
         ended = {r.get("task_id") for r in records if r.get("event") == "scope_end"}
+        # 병렬 턴의 카드에서 연 스코프가 나중에 받은 서수(F8, `turn_record_added`) — 그 열쇠는 이 프로세스의 것이 아니다
+        bound = {
+            r.get("task_id"): r.get("hidx")
+            for r in records
+            if r.get("event") == "scope_hidx"
+        }
         open_starts: dict[str, dict[str, Any]] = {}
         for rec in records:
             event = rec.get("event")
             if event not in ("scope_start", "scope_end"):
                 continue
-            data = {k: v for k, v in rec.items() if k != "event"}
+            data = {k: v for k, v in rec.items() if k not in ("event", "card")}
+            if event == "scope_start" and rec.get("task_id") in bound:
+                data["hidx"] = bound[rec.get("task_id")]
             data["replay"] = True
             out.append((float(data.get("ts") or 0.0), event, data))
             if event == "scope_start":
@@ -1498,7 +1587,41 @@ class WebRenderer(Renderer):
         self._pending_notes[threading.get_ident()] = text
 
     def note_record(self, hidx: int) -> None:
-        self._pending_hidx[threading.get_ident()] = hidx
+        tid = threading.get_ident()
+        self._card_awaits.pop(tid, None)  # 다음 카드는 서수를 안다
+        self._pending_hidx[tid] = hidx
+
+    def card_awaits_record(self, turn_id: str) -> None:
+        """호출 스레드의 다음 카드는 자기 레코드보다 먼저 그려지는데 그 서수를 아직 모른다 (F8 —
+        `ContextManager.card_ordinal`: 병렬 턴 ``turn_id`` 의 레코드 사이에 다른 턴이 쓸 수 있다). 그 카드는 서수 대신
+        열쇠(``card``)를 싣고, 그 턴이 다음 레코드를 붙일 때(`turn_record_added`) ``card_hidx`` 가 그 열쇠를 그 서수로
+        묶는다."""
+        tid = threading.get_ident()
+        self._pending_hidx.pop(tid, None)
+        self._card_awaits[tid] = turn_id
+
+    def turn_record_added(self, turn_id: str, hidx: int) -> None:
+        """턴 ``turn_id`` 가 레코드 하나를 붙였다(서수 ``hidx``) — 그 레코드를 기다리던 카드들을 묶는 영속 이벤트
+        ``card_hidx {cards, hidx}`` 를 낸다(재접속 재생도 같은 순서로 묶는다). 기다리는 카드가 없으면 아무것도 내지 않는다.
+        그 카드에서 열린 스코프(``scope_start`` 의 ``card``)도 같은 열쇠로 묶이고 — 재개 사이드카에 그 서수를 적는다
+        (``scope_hidx`` → `_scope_replay_events`) — 그 뒤 그 컨테이너에서 열릴 스코프는 이 서수를 곧바로 싣는다."""
+        # 렌더러 락 안 — `begin_scope` 가 같은 락으로 컨테이너의 몫을 읽는다(ctx → 렌더러 순서; 내기·사이드카는 락 밖)
+        with self._lock:
+            keys = self._cards_awaiting.pop(turn_id, None)
+            if not keys:
+                return
+            for key in keys:
+                container = self._card_container.pop(key, None)
+                if container is not None and self._container_card.get(container) == key:
+                    del self._container_card[container]
+                    self._container_hidx[container] = hidx
+            scopes = [s for key in keys for s in self._scopes_awaiting.pop(key, ())]
+        self._emit("card_hidx", {"cards": keys, "hidx": hidx}, persistent=True)
+        if self._scope_log_path is not None and self._replay_ts is None:
+            for scope in scopes:
+                self._log_scope(
+                    "scope_hidx", {"task_id": scope, "hidx": hidx, "ts": time.time()}
+                )
 
     def note_request(self, request_id: str, hidx: int) -> None:
         with self._lock:
@@ -1527,20 +1650,31 @@ class WebRenderer(Renderer):
             self._send_open_items(payload)
 
     def close_open_items(self, owner: str) -> None:
-        """main 의 병렬 턴이 닫혔다 — 그 주인(`constants.work_owner`)의 장부를 띠에서 뺀다. 장부는 그 턴의 런의 것이고 런의
-        끝이 그 턴이 든 빚과 사람의 요청을 닫는다. 그 턴이 **건** 요청은 닫지 않는다 — 회신을 기다리는 그 항목은 회신이
-        와서 그 사람의 다음 턴을 열 때까지 띠에서 빠진다(그 다음 턴의 장부도 턴마다라 싣지 않는다 — 병렬 턴만의 한계).
-        띠에 그 주인이 없으면 아무것도 하지 않는다."""
+        """main 의 병렬 턴이 닫혔다 — 그 주인(`constants.work_owner` — 그 턴의 사람)의 장부에서 그 턴의 런이 닫은 것을
+        뺀다. 런의 끝이 그 턴이 든 빚과 사람의 요청을 닫는다. 그 턴이 **건** 요청의 회신 기다림(``source="awaiting"``)은
+        남는다 — 회신이 올 때까지 그 사람의 것이다(회신은 그의 다음 턴이 받고, 그 턴의 장부가 그 사람의 기다림을 다시
+        싣는다 — `QuestionPort.awaited_on_screen`). 직렬의 띠가 런이 끝난 뒤에도 그 기다림을 보이는 것과 같다. 띠에 그
+        주인이 없으면 아무것도 하지 않는다."""
         with self._open_items_step:
             with self._lock:
-                gone = self._open_items_by_owner.pop(owner, None)
+                gone = self._open_items_by_owner.get(owner)
                 if gone is None:
                     return
+                kept = [
+                    it
+                    for it in gone.get("items") or []
+                    if it.get("source") == "awaiting"
+                ]
+                if kept:
+                    self._open_items_by_owner[owner] = {"items": kept}
+                else:
+                    del self._open_items_by_owner[owner]
                 payload = self._open_items_payload_locked(gone)
             self._send_open_items(payload)
 
     def _open_items_payload_locked(self, fallback: dict) -> dict:
-        """띠 한 장 — 열린 항목이 있는 주인들의 항목과 그 가운데 가장 적은 예산(없으면 ``fallback`` 스냅샷의 예산).
+        """띠 한 장 — 열린 항목이 있는 주인들의 항목과 예산이 있는 주인 가운데 가장 적은 예산(없으면 ``fallback``
+        스냅샷의 예산). 닫힌 턴이 남긴 기다림(`close_open_items`)은 예산이 없다 — 끝난 런의 예산은 재지 않는다.
         ``_lock`` 안에서."""
         live = list(self._open_items_by_owner.values())
         items = [
@@ -1553,7 +1687,7 @@ class WebRenderer(Renderer):
             for snap in live
             for it in snap.get("items") or []
         ]
-        budgets = [dict(s.get("budget") or {}) for s in live] or [
+        budgets = [dict(s["budget"]) for s in live if s.get("budget")] or [
             dict(fallback.get("budget") or {})
         ]
         return {"items": items, "budget": min(budgets, key=lambda b: b.get("left", 0))}
@@ -1587,23 +1721,32 @@ class WebRenderer(Renderer):
         """제자리 고리 스티키 ``stuck`` (v10.120.0, docs/stale-guard/DESIGN.md §5) — 입력창
         위 🔁 띠와 status.json ``stuck``. main 의 띠 하나뿐이라 중첩 루프(상주·one-shot·스킬)
         의 발화는 그리지 않는다(그 기록은 failures.jsonl 에 있다). ``turns_without_new`` 0
-        이면 지운다 — 스티키를 거두고 띠를 숨기라는 휘발 이벤트를 보낸다."""
-        if self.in_nested_render():
+        이면 지운다 — 스티키를 거두고 띠를 숨기라는 휘발 이벤트를 보낸다.
+
+        main 의 병렬 턴 자신의 루프(`_own_turn`)이면 그 턴의 띠다 (F8): 슬롯 ``stuck:<턴>``, 이벤트는 같은 ``stuck`` 에
+        ``turn_id`` 를 싣는다(화면이 그 턴의 카드에 그린다). status.json 의 ``stuck`` 은 방의 것만이다. 턴이 닫히면
+        `clear_turn_bands` 가 거둔다."""
+        turn_id = self._own_turn()
+        if not turn_id and self.in_nested_render():
             return
+        slot, mark = (
+            (f"stuck:{turn_id}", {"turn_id": turn_id}) if turn_id else ("stuck", {})
+        )
         n = int(info.get("turns_without_new") or 0)
-        prev = self.hub.sticky_payload("stuck")
+        prev = self.hub.sticky_payload(slot)
         if n <= 0:
             if prev is not None:
-                self.clear_sticky("stuck")
-                self._emit("stuck", {"turns": 0}, persistent=False)
+                self.clear_sticky(slot)
+                self._emit("stuck", {"turns": 0, **mark}, persistent=False)
             return
         payload = {
             "turns": n,
             "since_turn": int(info.get("since_turn") or 0),
             "asking": bool(info.get("asking")),
+            **mark,
         }
         if prev != payload:
-            self.set_sticky("stuck", "stuck", payload)
+            self.set_sticky(slot, "stuck", payload)
 
     def wait_in_place(
         self, waiting: bool, awaited: list[dict], others: list[str] | None = None
@@ -1611,13 +1754,24 @@ class WebRenderer(Renderer):
         """제자리 대기 스티키 ``waiting_in_place`` (v10.141.0, 설계 §5 시안 A) — 입력창 위
         "main is waiting for agt-3, job #1 — type to steer it or give new work". 깨면 지운다(휘발
         이벤트로 띠를 숨긴다). main 의 것뿐이라 중첩 렌더(에이전트 스레드)는 그리지 않는다. ``others``(작업·모니터·
-        예약의 짧은 이름, 5c-1 결정 C)는 있을 때만 싣는다 — 회신만의 모양은 종전 그대로."""
-        if self.in_nested_render():
+        예약의 짧은 이름, 5c-1 결정 C)는 있을 때만 싣는다 — 회신만의 모양은 종전 그대로.
+
+        main 의 병렬 턴 자신의 루프이면 그 턴의 띠다 (F8, `stale_loop` 과 같다): 슬롯 ``waiting_in_place:<턴>``, 이벤트에
+        ``turn_id``. status.json 의 ``waiting`` 은 방의 것만이다."""
+        turn_id = self._own_turn()
+        if not turn_id and self.in_nested_render():
             return
+        slot, mark = (
+            (f"waiting_in_place:{turn_id}", {"turn_id": turn_id})
+            if turn_id
+            else ("waiting_in_place", {})
+        )
         if not waiting:
-            if self.hub.sticky_payload("waiting_in_place") is not None:
-                self.clear_sticky("waiting_in_place")
-                self._emit("waiting_in_place", {"waiting": False}, persistent=False)
+            if self.hub.sticky_payload(slot) is not None:
+                self.clear_sticky(slot)
+                self._emit(
+                    "waiting_in_place", {"waiting": False, **mark}, persistent=False
+                )
             return
         payload = {
             "waiting": True,
@@ -1631,7 +1785,29 @@ class WebRenderer(Renderer):
         }
         if others:
             payload["others"] = list(others)
-        self.set_sticky("waiting_in_place", "waiting_in_place", payload)
+        self.set_sticky(slot, "waiting_in_place", {**payload, **mark})
+
+    def turn_closed(self, turn_id: str) -> None:
+        """main 의 병렬 턴이 닫혔다(그 턴의 스레드가 부른다 — `WebSurface.turn_ended`). 그 턴의 🔁·⏳ 띠(`stale_loop`·
+        `wait_in_place` 의 ``<이름>:<턴>`` 슬롯)가 남았으면 거두고 숨기라는 휘발 이벤트를 보낸다(런이 거두지 못하고 끝난
+        턴 — 예외 등). 그 턴의 레코드를 기다리던 카드는 더 묶이지 않는다 — 열쇠를 잊는다(그 카드와 거기서 연 스코프는 서수
+        없이 남는다)."""
+        with self._lock:  # `turn_record_added`·`begin_scope` 와 같은 락
+            for key in self._cards_awaiting.pop(turn_id, None) or ():
+                # 그 카드가 놓인 컨테이너의 몫(``_container_card``)은 그 컨테이너가 닫힐 때(``scope_end``) 걷힌다
+                self._scopes_awaiting.pop(key, None)
+                self._card_container.pop(key, None)
+        tid = threading.get_ident()
+        if self._card_awaits.get(tid) == turn_id:
+            del self._card_awaits[tid]
+        for name, cleared in (
+            ("stuck", {"turns": 0}),
+            ("waiting_in_place", {"waiting": False}),
+        ):
+            slot = f"{name}:{turn_id}"
+            if self.hub.sticky_payload(slot) is not None:
+                self.clear_sticky(slot)
+                self._emit(name, {**cleared, "turn_id": turn_id}, persistent=False)
 
     def stuck_summary(self) -> dict | None:
         """제자리 고리 요약 ``{turns, since_turn, asking}`` — status.json 과 ``/api/health``
@@ -1655,16 +1831,36 @@ class WebRenderer(Renderer):
         빈 목록도 스티키로 둔다(칩이 내려가야 한다) — 처음부터 비어 있으면 보내지 않는다."""
         payload = {
             "count": int(view.get("count") or 0),
-            "list": [dict(j) for j in view.get("list") or []],
+            "list": [self._with_owner_label(dict(j)) for j in view.get("list") or []],
         }
         prev = self.hub.sticky_payload("jobs")
         if prev == payload or (prev is None and not payload["list"]):
             return
         self.set_sticky("jobs", "jobs", payload)
 
+    def _with_owner_label(self, job: dict) -> dict:
+        """사람의 일(주인 ``main:<사람>`` — 병렬 턴, `constants.work_owner`)이면 그 사람의 이름표 ``owner_label`` 을 단다
+        (F8 — 칩이 사람 id 대신 별명을 보인다, 지금 바뀐 때의 이름). 사람에게만 보인다 — 모델이 읽는 곳에 가지 않는다.
+        그 밖(직렬 ``main``·에이전트)은 그대로다."""
+        person = person_of_work(str(job.get("owner") or ""))
+        if person:
+            job["owner_label"] = self.person_label(person)
+        return job
+
+    def person_label(self, owner: str) -> str:
+        """턴의 소유자(사람)의 이름표 — 사람이 보는 곳(턴 카드 제목·턴 목록·🧵 잡 칩)만 쓴다. 시스템 턴은 ``system``,
+        사람 주소(``user``·``user:<별명>``)는 그 별명, 사람 id(뷰어 id·접속 id)는 그 사람의 별명(`EventHub.person_label`
+        — 이름 없이 id 로만 아는 뷰어는 그 id, 모르면 ``?``)."""
+        if owner == SYSTEM:
+            return "system"
+        if owner == "user" or owner.startswith("user:"):
+            return owner.removeprefix("user:")
+        return self.hub.person_label(owner)
+
     def jobs_summary(self) -> dict | None:
         """작업 요약 ``{count, list: [{id, pid, owner, command, started_at}]}`` —
-        status.json 과 ``/api/health`` 가 같이 쓴다(보드 🧵 칩). 없으면 None(생략)."""
+        status.json 과 ``/api/health`` 가 같이 쓴다(보드 🧵 칩). 없으면 None(생략). 사람의 일(병렬 턴)은
+        ``owner_label`` 도 싣는다(`_with_owner_label`)."""
         return self._jobs_summary_from(self.hub.sticky_payload("jobs"))
 
     @staticmethod
@@ -1675,7 +1871,13 @@ class WebRenderer(Renderer):
         keys = ("id", "pid", "owner", "command", "started_at")
         return {
             "count": len(jobs),
-            "list": [{k: j.get(k) for k in keys} for j in jobs],
+            "list": [
+                {
+                    **{k: j.get(k) for k in keys},
+                    **({"owner_label": j["owner_label"]} if "owner_label" in j else {}),
+                }
+                for j in jobs
+            ],
         }
 
     def context_view(self, view: dict) -> None:
@@ -1818,25 +2020,31 @@ class WebRenderer(Renderer):
                 payload = self._worker_state_locked()
             self.set_sticky("worker_state", "worker_state", payload)
 
-    def turn_counts(self, active: int, pending: int) -> None:
+    def turn_counts(self, active: int, pending: int, opened: int) -> None:
         """병렬 턴의 수 (F7 ``+pt.15``) — 열린 턴 ``active`` 와 열리기를 기다리는 턴 ``pending``(상한에 막힌 사람의 말·
-        명령과 우편의 소유자 수). ``worker_state`` 에 ``active_turns``·``pending_turns`` 로 싣고(바뀔 때만 다시 낸다),
-        status.json 에 ``active_turns`` 로 싣는다. 직렬 세션은 부르지 않는다 — ``worker_state`` 는 ``busy`` 만이다.
-        대기열 걸음(`WebServer.broadcast_queue`)이 다른 스레드에서 부르므로 ``worker_busy``·``worker_idle`` 과 한 걸음
-        (``_worker_state_step``)으로 뜨고 낸다 — 먼저 뜬 ``busy`` 가 나중에 나가 덮지 않는다."""
+        명령과 우편의 소유자 수), 세션이 이제까지 연 턴 ``opened``(늘기만 한다, F8 — 열린 턴 수가 1 → 1 이어도 새 턴이
+        열린 것을 화면이 안다). ``worker_state`` 에 ``active_turns``·``pending_turns``·``opened_turns`` 로 싣고(바뀔 때만
+        다시 낸다), status.json 에 ``active_turns`` 로 싣는다. 직렬 세션은 부르지 않는다 — ``worker_state`` 는 ``busy``
+        만이다. 대기열 걸음(`WebServer.broadcast_queue`)이 다른 스레드에서 부르므로 ``worker_busy``·``worker_idle`` 과 한
+        걸음(``_worker_state_step``)으로 뜨고 낸다 — 먼저 뜬 ``busy`` 가 나중에 나가 덮지 않는다."""
         with self._worker_state_step:
             with self._lock:
-                if self._turn_counts == (active, pending):
+                if self._turn_counts == (active, pending, opened):
                     return
-                self._turn_counts = (active, pending)
+                self._turn_counts = (active, pending, opened)
                 payload = self._worker_state_locked()
             self.set_sticky("worker_state", "worker_state", payload)
 
     def _worker_state_locked(self) -> dict:
-        """``worker_state`` 의 모양 — ``{busy}``, 병렬 턴이면 ``{busy, active_turns, pending_turns}``. ``_lock`` 안에서."""
+        """``worker_state`` 의 모양 — ``{busy}``, 병렬 턴이면 ``{busy, active_turns, pending_turns, opened_turns}``.
+        ``_lock`` 안에서."""
         payload: dict = {"busy": self._worker_busy}
         if self._turn_counts is not None:
-            payload["active_turns"], payload["pending_turns"] = self._turn_counts
+            (
+                payload["active_turns"],
+                payload["pending_turns"],
+                payload["opened_turns"],
+            ) = self._turn_counts
         return payload
 
     def worker_is_busy(self) -> bool:

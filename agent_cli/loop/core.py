@@ -785,11 +785,13 @@ class AgentLoop:
         author = item.get("nickname")
         media = item.get("media") or None  # v10.60.0: 주입도 이미지를 싣는다
         labeled = f"[{author}]: {text}" if author else text
-        # 라우팅 **앞**에 대화 카드로 에코 — 워커의 런 시작 에코와 같다(CLI 기본은 no-op).
+        # 라우팅 **앞**에 대화 카드로 에코 — 워커의 런 시작 에코와 같다(CLI 기본은 no-op). 카드가 레코드보다 먼저다
+        # (`ContextManager.card_ordinal`).
+        card_ordinal = getattr(self.ctx, "card_ordinal", None)
         get_renderer().push_user_message(
             labeled,
             author=author or "",
-            hidx=getattr(self.ctx, "next_ordinal", None),
+            hidx=card_ordinal() if card_ordinal is not None else None,
             media=media,
         )
         if (

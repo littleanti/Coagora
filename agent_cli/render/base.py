@@ -598,6 +598,15 @@ class Renderer(ABC):
         web 이 스레드 로컬로 받아 ``assistant_turn``/``observation``/``user_message``
         페이로드에 ``hidx`` 로 싣는다."""
 
+    def card_awaits_record(self, turn_id: str) -> None:
+        """호출 스레드의 다음 카드 이벤트는 자기 레코드보다 먼저 그려지고 그 서수를 아직 모른다 (F8 — 병렬 턴
+        ``turn_id``, `ContextManager.card_ordinal`). 기본 no-op — web 이 그 카드에 열쇠를 달고 `turn_record_added` 가
+        묶는다."""
+
+    def turn_record_added(self, turn_id: str, hidx: int) -> None:
+        """턴 ``turn_id`` 가 레코드를 붙였다(서수 ``hidx``) — 그 턴의 레코드를 기다리던 카드가 있었을 때만 온다. 기본
+        no-op."""
+
     def context_view(self, view: dict) -> None:
         """컨텍스트 캐시의 "모델 시점" 사실 (v10.6.0, docs/inspector-model-view §3.1):
         ``{"gone": {"turn", "kind"} | None, "summary": {...} | None, "compactions", "folded_nudges"}``.

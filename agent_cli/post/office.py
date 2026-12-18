@@ -95,6 +95,8 @@ class PostOffice:
         self._owner_of_turn: dict[str, str] = {}
         #: 소유자 → 그의 열린 턴, 연 순서 — 소유자마다 하나
         self._open_turns: dict[str, str] = {}
+        #: 이제까지 연 턴의 수 — 늘기만 한다(`turn_counts`)
+        self._turns_opened = 0
         #: 다음 턴을 열 것을 기다리는 주소(`next_turn` 안) — 마지막 턴이 닫힐 때 한가해진다(`close_turn`)
         self._turn_waiting: set[str] = set()
         #: 런이 모두 턴인 상자(`use_turns`) — 그 상자의 사람의 말은 턴 없는 런이 받지 않는다(`words_for`)
@@ -402,6 +404,7 @@ class PostOffice:
             turn = Turn(tid, self._owner_of(env))
             self._owner_of_turn[tid] = turn.owner
             self._open_turns[turn.owner] = tid
+            self._turns_opened += 1
             self._idle.discard(addr)
             self._picked((env,), held_by=tid)
             return turn, env
@@ -433,20 +436,33 @@ class PostOffice:
         with self.cv:
             return self._owner_of_turn.get(turn_id, "")
 
-    def turn_counts(self, addr: str) -> tuple[int, int] | None:
-        """``addr`` 의 턴 수 — ``(열린 턴, 열리기를 기다리는 턴)``. 기다리는 턴은 어느 열린 턴에도 가지 않는 깨우는 봉투의
-        소유자 수다(소유자마다 턴 하나 — 상한이 차서 기다리는 사람의 말·명령과 무소유 우편). 런이 모두 턴인 상자
-        (`use_turns`)가 아니면 None — 직렬에는 턴이 없다."""
+    def turn_counts(self, addr: str) -> tuple[int, int, int] | None:
+        """``addr`` 의 턴 수 — ``(열린 턴, 열리기를 기다리는 턴, 이제까지 연 턴)`` 을 한 번에 뜬 것. 기다리는 턴은 턴을
+        기다리는 소유자의 수다(`waiting_owners`). 이제까지 연 턴은 늘기만 한다 — 열린 턴 수가 같아도 새 턴이 열린 것을
+        가른다. 런이 모두 턴인 상자(`use_turns`)가 아니면 None — 직렬에는 턴이 없다."""
         with self.cv:
-            if addr not in self._turn_boxes:
+            waiting = self._waiting_owners(addr)
+            if waiting is None:
                 return None
-            waiting = {
-                self._owner_of(e)
-                for e in self._box_or_empty(addr).arrivals(
-                    waking_only=True, words=True, where=self._opens_a_turn
-                )
-            }
-            return len(self._open_turns), len(waiting)
+            return len(self._open_turns), len(waiting), self._turns_opened
+
+    def waiting_owners(self, addr: str) -> tuple[str, ...] | None:
+        """``addr`` 에서 턴을 기다리는 소유자 — 어느 열린 턴에도 가지 않는 깨우는 봉투의 소유자(소유자마다 턴 하나 —
+        상한이 차서 기다리는 사람의 말·명령과 무소유 우편), 그 줄의 도착 순서. 런이 모두 턴인 상자가 아니면 None."""
+        with self.cv:
+            return self._waiting_owners(addr)
+
+    def _waiting_owners(self, addr: str) -> tuple[str, ...] | None:
+        """`waiting_owners` 의 몸 — ``cv`` 를 쥔 채로 부른다."""
+        if addr not in self._turn_boxes:
+            return None
+        owners = dict.fromkeys(
+            self._owner_of(e)
+            for e in self._box_or_empty(addr).arrivals(
+                waking_only=True, words=True, where=self._opens_a_turn
+            )
+        )
+        return tuple(owners)
 
     # ── 기다림 표시 ─────────────────────────────────
     #

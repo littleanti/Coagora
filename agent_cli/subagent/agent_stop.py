@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import NamedTuple
 
 #: 정지 원인 — 사람의 ■(런 정지)과 ✕(제거). 빈 문자열은 사람의 정지가 아니다(세션 종료 — 그 사실은 main 상자의 닫힘).
@@ -152,12 +152,30 @@ class LinkedStop(threading.Event):
         self._parent = parent
         self._session_ended = session_ended
 
+    @property
+    def parent(self) -> threading.Event | None:
+        """함께 보는 부모 플래그 — 에이전트의 평생 정지, main 의 병렬 턴이면 방의 플래그. 없으면 None."""
+        return self._parent
+
     def is_set(self) -> bool:
         return (
             super().is_set()
             or (self._parent is not None and self._parent.is_set())
             or self._session_ended()
         )
+
+
+def stopped_quietly(
+    stop: threading.Event | None, quiet: Collection[threading.Event]
+) -> bool:
+    """``stop`` 이 "Stop everything" 이 세운 플래그인가 — 그 자신이나 그것이 보는 부모(`LinkedStop.parent` — 병렬 턴이면
+    방의 플래그)가 ``quiet``(`AgentRegistry.quiet_stops`)에 있다. 그런 정지로 멈춘 런의 정지 회신은 받는 쪽을 깨우지 않는다."""
+    if stop is None:
+        return False
+    if stop in quiet:
+        return True
+    parent = stop.parent if isinstance(stop, LinkedStop) else None
+    return parent is not None and parent in quiet
 
 
 def one_line(text: str, cap: int) -> str:
@@ -312,13 +330,17 @@ def died_working_reply(agent: str, rid: str, request: str) -> str:
 
 
 def answer_main_debts(
-    registry, records: list[dict], *, by: str = "user", origin_turn: str
+    registry,
+    records: list[dict],
+    *,
+    by: str = "user",
+    origin_turn: str,
+    wakes: bool,
 ) -> int:
     """멈춘 main 의 갚지 않은 빚 모두에 stopped 회신을 보내고 그 배달로 갚는다 — 에이전트의 ■ 와 같은 문장·표지
     (`stopped_reply`, ``stopped by user``). ``records`` 는 그 런이 기록한 레코드(마지막 호출·생각, `run_activity`·
-    `partial_notes`). "Stop everything" 이면 받는 쪽의 런을 열지 않는다 — 레지스트리의 ``main_stop_wakes``: 서버가 main 을
-    멈추기 **앞에** 내리고 main 의 런이 열릴 때 다시 세운다(`pump.MainActor.open`). ``origin_turn`` 은 멈춘 런의 턴 —
-    그 턴이 든 빚만. 보낸 수를 돌려준다."""
+    `partial_notes`). ``wakes`` 가 거짓이면 받는 쪽의 런을 열지 않는다 — "Stop everything" 이 멈춘 런(`stopped_quietly`).
+    ``origin_turn`` 은 멈춘 런의 턴 — 그 턴이 든 빚만. 보낸 수를 돌려준다."""
     activity, notes = run_activity(records), partial_notes(records)
     mark = stop_mark(STOPPED, by)
     sent = 0
@@ -331,7 +353,7 @@ def answer_main_debts(
             stopped_reply("main", d.id, d.text, activity, notes, by=by),
             re=d.id,
             mark=mark,
-            opens_run=registry.main_stop_wakes,
+            opens_run=wakes,
             settles=d.id,
             success=False,  # 하니스가 요청을 닫은 회신 — 정지(v10.177.21)
             stopped=True,

@@ -38,6 +38,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -367,7 +368,11 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         #: 배선 안 된 레지스트리(테스트 픽스처 다수)는 `None` 이라 모든
         #: 소비 지점이 가드한다.
         self.monitors = None
-        self.main_stop_wakes = True  # 거짓 = Stop everything (`agent_stop`)
+        #: "Stop everything" 이 세운 정지 플래그들 — 그 정지로 멈춘 main 의 런(직렬 런의 플래그, 병렬 턴이면 그 턴이 보는
+        #: 방의 플래그)은 정지 회신으로 받는 쪽을 깨우지 않는다(`agent_stop.stopped_quietly`). 조용함은 그 플래그로 멈춘
+        #: 런들의 것이다 — 그 뒤에 열리는 런·턴은 새 플래그를 받는다(누구의 턴이든 남의 조용함을 풀지 않는다). 서버가
+        #: 플래그를 세우기 **앞에** 넣는다. 약한 참조 — 런이 끝나 플래그를 놓으면 함께 빠진다.
+        self.quiet_stops: weakref.WeakSet[threading.Event] = weakref.WeakSet()
         #: 백그라운드 작업 레지스트리 (v10.47.0) — `wire_job_delivery` 가 꽂는다;
         #: 워커 종료가 `_drop_monitors` 와 같은 자리에서 그 에이전트의 작업을 죽인다
         self.jobs = None
@@ -678,6 +683,25 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         if not addr or is_human_addr(addr):
             return []
         return awaited_of(self.wake_facts(), addr)
+
+    def person_awaited_replies(self, turn_id: str) -> list[dict]:
+        """main 의 턴 ``turn_id`` 의 소유자(사람)의 턴들이 보내 놓고 아직 받지 못한 회신 — 사람이 보는 📋 띠의 "기다리는
+        회신"(F8, `QuestionPort.awaited_on_screen`). ``[{"id", "from", "text"}]``, 번호 순. 출처는 우편 장부의 열린 r
+        줄이다(`awaited_replies` 와 같은 사본): 그 줄은 회신이 닿을 때 닫히고, 턴이 닫혀도 회신이 올 때까지 열려 있으며
+        그 동안 창구가 그 턴의 소유자를 기억한다(`PostOffice.close_turn`) — 회신은 그 사람의 다음 턴이 받는다. 모델의
+        장부는 턴마다다(`awaited_replies`). 소유자를 모르는 턴이면 그 턴의 것만."""
+        facts = self.wake_facts()
+        person = self._post.turn_owner(turn_id)
+        if not person:
+            return awaited_of(facts, turn_id)
+        return sorted(
+            (
+                dict(r)
+                for src, r in facts.replies
+                if is_turn_owner(src) and self._post.turn_owner(src) == person
+            ),
+            key=lambda r: item_ids.number_of(r["id"]),
+        )
 
     # ── 배달과 갚기 — 한 락 구간 (v10.145.0) ────────────────────────────────────────────
     # 범용 배달(`_enqueue`·`_push_reply`·`_push_private`)은 봉투를 `_post_deliver` 로 우편에 넣는다. 갚는 자리
@@ -2353,9 +2377,20 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         )
 
     def answer_main_debts_as_stopped(
-        self, records: list[dict], *, origin_turn: str
+        self,
+        records: list[dict],
+        *,
+        origin_turn: str,
+        stop: threading.Event | None,
     ) -> int:
-        return agent_stop.answer_main_debts(self, records, origin_turn=origin_turn)
+        """멈춘 main 의 런(``origin_turn`` 의 것)이 든 빚에 정지 회신 — ``stop`` 은 그 런의 정지 플래그: "Stop everything"
+        이 세운 것이면(`quiet_stops`) 받는 쪽을 깨우지 않는다."""
+        return agent_stop.answer_main_debts(
+            self,
+            records,
+            origin_turn=origin_turn,
+            wakes=not agent_stop.stopped_quietly(stop, self.quiet_stops),
+        )
 
     def _answer_debts(
         self,

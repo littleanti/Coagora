@@ -576,17 +576,21 @@ class TestQuestionPort:
         reg = mkreg()
         port = reg.question_port(spawn_idle(reg))
         public = {n for n in dir(port) if not n.startswith("_")}
-        assert public == {
-            "ask",
-            "key",
-            "me",
-            "asker",
-            "reply",  # v9.21.0 — 빚진 회신을 갚는 표면. 레지스트리 노출은 아니다.
-            "debts",  # v9.22.0 — main·상주 공통 회신 빚 목록 (v10.77.0: answer 빚 없음)
-            "awaited",  # v10.141.0 — 보내 놓고 아직 못 받은 회신(장부의 기다리는 회신)
-            "open_questions",  # 6a — 내가 건 열린 질문(꼬리의 `## Your open questions`)
-            "name",  # 6b — 스킬 런의 스킬 이름(질문의 묻는 쪽 이름표)
-        }
+        assert (
+            public
+            == {
+                "ask",
+                "key",
+                "me",
+                "asker",
+                "reply",  # v9.21.0 — 빚진 회신을 갚는 표면. 레지스트리 노출은 아니다.
+                "debts",  # v9.22.0 — main·상주 공통 회신 빚 목록 (v10.77.0: answer 빚 없음)
+                "awaited_on_screen",  # F8 — 사람이 보는 기다리는 회신(병렬 턴이면 그 사람의 것 전부)
+                "awaited",  # v10.141.0 — 보내 놓고 아직 못 받은 회신(장부의 기다리는 회신)
+                "open_questions",  # 6a — 내가 건 열린 질문(꼬리의 `## Your open questions`)
+                "name",  # 6b — 스킬 런의 스킬 이름(질문의 묻는 쪽 이름표)
+            }
+        )
         assert isinstance(port, QuestionPort)
 
 

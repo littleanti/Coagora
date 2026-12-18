@@ -79,11 +79,17 @@ _CLOSE_SENTINEL: tuple[str, dict] = ("__close__", {})
 
 @dataclass
 class WebConnection:
-    """One active SSE subscriber. Server creates one per HTTP connection."""
+    """One active SSE subscriber. Server creates one per HTTP connection.
+
+    ``viewer`` — the browser's own id (F8, kept in its ``localStorage`` and sent
+    with the stream registration), "" when the client sent none. The person
+    behind the connection is the viewer when there is one, else the connection
+    itself (`EventHub.person_of`): two tabs of one browser are one person."""
 
     id: str
     queue: SimpleQueue = field(default_factory=SimpleQueue)
     closed: threading.Event = field(default_factory=threading.Event)
+    viewer: str = ""
 
 
 class EventHub:
@@ -120,6 +126,11 @@ class EventHub:
         self._sticky: dict[str, dict[str, Any]] = {}
         # conn_id → fun nickname (assigned on register, shown to all viewers)
         self._nicknames: dict[str, str] = {}
+        # viewer id → that browser's latest nickname. Kept after its connections
+        # close (one entry per browser seen this session): work a person started
+        # keeps their name while they reload, and a returning browser gets its
+        # name back on register.
+        self._viewer_names: dict[str, str] = {}
         self._on_viewers_changed = on_viewers_changed
 
     # ─── 팬아웃 ───────────────────────────────────────────
@@ -236,7 +247,7 @@ class EventHub:
                     snapshot.append(entry)
             # ``identity`` first: the client needs its conn_id before anything.
             snapshot.insert(0, ("identity", {"conn_id": conn.id}))
-            self._assign_nickname_locked(conn.id)
+            self._assign_nickname_locked(conn)
             # Live viewers: the JOINING conn learns the roster via its snapshot
             # (no extra queue event — keeps single-conn queue assertions
             # clean); EXISTING conns learn via their queue.
@@ -295,14 +306,33 @@ class EventHub:
 
     # ─── 별명·뷰어 ────────────────────────────────────────
 
-    def _assign_nickname_locked(self, conn_id: str) -> None:
-        used = set(self._nicknames.values())
-        free = [n for n in _NICKNAMES if n not in used]
-        if free:
-            name = random.choice(free)
-        else:  # more viewers than pool — disambiguate with a counter
-            name = f"{random.choice(_NICKNAMES)} #{len(self._nicknames) + 1}"
-        self._nicknames[conn_id] = name
+    def _assign_nickname_locked(self, conn: WebConnection) -> None:
+        """An assigned name is never one another open person holds (F8). A
+        returning browser (a known ``viewer``) gets its name back unless
+        someone else holds it now — then a fresh draw, which becomes its
+        remembered name. Another tab of a person already here takes that
+        person's name as it is. The draw takes, in order: a pool name nobody
+        holds and no browser of this session is remembered by; else a pool
+        name nobody holds (an absent browser's remembered name may go); else
+        ``<pool name> #<k>`` with ``k`` counted up past the names held. A name a
+        person chooses (`set_nickname`) is theirs even if it is taken."""
+        held = set(self._nicknames.values())
+        name = self._viewer_names.get(conn.viewer) if conn.viewer else None
+        here = any(c is not conn and c.viewer == conn.viewer for c in self._connections)
+        if not name or (name in held and not here):
+            remembered = set(self._viewer_names.values())
+            free = [n for n in _NICKNAMES if n not in held and n not in remembered]
+            free = free or [n for n in _NICKNAMES if n not in held]
+            if free:
+                name = random.choice(free)
+            else:  # more people than pool — disambiguate with a counter
+                base, k = random.choice(_NICKNAMES), len(self._nicknames) + 1
+                while f"{base} #{k}" in held:
+                    k += 1
+                name = f"{base} #{k}"
+        self._nicknames[conn.id] = name
+        if conn.viewer:
+            self._viewer_names[conn.viewer] = name
 
     def _viewers_payload_locked(self) -> dict:
         """`{count, viewers:[{id, name}]}` for the open connections. The
@@ -331,14 +361,65 @@ class EventHub:
     def set_nickname(self, conn_id: str | None, name: str) -> bool:
         """Let a viewer rename itself (the fun default is pre-filled in the
         UI, the user edits/confirms). Trimmed + length-capped; empty rejected.
-        Rebroadcasts the roster so everyone sees the new name."""
+        Rebroadcasts the roster so everyone sees the new name.
+
+        The name belongs to the person (F8): a connection with a ``viewer``
+        renames every open connection of that viewer (two tabs, one name) and
+        the name remembered for it; one without renames just itself."""
         name = (name or "").strip()[:24]
         if not conn_id or not name:
             return False
         with self._lock:
             self._nicknames[conn_id] = name
+            viewer = self._viewer_of_locked(conn_id)
+            if viewer:
+                self._viewer_names[viewer] = name
+                for c in self._connections:
+                    if c.viewer == viewer and not c.closed.is_set():
+                        self._nicknames[c.id] = name
             self._broadcast_viewers_locked()
         return True
+
+    def note_viewer(self, viewer: str) -> None:
+        """A person known by ``viewer`` spoke without a stream of theirs being
+        open (`/api/input`'s ``viewer`` — a reload race, an API caller). Remember
+        the id so the screen can label them (`person_label`); a browser seen
+        before keeps its name."""
+        with self._lock:
+            self._viewer_names.setdefault(viewer, "")
+
+    def _viewer_of_locked(self, conn_id: str) -> str:
+        """The open connection ``conn_id``'s viewer id ("" when it sent none or
+        is not open). Caller holds ``self._lock``."""
+        for c in self._connections:
+            if c.id == conn_id and not c.closed.is_set():
+                return c.viewer
+        return ""
+
+    def person_of(self, conn_id: str) -> str:
+        """The person behind ``conn_id`` (F8) — the viewer id the open
+        connection registered with, else ``conn_id`` itself (an old client, an
+        API caller, a connection that already closed)."""
+        with self._lock:
+            return self._viewer_of_locked(conn_id) or conn_id
+
+    def person_name(self, person: str) -> str:
+        """A person's (`person_of`) nickname — the browser's latest one for a
+        viewer id (also after it disconnected), the connection's for a
+        connection id, "?" if unknown or nameless. This is the name their
+        words carry (the model reads it as the author)."""
+        with self._lock:
+            return self._viewer_names.get(person) or self._nicknames.get(person, "?")
+
+    def person_label(self, person: str) -> str:
+        """The name the SCREEN shows for a person — `person_name`, except that
+        a viewer known only by id (`note_viewer` — it never opened a stream
+        here, e.g. an API caller) is shown by that id. Human-only: never the
+        author the model reads."""
+        with self._lock:
+            if person in self._viewer_names:
+                return self._viewer_names[person] or person
+            return self._nicknames.get(person, "?")
 
     def viewer_count(self) -> int:
         """Number of live (not-closed) browser subscribers — the same predicate

@@ -294,6 +294,7 @@ def route_or_requeue(
         str(item.get("text") or ""),
         nickname=item.get("nickname"),
         media=item.get("media") or None,
+        person=str(item.get("person") or ""),
         origin_turn="",
     )
     return False

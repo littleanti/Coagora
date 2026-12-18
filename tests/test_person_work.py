@@ -547,14 +547,14 @@ class TestCommandsAtTheLimit:
     def test_another_persons_command_waits_for_a_slot_and_is_counted(self):
         mi = MainInput(is_command=lambda text: text.startswith("/"))
         turns = TurnRegistry(mi.post, "main", max_concurrent=1)
-        assert mi.post.turn_counts("main") == (0, 0)
+        assert mi.post.turn_counts("main") == (0, 0, 0)
         mi.enqueue("conn-a", "TASK-A", origin_turn="")
         a, _ = mi.wait_to_open_turn(turns, timeout=0)
         mi.enqueue("conn-b", "/status", origin_turn="")
         mi.enqueue(
             "conn-a", "/status", origin_turn=""
         )  # A 의 열린 턴이 받는다 — 기다리지 않는다
-        assert mi.post.turn_counts("main") == (1, 1)
+        assert mi.post.turn_counts("main") == (1, 1, 1)
         assert mi.wait_to_open_turn(turns, timeout=0) is None  # 자리가 없다
         mi.close_turn(turns, a.id)
         _, opened = mi.wait_to_open_turn(turns, timeout=0)
@@ -577,7 +577,8 @@ class TestCommandsAtTheLimit:
             replace(envelope.system("m-4", "job", "main", "done"), turn_owner="conn-c")
         )
         po.deliver(envelope.system("m-5", "schedule", "main", "tick"))
-        assert po.turn_counts("main") == (1, 3)  # 밥·conn-c·시스템
+        assert po.turn_counts("main") == (1, 3, 1)  # 밥·conn-c·시스템
+        assert po.waiting_owners("main") == (BOB, "conn-c", SYSTEM)  # 도착 순
 
     def test_quiet_mail_is_not_a_waiting_turn(self):
         """깨우지 않는 우편("Stop everything" 의 회신 — ``wakes`` 거짓)은 턴을 열지 않으므로 기다리는 턴이 아니다 — 다음
@@ -595,9 +596,9 @@ class TestCommandsAtTheLimit:
         po.deliver(
             envelope.reply("m-2", "agent:a", "main", "stopped", re="r-2", wakes=False)
         )
-        assert po.turn_counts("main") == (0, 0)
+        assert po.turn_counts("main") == (0, 0, 0)
         po.deliver(envelope.system("m-3", "job", "main", "done"))
-        assert po.turn_counts("main") == (0, 1)
+        assert po.turn_counts("main") == (0, 1, 0)
 
     def test_closing_a_turn_announces_the_change(self):
         changes: list[int] = []

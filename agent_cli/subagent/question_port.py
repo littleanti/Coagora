@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from agent_cli.constants import has_words, run_owner
+from agent_cli.constants import has_words, is_turn_owner, run_owner
 from agent_cli.subagent.agent_mail import is_human_addr
 
 if TYPE_CHECKING:
@@ -251,6 +251,15 @@ class QuestionPort:
         main·에이전트 같은 코드(`AgentRegistry.awaited_replies`). ``origin_turn`` 은 이 런의 턴 — main 의 병렬 턴은 각자
         자기가 보낸 요청의 회신만 기다린다."""
         return self._reg.awaited_replies(run_owner(self.me, origin_turn))
+
+    def awaited_on_screen(self, *, origin_turn: str) -> list[dict]:
+        """사람이 보는 "기다리는 회신" (📋 띠 — `Ledger.snapshot`). main 의 병렬 턴이면 그 턴의 소유자(사람)의 턴들이
+        기다리는 것 전부다(F8 — 닫힌 턴의 것도, 회신이 올 때까지; `AgentRegistry.person_awaited_replies`). 그 밖은
+        `awaited` 와 같다. 모델의 꼬리는 `awaited` 다 — 바뀌지 않는다."""
+        owner = run_owner(self.me, origin_turn)
+        if is_turn_owner(owner):
+            return self._reg.person_awaited_replies(owner)
+        return self._reg.awaited_replies(owner)
 
     def reply(self, text: str, *, id: str = "", origin_turn: str) -> str:
         """빚진 회신을 갚는다 (v9.21.0) — 에러 메시지 또는 빈 문자열. main·에이전트 **같은 판정**(`judge_reply`,
