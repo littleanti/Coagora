@@ -63,6 +63,8 @@ def pytest_unconfigure(config):
     shutil.rmtree(_HYPOTHESIS_HOME, ignore_errors=True)
 
 
+_RENDERER_BEFORE = pytest.StashKey()
+
 # 가드가 보는 자리 — cwd 가 아니라 이 파일 위치에서 구한다(cwd 를 옮긴 테스트도 본다).
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -83,6 +85,41 @@ def _no_files_left_in_repo():
             + ", ".join(leaked),
             pytrace=False,
         )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    from agent_cli import render
+
+    item.stash[_RENDERER_BEFORE] = render._renderer
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_teardown(item):
+    """전역 렌더러를 바꾸고 되돌리지 않은 테스트를 그 자리에서 실패시킨다.
+
+    남은 렌더러는 화면 줄을 보는 **다른** 파일의 테스트를 파일 순서에 따라 깨뜨린다. fixture 가 아니라 훅인 까닭:
+    그 테스트의 fixture(monkeypatch 포함)가 모두 되돌린 뒤에 본다.
+    """
+    from agent_cli import render
+
+    before = item.stash.get(_RENDERER_BEFORE, render._renderer)
+    if render._renderer is not before:
+        left = type(render._renderer).__name__
+        render.set_renderer(before)
+        pytest.fail(
+            f"test left its renderer ({left}) as the global one — "
+            "swap it with the `use_renderer` fixture",
+            pytrace=False,
+        )
+
+
+@pytest.fixture
+def use_renderer(monkeypatch):
+    """``use_renderer(r)`` — 이 테스트 동안만 전역 렌더러를 ``r`` 로 둔다."""
+    from agent_cli import render
+
+    return lambda renderer: monkeypatch.setattr(render, "_renderer", renderer)
 
 
 @pytest.fixture(autouse=True)

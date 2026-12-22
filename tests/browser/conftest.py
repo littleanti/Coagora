@@ -303,7 +303,12 @@ class ParallelStack(WebStack):
 
 
 @pytest.fixture
-def stack():
+def stack(monkeypatch):
+    # 스택도 전역 렌더러를 바꾸고 되돌린다. 테스트가 monkeypatch 로 또 바꾸면 그 되돌리기가 스택보다 나중이라 스택의
+    # 것이 남는다 — 원래 것을 여기서 먼저 적어 두면 맨 끝에 그것으로 돌아간다.
+    from agent_cli import render
+
+    monkeypatch.setattr(render, "_renderer", render._renderer)
     s = WebStack()
     s.start()
     yield s

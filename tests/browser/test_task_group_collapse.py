@@ -18,15 +18,14 @@ def _wait(cond, timeout=8.0, step=0.05):
     return False
 
 
-def _build_tall_task_group(stack, page):
-    """실 렌더러로 긴 본문의 delegate 그룹 카드 하나 생성 후 그 헤더를
-    반환. begin_scope 로 그룹을 열고 observation 여러 개로 본문을
-    뷰포트보다 길게 채운다."""
+def _build_task_group(stack, page, *, cards=30):
+    """실 렌더러로 delegate 그룹 카드 하나를 만든다. begin_scope 로 그룹을
+    열고 observation ``cards`` 개로 본문을 채운다 — 기본은 뷰포트보다 길게."""
     r = stack.renderer
     # begin_scope 는 호출 스레드를 task 에 등록 — 이후 같은 스레드의
     # observation 이 그 그룹 카드로 라우팅된다(_thread_to_task).
     r.begin_scope(task_id="t1", kind="run", agent="explorer", label="dig in")
-    for i in range(30):
+    for i in range(cards):
         r.observation(
             f"관찰 {i}: " + ("긴 내용 " * 12),
             turn=1,
@@ -40,21 +39,22 @@ def _build_tall_task_group(stack, page):
 class TestTaskGroupCollapse:
     def test_header_toggles_and_body_padding_click_collapses(self, stack, page):
         page.goto(stack.url)
-        _build_tall_task_group(stack, page)
+        # 창에 다 들어오는 카드 — 누를 모서리(본문의 맨 위)가 화면의 위치와 상관없이 보인다
+        _build_task_group(stack, page, cards=2)
         header = page.locator(".card-task-group .task-header")
         body = page.locator(".card-task-group .task-body")
         # 기본 접힘 → 헤더 클릭으로 펼침
         assert body.is_hidden()
         header.click()
         assert _wait(lambda: body.is_visible())
-        # 본문 자체(패딩) 클릭으로 접힘 — 좌상단 모서리(중첩 카드 아님)
-        box = body.bounding_box()
-        page.mouse.click(box["x"] + 3, box["y"] + 3)
+        # 본문 자체(패딩) 클릭으로 접힘 — 좌상단 모서리(중첩 카드 아님). 펼친 뒤에
+        # 그려지는 Head 줄이 본문을 밀어 내리므로 좌표를 재 두지 않고 요소로 누른다.
+        body.click(position={"x": 3, "y": 3})
         assert _wait(lambda: body.is_hidden())
 
     def test_nested_card_click_does_not_collapse(self, stack, page):
         page.goto(stack.url)
-        _build_tall_task_group(stack, page)
+        _build_task_group(stack, page)
         page.click(".card-task-group .task-header")
         body = page.locator(".card-task-group .task-body")
         assert _wait(lambda: body.is_visible())
@@ -65,7 +65,7 @@ class TestTaskGroupCollapse:
 
     def test_header_is_sticky_while_scrolling_long_body(self, stack, page):
         page.goto(stack.url)
-        _build_tall_task_group(stack, page)
+        _build_task_group(stack, page)
         page.click(".card-task-group .task-header")
         page.locator(".card-task-group .task-body").wait_for(state="visible")
         # #messages(스크롤 컨테이너) 를 본문 끝까지 내려도 헤더가 컨테이너

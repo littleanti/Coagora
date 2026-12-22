@@ -2832,77 +2832,67 @@ class TestCtxDirWiring:
     전달한다 — 여기서는 실컴포넌트로 그 일치를 고정한다.
     """
 
-    def test_skill_scope_dir_matches_execute_skill_arg(self, monkeypatch):
+    def test_skill_scope_dir_matches_execute_skill_arg(self, monkeypatch, use_renderer):
         from agent_cli.loop import skill_invoke
-        from agent_cli.render import set_renderer
 
         r = WebRenderer()
-        set_renderer(r)
-        try:
-            captured = {}
+        use_renderer(r)
+        captured = {}
 
-            class FakeSkill:
-                def __init__(self):
-                    self.name = "plan"
-                    self.disable_model_invocation = False
-                    self.prompt_template = "do it"
-                    self.allowed_tools = []
-                    self.max_turns = 0
-                    self.model = ""
-                    self.hooks = {}
-                    self.source_path = ""
+        class FakeSkill:
+            def __init__(self):
+                self.name = "plan"
+                self.disable_model_invocation = False
+                self.prompt_template = "do it"
+                self.allowed_tools = []
+                self.max_turns = 0
+                self.model = ""
+                self.hooks = {}
+                self.source_path = ""
 
-            from agent_cli.skills.executor import SkillLoop
+        from agent_cli.skills.executor import SkillLoop
 
-            def fake_run_loop(kind, start, ctx):
-                from agent_cli.tools.result import ToolResult
+        def fake_run_loop(kind, start, ctx):
+            from agent_cli.tools.result import ToolResult
 
-                return ToolResult(True, output="done")
+            return ToolResult(True, output="done")
 
-            _orig_init = SkillLoop.__init__
+        _orig_init = SkillLoop.__init__
 
-            def spy_init(self, *a, **kw):
-                _orig_init(self, *a, **kw)
-                captured["session_subdir"] = self.dir_name
+        def spy_init(self, *a, **kw):
+            _orig_init(self, *a, **kw)
+            captured["session_subdir"] = self.dir_name
 
-            monkeypatch.setattr(
-                "agent_cli.skills.load_skills", lambda: {"plan": FakeSkill()}
-            )
-            monkeypatch.setattr("agent_cli.loop.run.run_loop", fake_run_loop)
-            monkeypatch.setattr(SkillLoop, "__init__", spy_init)
-            from agent_cli.providers.capabilities import ModelCapabilities
+        monkeypatch.setattr(
+            "agent_cli.skills.load_skills", lambda: {"plan": FakeSkill()}
+        )
+        monkeypatch.setattr("agent_cli.loop.run.run_loop", fake_run_loop)
+        monkeypatch.setattr(SkillLoop, "__init__", spy_init)
+        from agent_cli.providers.capabilities import ModelCapabilities
 
-            caps = ModelCapabilities(
-                context_window=32768,
-                max_output_tokens=4096,
-                supports_thinking=False,
-            )
-            skill_invoke._handle_run_skill(
-                {"name": "plan", "arguments": ""},
-                make_caller(
-                    binding=make_binding(
-                        provider_name="openai",
-                        base_url="",
-                        credentials=Credentials(),
-                        capabilities=caps,
-                        model="m",
-                    ),
-                    ctx=None,
-                    session=None,
+        caps = ModelCapabilities(
+            context_window=32768,
+            max_output_tokens=4096,
+            supports_thinking=False,
+        )
+        skill_invoke._handle_run_skill(
+            {"name": "plan", "arguments": ""},
+            make_caller(
+                binding=make_binding(
+                    provider_name="openai",
+                    base_url="",
+                    credentials=Credentials(),
+                    capabilities=caps,
+                    model="m",
                 ),
-            )
-            start = next(dict(d) for e, d in r.hub.events if e == "scope_start")
-            assert captured["session_subdir"], "SkillLoop 에 dir 미전달"
-            assert start.get("ctx_dir") == captured["session_subdir"]
-            assert start["ctx_dir"].startswith("skill_plan_")
-        finally:
-            from io import StringIO
-
-            from rich.console import Console
-
-            from agent_cli.render.minimal import MinimalRenderer
-
-            set_renderer(MinimalRenderer(Console(file=StringIO())))
+                ctx=None,
+                session=None,
+            ),
+        )
+        start = next(dict(d) for e, d in r.hub.events if e == "scope_start")
+        assert captured["session_subdir"], "SkillLoop 에 dir 미전달"
+        assert start.get("ctx_dir") == captured["session_subdir"]
+        assert start["ctx_dir"].startswith("skill_plan_")
 
     def test_executor_honours_the_prenamed_subdir(self, tmp_path, monkeypatch):
         """execute_skill 이 받은 이름 그대로 디렉토리를 만든다 — 전달만 되고

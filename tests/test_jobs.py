@@ -28,8 +28,8 @@ from tests.monitor_delivery import RecordingDelivery
 
 
 def _wait(cond, timeout=8.0, step=0.05):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if cond():
             return True
         time.sleep(step)
@@ -49,9 +49,9 @@ def reg(tmp_path, monkeypatch):
 
 class TestStartAndFinish:
     def test_start_returns_at_once_with_pid_and_log(self, reg, tmp_path):
-        t0 = time.time()
+        t0 = time.monotonic()
         job = reg.start("sleep 2; echo done", owner="main")
-        assert time.time() - t0 < 1.0  # 기다리지 않는다
+        assert time.monotonic() - t0 < 1.0  # 기다리지 않는다
         assert job.id == 1 and job.pid > 0 and job.running
         assert job.log == Path(".agent-cli/tmp/jobs/1.log")
         assert (tmp_path / job.log).read_text().startswith("$ sleep 2; echo done\n")
@@ -159,9 +159,10 @@ class TestKillAndCleanup:
 
 class TestTail:
     def test_running_jobs_of_this_owner_only(self, reg):
-        reg.start("sleep 60", owner="main")
+        job = reg.start("sleep 60", owner="main")
         reg.start("sleep 60", owner="agent:z")
-        out = reg.render_tail("main", now=time.time() + 90)
+        # 벽시계는 뒤로도 간다 — 경과는 시작 시각에서 잰다
+        out = reg.render_tail("main", now=job.started_at + 90)
         assert out.startswith("## Background jobs (running")
         assert "job #1 · pid " in out and "1m30s" in out and "`sleep 60`" in out
         assert "→ .agent-cli/tmp/jobs/1.log" in out and "stop it: `kill " in out

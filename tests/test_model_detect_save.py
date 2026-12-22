@@ -18,6 +18,7 @@ import agent_cli.main as m
 from agent_cli import config, model_check
 from agent_cli.providers import capabilities as _caps
 from agent_cli.providers.capabilities import ModelCapabilities
+from agent_cli.render.minimal import MinimalRenderer
 from tests.endpoint_files import point_config
 
 URL = "http://127.0.0.1:1/v1"
@@ -27,12 +28,13 @@ _DETECTED = ModelCapabilities(
 
 
 @pytest.fixture
-def out(monkeypatch, capsys):
-    """부트의 콘솔과 렌더러(탐지 카드) 출력을 한 글로 — 줄바꿈은 지운다(카드는 터미널 폭에서 접힌다)."""
-    con = Console(width=200, record=True, color_system=None)
+def out(monkeypatch, use_renderer):
+    """부트의 콘솔과 렌더러(탐지 카드) 출력을 한 글로 — 임시 경로가 아무리 길어도 줄이 접히지 않는 폭에서."""
+    con = Console(width=10_000, record=True, color_system=None)
     monkeypatch.setattr(m, "console", con)
+    use_renderer(MinimalRenderer(con))
     monkeypatch.setattr(m, "_prompt_model_capabilities", lambda model: None)
-    return lambda: (con.export_text() + capsys.readouterr().out).replace("\n", "")
+    return con.export_text
 
 
 @pytest.fixture
