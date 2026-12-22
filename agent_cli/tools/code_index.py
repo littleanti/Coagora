@@ -17,7 +17,8 @@ Mode dispatch:
 호출은 전부 색인할 것이 없는 곳에서 "0 symbols" 를 되풀이했다 (docs/tool-review/TRACKER.md).
 
 Indexed root resolution: walk up from cwd looking for an existing
-``.agent-cli/`` directory; fall back to cwd. DB lives at
+``.agent-cli/`` directory (the user's settings folder in the home
+directory does not count); fall back to cwd. DB lives at
 ``<root>/.agent-cli/code_index.db`` and is lazy-built on first access
 plus per-query incrementally refreshed by ``build()``'s sha1 path.
 
@@ -51,6 +52,7 @@ from agent_cli.code_index.languages import (
 )
 from agent_cli.code_index.preproc import with_default_version
 from agent_cli.code_index.schema import NAME_KINDS, REF_KINDS
+from agent_cli.paths import user_dir
 from agent_cli.tools.base import Tool
 from agent_cli.tools.effect import EffectIntent, EffectKind
 from agent_cli.tools.read_file import format_hashlines_range
@@ -76,10 +78,15 @@ def _resolve_index_root() -> Path:
     Using an existing ``.agent-cli/`` as the anchor lets multi-subdir
     project layouts work: running ``agent-cli`` from ``src/`` still
     shares an index with a previous run from the project root.
+
+    The home folder is no such anchor: its ``.agent-cli/`` holds the user's
+    settings and says nothing about a project, and the index would cover
+    everything the user owns. It is the root only when it is the cwd.
     """
     cwd = Path.cwd()
+    home = user_dir().parent.resolve()
     for d in [cwd, *cwd.parents]:
-        if (d / ".agent-cli").is_dir():
+        if (d / ".agent-cli").is_dir() and (d == cwd or d.resolve() != home):
             return d
     return cwd
 

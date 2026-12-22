@@ -1910,6 +1910,8 @@ code_index 는 읽기 전용(파일 안 씀)이고, **한 op 가 한 query**를 
 #### 인덱스 root 결정 + 가지치기
 
 - **Root**: cwd 또는 가장 가까운 조상 디렉토리 중 `.agent-cli/` 가 있는 곳. 없으면 cwd 사용 (`.agent-cli/` 자동 생성).
+  - **홈 디렉토리는 조상으로 치지 않습니다** — `~/.agent-cli/` 는 사용자 설정 폴더이지 프로젝트 표시가 아닙니다. 홈 아래에서 자기 `.agent-cli/` 가 없는 프로젝트는 홈 전체가 아니라 cwd 를 인덱싱합니다. 홈에서 직접 실행하면(cwd 가 홈) 홈이 root 입니다.
+  - 예전에 만들어진 `~/.agent-cli/code_index.db` 는 cwd 가 홈일 때만 읽고 갱신합니다. 자동으로 지우지 않습니다 — 홈에서 실행하지 않는다면 지워도 됩니다. 홈 아래 프로젝트의 `defconfig` 도 `~/.agent-cli/` 가 아니라 그 프로젝트의 `.agent-cli/` 에 둡니다.
 - **DB**: `<root>/.agent-cli/code_index.db`. `.gitignore` 기본 패턴이 이미 `.agent-cli/` 를 덮음.
 - **SQLite 백엔드 자동 폴백 (Linux)**: stdlib `sqlite3` 가 없는 CPython 빌드 (예: `--without-sqlite` 로 빌드된 잠금 서버) 에선 `agent_cli/code_index/_sqlite.py` shim 이 `pysqlite3-binary` 휠로 자동 폴백. macOS / Windows 는 stdlib `sqlite3` 가 사실상 항상 존재해서 wheel 설치 X — pyproject 의 `sys_platform == 'linux'` marker 가 Linux 에서만 폴백 휠을 끌어들임.
 - **자동 prune 디렉토리**: `.git`/`.hg`/`.svn`, `.agent-cli`/`.claude`, `.venv`/`venv`/`env`, `__pycache__`/`.pytest_cache`/`.ruff_cache`/`.mypy_cache`, `node_modules`, `build`/`dist`/`target`, `.tox`. 인덱스 폭주 방지.
