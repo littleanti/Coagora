@@ -2,7 +2,7 @@
 // (v10.117.0, docs/web-modules/DESIGN.md §8 — 옛 main.js 의 절 [6]·[8]·[26]·[27])
 
 import { $messages, el } from "./dom.js";
-import { scheduleScroll } from "./scroll.js";
+import { scheduleScroll, showOpened } from "./scroll.js";
 import { es } from "./sse.js";
 import { attachCopy } from "./copy.js";
 import { laneColor, turnFoot, turnStop } from "./turns.js";
@@ -226,6 +226,7 @@ function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx, cardKey, l
   function toggleTaskGroup() {
     body.hidden = !body.hidden;
     chevron.textContent = body.hidden ? "▶" : "▼";
+    if (!body.hidden) showOpened(card);
     // NOTE: no scrollIntoView here. The header is CSS-sticky (top:0), so
     // it already stays reachable when a long body expands — the earlier
     // `scrollIntoView({behavior:"smooth"})` became both REDUNDANT and

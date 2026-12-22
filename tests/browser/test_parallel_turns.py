@@ -205,6 +205,60 @@ class TestTwoTurnsAtOnce:
         assert _card(ann, b).locator(".gen").count() == 0
         a.do(lambda r: r.end_scope(task_id="sk-1", kind="skill"))
 
+    def test_the_page_follows_new_turns_and_shows_an_opened_cards_beginning(
+        self, room, people
+    ):
+        """새 턴의 카드는 펼친 채로 서서 Head·Tail 이 늦게 그려진다 — 바닥을 보던 화면은 바닥이다. 턴 안의 카드를 펼치면 그
+        카드의 앞부분이 보이고, 어느 턴에든 새 내용이 오면 다시 바닥이다."""
+        ann, bob = people("ann"), people("bob")
+
+        def dist():
+            return ann.evaluate(
+                "() => { const m = document.getElementById('messages');"
+                " return m.scrollHeight - m.scrollTop - m.clientHeight; }"
+            )
+
+        def drawn(scope):
+            ann.wait_for_function(
+                """(id) => [...document.querySelectorAll(
+                    `[data-task-id="${id}"] > .ctx-top, [data-task-id="${id}"] > .ctx-tail`)]
+                  .every((n) => n.offsetParent && !n.textContent.includes('…'))""",
+                arg=scope,
+            )
+            ann.evaluate(
+                "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+            )
+
+        def skill(r):
+            r.begin_scope(task_id="sk-1", kind="skill", label="orchestrate")
+            for i in range(30):
+                r.observation(f"step {i} " + "word " * 20, 1, "shell")
+            r.end_scope(task_id="sk-1", kind="skill")
+
+        _say(ann, "ann asks")
+        a = room.open_turn()
+        a.do(lambda r: [r.final("word " * 200, turn=i) for i in range(6)])
+        _say(bob, "bob asks")
+        b = room.open_turn()
+        _card(ann, b).wait_for()
+        drawn(b.id)
+        assert ann.evaluate(
+            "() => { const m = document.getElementById('messages'); return m.scrollHeight > 2 * m.clientHeight; }"
+        )
+        _until(ann, lambda: dist() < 2, "the new turn's card is in view, to its end")
+
+        b.do(skill)
+        head = ann.locator('.card-task-group[data-task-id="sk-1"] > .task-header')
+        head.wait_for()
+        _until(ann, lambda: dist() < 2, "the closed card is in view")
+        head.click()
+        drawn("sk-1")
+        top = ann.locator("#messages").bounding_box()["y"]
+        assert 0 <= head.bounding_box()["y"] - top < 80 and dist() > 200
+        for turn in (b, a):
+            turn.do(lambda r: r.final("one more answer", turn=9))
+            _until(ann, lambda: dist() < 2, "new content is followed")
+
 
 class TestBandsStayInTheirOwnCard:
     WAIT: ClassVar = [{"id": "r-9", "from": "agent:agt-1"}]

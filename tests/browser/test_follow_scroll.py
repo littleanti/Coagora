@@ -14,6 +14,8 @@ import time
 
 import pytest
 
+from tests.browser.conftest import wait_held
+
 pytestmark = pytest.mark.browser
 
 DIST = (
@@ -479,3 +481,121 @@ class TestTabFocus:
         assert _dist(page) < 2 and page.evaluate(PINNED) == "1"
         page.evaluate(MOVE_CONTENT_WITH_NO_WRITE_BEFORE)
         assert _wait(lambda: _dist(page) < 2 and page.evaluate(PINNED) == "1")
+
+
+VIEW = """() => {
+  const view = document.querySelector('#messages').getBoundingClientRect();
+  const card = document.querySelector('.card-task-group[data-task-id="sk"]');
+  const head = card.querySelector(':scope > .task-header').getBoundingClientRect();
+  const body = card.querySelector(':scope > .task-body').getBoundingClientRect();
+  const hit = document.elementFromPoint(head.left + 30, head.top + head.height / 2);
+  return {
+    head: head.top - view.top, shown: view.bottom - body.top,
+    clear: !!hit && hit.closest('.card-task-group') === card,
+  };
+}"""
+
+
+def _skill(renderer, steps):
+    renderer.begin_scope(task_id="sk", kind="skill", label="dig in")
+    for i in range(steps):
+        renderer.observation(f"step {i} " + "word " * 20, 1, "shell")
+    renderer.end_scope(task_id="sk", kind="skill")
+
+
+def _toggle(page):
+    page.locator('.card-task-group[data-task-id="sk"] > .task-header').click()
+
+
+def _frames_drawn(page):
+    """펼친 카드의 Head·Tail 이 답을 받아 다시 그려지고, 그것이 부른 스크롤(다음 프레임)까지 지났다."""
+    page.wait_for_function(
+        """() => [...document.querySelectorAll('[data-task-id="sk"] > .ctx-top, [data-task-id="sk"] > .ctx-tail')]
+          .every((n) => n.offsetParent && !n.textContent.includes('…'))"""
+    )
+    page.evaluate(
+        "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))"
+    )
+
+
+class TestOpeningACard:
+    """바닥을 보다가 카드를 펼치면 그 카드의 앞부분이 보인다 — 펼칠 때 그려지는 Head·Tail 줄은 새 내용이 아니다.
+    따라가기는 그대로라 진짜 새 내용이 오면 바닥이다."""
+
+    def _at_the_bottom(self, stack, page, *, steps, later=0):
+        _fill(stack, 12)
+        _skill(stack.renderer, steps)
+        _fill(stack, later, start=12)
+        page.goto(stack.url)
+        page.wait_for_selector("body:not(.loading)")
+        assert _wait(lambda: _dist(page) < 2)
+
+    @pytest.mark.parametrize("later", [0, 2])
+    def test_its_beginning_is_shown_and_new_content_is_followed(
+        self, stack, page, later
+    ):
+        self._at_the_bottom(stack, page, steps=30, later=later)
+        for _ in range(2):  # 처음 펼칠 때도, 접었다 다시 펼칠 때도
+            _toggle(page)
+            _frames_drawn(page)
+            view = page.evaluate(VIEW)
+            assert 0 <= view["head"] < 30 and view["shown"] > 200 and view["clear"]
+            _toggle(page)
+            assert _wait(lambda: _dist(page) < 2)
+        _toggle(page)
+        _frames_drawn(page)
+        assert _dist(page) > 200
+        _fill(stack, 1, start=50)
+        assert _wait(lambda: _dist(page) < 2)
+
+    def test_a_card_that_fits_is_shown_whole(self, stack, page):
+        self._at_the_bottom(stack, page, steps=1)
+        _toggle(page)
+        _frames_drawn(page)
+        assert _dist(page) < 2 and page.evaluate(VIEW)["head"] > 30
+
+    def test_content_that_arrives_while_it_opens_is_followed(self, stack, page):
+        """펼친 카드의 Head·Tail 이 아직 답을 기다리는 동안 새 카드가 온다 — 바닥으로 가고, 늦게 그려진 줄 뒤에도 바닥이다."""
+        self._at_the_bottom(stack, page, steps=30)
+        held = []
+        page.route("**/api/debug/prompt*", held.append)
+        _toggle(page)
+        assert wait_held(page, held, 1)
+        cards = _cards(page)
+        _fill(stack, 1, start=50)
+        assert _wait(lambda: _cards(page) == cards + 1 and _dist(page) < 2)
+        for route in held:
+            route.continue_()
+        page.unroute("**/api/debug/prompt*")
+        _frames_drawn(page)
+        assert _dist(page) < 2
+
+    def test_a_line_that_grows_at_the_bottom_stays_in_view(self, stack, page):
+        """바닥에 있던 화면은 그 줄이 자라도 바닥이다 — 카드의 Tail 을 펼친다."""
+        self._at_the_bottom(stack, page, steps=1)
+        _toggle(page)
+        _frames_drawn(page)
+        before = page.evaluate("document.getElementById('messages').scrollHeight")
+        page.locator('[data-task-id="sk"] > .ctx-tail .ctx-bar').click()
+        assert _wait(
+            lambda: (
+                page.evaluate("document.getElementById('messages').scrollHeight")
+                > before + 2
+            )
+        )
+        assert _wait(lambda: _dist(page) < 2)
+
+    def test_a_person_reading_above_is_not_moved(self, stack, page):
+        self._at_the_bottom(stack, page, steps=30, later=2)
+        _wheel(page, -120)
+        assert _wait(
+            lambda: (
+                page.evaluate("document.getElementById('messages').dataset.pinned")
+                == "0"
+            )
+        )
+        page.wait_for_timeout(200)  # 굴림이 멎는다
+        before = page.evaluate("document.getElementById('messages').scrollTop")
+        _toggle(page)
+        _frames_drawn(page)
+        assert page.evaluate("document.getElementById('messages').scrollTop") == before

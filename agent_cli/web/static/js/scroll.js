@@ -33,6 +33,7 @@ export function revealAtBottom() {
 if (typeof requestAnimationFrame === "function") setTimeout(revealAtBottom, 2000);
 const SCROLL_BOTTOM_THRESHOLD = 48; // px — 메시지 두 줄쯤 (시안에서 확인)
 let _unseen = 0; // 위치 고정 중 도착한 카드 수
+let placedAt = -1; // 펼친 카드의 앞부분에 둔 위치(``showOpened``) — 그 scroll 사건은 판정하지 않는다
 
 function isAtBottom() {
   const dist =
@@ -49,7 +50,17 @@ export function setScrollTop(v) {
 
 function scrollToBottom() {
   if (!pinned) return;
+  placedAt = -1;
   setScrollTop($messages.scrollHeight);
+}
+
+/** 사람이 카드를 펼쳤다 — 바닥을 따라가던 화면이면 그 카드의 앞부분을 보인다: 다 들어오면 바닥까지, 넘치면 머리가 맨 위에
+ * 올 때까지만. 따라가기는 풀지 않는다 — 다음 새 내용은 다시 바닥이다. */
+export function showOpened(card) {
+  if (!pinned) return;
+  const above = card.getBoundingClientRect().top - $messages.getBoundingClientRect().top;
+  if (above > 0) setScrollTop($messages.scrollTop + above);
+  placedAt = $messages.scrollTop;
 }
 
 // "↓ 새 메시지 n" — #messages 밖(body)에 fixed 로 띄운다. #messages 안에
@@ -104,6 +115,14 @@ export function scheduleScroll() {
   });
 }
 
+/** 카드의 Head·Tail 줄을 다시 그린다 — 새 내용이 아니다. 바닥에 있던 화면은 바닥에 남기고, 그 밖의 화면(막 펼친 카드의
+ * 앞부분을 보는 중)은 움직이지 않는다. */
+export function redrawFrame(draw) {
+  const follow = !loading && pinned && isAtBottom();
+  draw();
+  if (follow) scheduleScroll();
+}
+
 // 사람의 굴림인가 — 값 둘. ``held``: 타임라인 위에서 포인터를 누르고 있다(스크롤바 끌기·글자 끌어 고르기 —
 // 놓을 때까지). ``rolling``: 사람의 입력(휠·터치 밀기·굴리는 키·Tab)이 시작한 굴림이 진행 중이다 — 그 굴림의 첫 scroll
 // 사건에 서고 `scrollend` 가 내린다(관성까지 덮는다). 입력만으로는 서지 않는다: 굴림을 일으키지 않는 입력(카드 안의
@@ -147,6 +166,7 @@ $messages.addEventListener("scrollend", function () { rolling = false; });
 // 굴림이 멎은 뒤(80ms) 붙인다 — 굴리는 손에서 낚아채지 않는다.
 let _settle = null;
 $messages.addEventListener("scroll", function () {
+  if (!held && !awaited && $messages.scrollTop === placedAt) return; // ``showOpened`` 가 둔 자리
   if (awaited) {
     awaited = 0; // 기다리던 굴림이 왔다
     rolling = true;
@@ -155,6 +175,7 @@ $messages.addEventListener("scroll", function () {
     if (pinned) scheduleScroll(); // 사람이 굴린 것이 아니다 — 따라가는 중이면 바닥으로
     return;
   }
+  placedAt = -1;
   if (isAtBottom()) {
     clearTimeout(_settle);
     _settle = setTimeout(function () {
@@ -169,16 +190,18 @@ $messages.addEventListener("scroll", function () {
 // 규칙 1·3 — 내용이 붙을 때: 고정이면 따라가고(늦은 추가까지), 아니면 **보고 있는 채널에 새로 붙은, 보이는
 // 카드**를 센다 — 루트에 붙든 런 블록·스코프 카드 안에 붙든(에이전트 채널의 카드는 블록 몸통 안에 붙는다).
 // 채널 필터가 감춘 것은 `offsetParent` 가 없다(필터는 추가와 같은 동기 구간에서 끝나고 이 콜백은 그 뒤
-// 마이크로태스크다).
+// 마이크로태스크다). 카드의 Head·Tail 줄은 내용이 아니다 — 카드를 처음 펼칠 때 그려진다(``redrawFrame``).
 new MutationObserver(function (records) {
   let added = 0;
   let cards = 0;
-  for (const rec of records)
+  for (const rec of records) {
+    if (rec.target.closest(".ctx-top, .ctx-tail")) continue;
     for (const n of rec.addedNodes) {
       if (n.nodeType !== 1) continue;
       added++;
       if (n.classList.contains("card") && n.offsetParent !== null) cards++;
     }
+  }
   if (loading) return; // 재생 중엔 숨겨져 있다 — snapshot_end 가 한 번에 내린다
   if (pinned) {
     if (added) scheduleScroll();

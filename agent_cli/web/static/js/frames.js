@@ -3,7 +3,7 @@
 
 import { $messages, el } from "./dom.js";
 import { escapeHtml } from "./markdown.js";
-import { scheduleScroll } from "./scroll.js";
+import { redrawFrame, scheduleScroll } from "./scroll.js";
 import { copyToClipboard } from "./sse.js";
 import { flashCopied } from "./copy.js";
 import { applyChannelFilter, ovActiveChannel } from "./channels.js";
@@ -414,9 +414,11 @@ function frameSetHtml(part, html) {
   part.querySelectorAll("details[open][data-sec]").forEach(function (d) {
     openSecs[d.dataset.sec] = true;
   });
-  part.innerHTML = html;
-  part.querySelectorAll("details[data-sec]").forEach(function (d) {
-    if (openSecs[d.dataset.sec]) d.open = true;
+  redrawFrame(function () {
+    part.innerHTML = html;
+    part.querySelectorAll("details[data-sec]").forEach(function (d) {
+      if (openSecs[d.dataset.sec]) d.open = true;
+    });
   });
 }
 function frameRender(f) {
