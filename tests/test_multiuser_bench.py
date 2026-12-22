@@ -1141,6 +1141,24 @@ class TestTheRoomsProcess:
         r.__exit__()
         assert list(temporary.iterdir()) == []
 
+    def test_a_second_ctrl_c_while_the_room_ends_leaves_no_folder(
+        self, started, temporary
+    ):
+        _, r = self._room()
+        sent = []
+
+        def wait(_limit):
+            signal.raise_signal(signal.SIGINT)  # 방이 끝나기를 기다리는 동안 또 누른다
+
+        r._proc = SimpleNamespace(poll=lambda: None, send_signal=sent.append, wait=wait)
+        try:
+            r.__exit__()
+        except KeyboardInterrupt:  # 그대로 새면 pytest 전체가 멈춘다
+            pytest.fail("the second Ctrl+C cut the wait short")
+        assert len(sent) == 1 and list(temporary.iterdir()) == []
+        with pytest.raises(KeyboardInterrupt):  # 방이 끝난 뒤에는 다시 듣는다
+            signal.raise_signal(signal.SIGINT)
+
     def test_a_room_that_is_gone_makes_an_error_not_a_crash(self, started, temporary):
         """접속이 끊긴 런도 줄 하나다 — 남은 런은 계속 돈다."""
         _, r = self._room()

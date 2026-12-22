@@ -172,8 +172,13 @@ class Room:
         return self
 
     def __exit__(self, *exc) -> None:
-        self.stop()
-        shutil.rmtree(self._top, ignore_errors=True)
+        # a second Ctrl+C would cut the wait for the room short and leave its folder behind
+        before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            self.stop()
+            shutil.rmtree(self._top, ignore_errors=True)
+        finally:
+            signal.signal(signal.SIGINT, before)
 
     def stop(self) -> None:
         """End the room as Ctrl+C does, so every record is on disk, and wait for it."""

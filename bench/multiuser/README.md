@@ -38,7 +38,7 @@ E2·E4 는 `AGENT_CLI_BASE_URL`·`AGENT_CLI_API_KEY`·`AGENT_CLI_MODEL`(있으�
 `--out` 이 이미 있으면 시작하지 않는다(덮어쓰지 않는다).
 
 - `run.json` — 도구 버전, 커밋(git 이 없는 사본이면 `--commit` 으로 준 값), 커밋 안 된 변경 여부, 옵션 전부, 있어야 할 런 수, 기계 종류(CPU·메모리·커널·WSL 여부. 호스트 이름은 없다).
-- `raw.jsonl` — 런 하나에 한 줄, 끝나는 대로 쓴다. 중간에 멈춰도 거기까지 남는다. Ctrl+C 나 `kill` 로 멈추면 돌던 방과 그 임시 폴더도 치운다
+- `raw.jsonl` — 런 하나에 한 줄, 끝나는 대로 쓴다. 중간에 멈춰도 거기까지 남는다. Ctrl+C 나 `kill` 로 멈추면 돌던 방과 그 임시 폴더도 치운다(치우는 동안 Ctrl+C 를 또 눌러도)
   (`kill -9` 는 아니다 — 임시 폴더의 `multiuser-*`).
 - `summary.json` — `raw.jsonl` 만 읽어 셈한 값. `--summarize <폴더>` 가 언제든 다시 셈해 보여 준다. 줄이 있어야 할 수보다 적으면 `incomplete` 에
   `4 of 6 runs` 처럼 적는다. 없는 칸의 값은 `null` 이다 — 더 짧은 과제의 값으로 채우지 않는다.
