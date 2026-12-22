@@ -9,24 +9,29 @@ agent-cli의 버전 정책과 릴리스 절차. on-premise 배포 대상이며 *
 
 | 증가 | 기준 |
 |------|------|
-| **MAJOR** | CLI 플래그/설정(`config.json`) 스키마 호환 깨짐, **기본 wire format 전환**, 도구 입력 스키마 파괴적 변경 |
-| **MINOR** | 하위호환 기능 추가 — 새 도구, 새 CLI 옵션, 새 wire format, 새 스킬/에이전트 |
+| **MAJOR** | CLI 플래그/설정(`config.json`) 스키마 호환 깨짐, **기본 dialect 전환**, 도구 입력 스키마 파괴적 변경 |
+| **MINOR** | 하위호환 기능 추가 — 새 도구, 새 CLI 옵션, 새 dialect, 새 스킬/에이전트 |
 | **PATCH** | 버그 픽스, 문서, 내부 리팩터(동작 불변) |
 
 버전의 **단일 소스는 `agent_cli/__init__.py`의 `__version__`** 입니다.
 `pyproject.toml`은 `dynamic = ["version"]`으로 이 값을 읽습니다 — 한 곳만 고치면 됩니다.
 
+이 포크(Coagora)의 빌드는 `X.Y.Z+pt.N` 입니다 — `X.Y.Z` 는 마지막으로 병합한 upstream 버전, `N` 은 포크의
+일련번호입니다. 포크의 변경은 `N` 만 올리고, 위 표의 자리는 upstream 을 병합할 때만 바뀝니다. `agent-cli update` 는
+이 라벨이 있는 빌드에서 포크 저장소의 릴리스만 봅니다.
+
 ## 릴리스 절차
 
-`X.Y.Z`를 올릴 버전으로 치환.
+`X.Y.Z`를 올릴 버전으로 치환 (포크에서는 `X.Y.Z+pt.N` 전체).
 
 ### 1. 사전 점검 (그린이어야 함)
 
 ```bash
-pytest tests/ -m "not ollama_integration"
+pytest tests/                                 # omlx 통합 테스트는 서버가 없으면 건너뛴다
 ruff check agent_cli/ tests/
 ruff format --check agent_cli/ tests/
-node --check agent_cli/web/static/app.js      # 프런트 수정 시
+# 프런트 수정 시 — ES 모듈이라 파일마다 모듈로 검사한다
+for f in agent_cli/web/static/app.js agent_cli/web/static/js/*.js; do node --input-type=module --check < "$f"; done
 git status            # 작업 트리 클린 (untracked scratch 제외)
 ```
 
@@ -49,11 +54,9 @@ gh run list --limit 3          # 직전 push 들이 success 인가
 gh run view <id> --log-failed  # 아니면 원인부터
 ```
 
-로컬은 macOS 한 대지만 CI 는 **Linux × Python 3.11/3.12** 다. 플랫폼 가정이
-섞인 테스트는 로컬에서 영영 안 보인다 — v9.10.0~v9.11.1 세 릴리스가
-`/private/etc`(macOS 전용)를 전제한 TC 하나 때문에 **전부 빨간 상태로
-나갔다.** 태그를 밀기 전에 직전 커밋의 CI 를 보는 것이 그 부류를 잡는
-유일한 지점이다.
+로컬은 한 대지만 CI(`ci.yml`)는 **Linux × Python 3.11/3.12**, **Python 3.10 + 의존성 하한**(`min-deps`),
+**실브라우저**(`browser`), **ruff 0.16.0**(`lint`) 을 돌린다. 플랫폼·버전 가정이 섞인 테스트는 로컬에서 안 보인다 —
+태그를 밀기 전에 직전 커밋의 CI 를 보는 것이 그 부류를 잡는 유일한 지점이다.
 
 플랫폼 의존 테스트에는 반드시 `@pytest.mark.skipif(sys.platform != ...)` 를
 붙인다.
@@ -90,15 +93,16 @@ git tag -a vX.Y.Z -m "agent-cli X.Y.Z"
 git push origin vX.Y.Z
 ```
 
-### 6. 빌드 + GitHub Release
+### 6. GitHub Release
 
 ```bash
-python -m build                       # dist/agent_cli-X.Y.Z-py3-none-any.whl + .tar.gz
-gh release create vX.Y.Z \
+gh release create vX.Y.Z --repo littleanti/Coagora \
   --title "vX.Y.Z" \
-  --notes-file RELEASE_NOTES.md \
-  dist/agent_cli-X.Y.Z*
+  --notes-file RELEASE_NOTES.md
 ```
+
+wheel 과 sdist 는 손으로 붙이지 않습니다 — 릴리스를 발행하면 `release.yml` 이 그 태그에서 빌드해 붙입니다. 태그가
+`v` + `__version__` 과 다르면 붙이지 않고 실패합니다. 다시 붙일 때는 그 워크플로를 태그를 넣어 손으로 돌립니다.
 
 ## 설치 (사용자)
 
@@ -106,11 +110,11 @@ gh release create vX.Y.Z \
 
 ```bash
 # 태그된 릴리스에서 직접
-pip install "git+ssh://git@github.com/dujeonglee/agent-cli.git@vX.Y.Z"
+pip install "git+https://github.com/littleanti/Coagora.git@vX.Y.Z"
 
 # 또는 GitHub Release에 첨부된 wheel
 pip install agent_cli-X.Y.Z-py3-none-any.whl
 
 # 웹 UI 포함
-pip install "agent-cli[web] @ git+ssh://git@github.com/dujeonglee/agent-cli.git@vX.Y.Z"
+pip install "agent-cli[web] @ git+https://github.com/littleanti/Coagora.git@vX.Y.Z"
 ```

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from tests.import_graph import build_graph
@@ -53,6 +54,42 @@ def test_cycle_avoiding_lazy_imports_are_the_named_list():
         "더는 순환 회피용이 아닌 간선(지연 import 가 없어졌거나 대상이 더는 출발 모듈에 닿지 않는다) — "
         "CYCLE_AVOIDING_LAZY 에서 지운다:\n"
         + "\n".join(f"  {u} -> {v}" for u, v in gone)
+    )
+
+
+def _layer_table() -> list[set[str]]:
+    """`docs/ARCHITECTURE.md` §3.1 의 표 — 아래층부터."""
+    doc = (REPO / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+    section = doc.split("### 3.1 층", 1)[1].split("### 3.2", 1)[0]
+    rows = re.findall(r"^\| (\d+) \| (.+) \|$", section, re.MULTILINE)
+    assert [int(n) for n, _ in rows] == list(range(len(rows)))[::-1]
+    return [{u.rstrip("/") for u in re.findall(r"`([^`]+)`", r)} for _, r in rows[::-1]]
+
+
+def test_layer_table_matches_the_imports():
+    """표에 모든 항목이 한 번씩 있고, 모듈 수준 import 는 아래층으로만 간다(묶음 안은 빼고)."""
+    layers = _layer_table()
+    where = {u: n for n, row in enumerate(layers) for u in row}
+    package = REPO / "agent_cli"
+    units = {p.stem for p in package.glob("*.py")} - {"__init__"}
+    units |= {p.parent.name for p in package.glob("*/__init__.py")}
+    assert sum(map(len, layers)) == len(where) and set(where) == units
+
+    group = {"loop", "subagent", "recovery", "context", "prompts", "providers"}
+    upward = sorted(
+        {
+            (a, b)
+            for src, targets in _graph().top.items()
+            for dst in targets
+            if (a := _short(src).split(".")[0]) != (b := _short(dst).split(".")[0])
+            and a in units
+            and b in units
+            and where[a] <= where[b]
+            and not {a, b} <= group
+        }
+    )
+    assert not upward, (
+        f"아래층이 위층(또는 같은 층)을 모듈 수준에서 import 한다: {upward}"
     )
 
 

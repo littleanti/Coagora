@@ -10,14 +10,14 @@ Python 3.10+ 필요. 의존성 하한(`pyproject.toml`)은 쓰는 API 가 들어
 
 ```bash
 # 설치 (기본 브랜치의 최신 — 릴리스 태그로 고정하려면 URL 끝에 @<태그>, 목록은 GitHub Releases)
-pip install "git+ssh://git@github.com/dujeonglee/agent-cli.git"
+pip install "git+https://github.com/littleanti/Coagora.git"
 
 # 웹 UI 포함
-pip install "agent-cli[web] @ git+ssh://git@github.com/dujeonglee/agent-cli.git"
+pip install "agent-cli[web] @ git+https://github.com/littleanti/Coagora.git"
 
 # 개발 모드
-git clone git@github.com:dujeonglee/agent-cli.git
-cd agent-cli
+git clone https://github.com/littleanti/Coagora.git
+cd Coagora
 pip install -e ".[dev]"
 ```
 
@@ -1013,7 +1013,7 @@ resume 시 `web`은 이전 대화(turn)를 UI에 그대로 재생해 어디서 �
 ### `web` — 브라우저 방
 
 ```bash
-pip install 'agent-cli[web]'   # 옵션 의존성 설치 (FastAPI, uvicorn)
+pip install "agent-cli[web] @ git+https://github.com/littleanti/Coagora.git"   # 옵션 의존성 포함 (FastAPI, uvicorn)
 agent-cli web [-p openai] [-m model] [--port N] [--token <hex>]
 agent-cli web --resume <session_id>    # 이전 세션 이어서 시작
 ```
@@ -1784,7 +1784,7 @@ LLM이 작업을 완료했을 때 호출하는 가상 도구입니다. `result` 
 JavaScript 가 그리는 페이지, 버튼을 눌러야 나오는 내용, 폼 입력이 필요하면 `browser` 를 씁니다 (정적 HTML 은 `fetch` 로 충분). 창 없이(헤드리스) Chrome/Chromium 을 띄우고, 페이지를 **접근성 트리 텍스트**로 돌려줍니다 — 버튼·링크·입력칸·랜드마크마다 `[ref=eN]` 이 붙고, 모델은 그 번호로 조작합니다. 설계와 근거는 `docs/browser/DESIGN.md`.
 
 ```bash
-pip install 'agent-cli[browser]'      # playwright (Node.js 를 따로 깔 필요 없음 — 드라이버 동봉)
+pip install "agent-cli[browser] @ git+https://github.com/littleanti/Coagora.git"   # playwright (Node.js 를 따로 깔 필요 없음 — 드라이버 동봉)
 # 브라우저 엔진: 설치된 Google Chrome 을 쓴다. 없으면:
 playwright install chromium
 ```

@@ -375,17 +375,20 @@ agent-cli.py                 하위 호환 래퍼 — `agent_cli.main.app` 실�
 
 | 층 | 항목 |
 |----|------|
-| 7 | `runtime` · `subagent/` · `skills/` · `harness/` |
-| 6 | `loop/` · `__main__` |
-| 5 | `main` · `recovery/` |
-| 4 | `context/` · `prompts/` · `providers/` (한 묶음) |
-| 3 | `dialects/` · `mcp/` · `web/` |
-| 2 | `tools/` · `render/` · `pump` · `actor` · `setup` |
-| 1 | `session/` · `config` · `hooks/` · `media` · `memory` · `monitor/` · `schedule/` · `verbose` · `main_input` · `turns` · `browser` · `web_sources` · `instance_file` · `concurrency_metrics` · `wake` |
-| 0 | `post/` · `paths` · `images` · `video` · `fsio` · `constants` · `item_ids` · `thinking_tags` · `net_errors` · `jobs` · `snapshot` · `snapshot_nested` · `code_index/` · `knobs` · `command_table` · `extras` · `model_check` · `resource_loader` · `token_estimator` · `agent_icon` · `session_slots` · `terminate` · `agents/` |
+| 10 | `__main__` |
+| 9 | `main` |
+| 8 | `web/` · `runtime` · `skills/` · `harness/` · `pump` · `command_dispatch` · `setup` |
+| 7 | `loop/` · `subagent/` · `recovery/` · `context/` · `prompts/` · `providers/` (한 묶음) |
+| 6 | `dialects/` · `mcp/` · `hooks/` |
+| 5 | `tools/` |
+| 4 | `confirm` |
+| 3 | `render/` · `actor` |
+| 2 | `session/` · `snapshot` · `monitor/` · `main_input` · `wake` · `browser` |
+| 1 | `config` · `media` · `memory` · `schedule/` · `verbose` · `turns` · `constants` · `web_sources` · `instance_file` · `concurrency_metrics` · `snapshot_nested` |
+| 0 | `code_index/` · `jobs` · `knobs` · `paths` · `fsio` · `images` · `video` · `post/` · `agents/` · `item_ids` · `thinking_tags` · `net_errors` · `command_table` · `extras` · `model_check` · `resource_loader` · `token_estimator` · `agent_icon` · `speaker_name` · `session_slots` · `ctrl_c` · `terminate` |
 
-`context/`·`prompts/`·`providers/` 는 패키지 단위로 서로를 모듈 수준에서 import 한다(모듈 단위로는 순환이 없다).
-그래서 한 층의 한 묶음으로 적는다. `main` 은 명령 함수 안에서 지연 import 하는 것이 많아(`runtime`·`loop/` 등) 층이 낮게 나온다.
+`loop/`·`subagent/`·`recovery/`·`context/`·`prompts/`·`providers/` 는 패키지 단위로 서로를 모듈 수준에서 import 한다(모듈 단위로는
+순환이 없다). 그래서 한 층의 한 묶음으로 적는다. 이 표는 `tests/test_import_graph.py::test_layer_table_matches_the_imports` 가 지킨다.
 
 ### 3.2 규칙
 
