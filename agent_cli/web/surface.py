@@ -102,6 +102,11 @@ class WebSurface:
         self._renderer.close_open_items(work_owner(turn.id, turn.owner))
         self._renderer.turn_closed(turn.id)
 
+    def person_name(self, owner: str) -> str:
+        # 화면의 이름표(`person_label`)가 아니라 대화에 적히는 별명 — 이름 없이 id 로만 아는 사람은 이름이 없다
+        name = self._renderer.hub.person_name(owner)
+        return "" if name == "?" else name
+
     def _person_label(self, owner: str, item: dict | None) -> str:
         """턴 소유자의 이름표 — 시스템 턴은 ``⚙ system``(이름이 "system" 인 사람과 가른다), 사람이면 그 이름
         (`WebRenderer.person_label` — 뷰어면 그 브라우저의 이름: 말을 보낸 탭이 아니라 사람의 것). 그 사람을 더는

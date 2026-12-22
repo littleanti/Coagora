@@ -38,6 +38,9 @@ class FakeSurface:
     def turn_began(self, turn, opened, stop):
         self.calls.append(("turn_began", turn.id, turn.owner))
 
+    def person_name(self, owner):
+        return owner
+
     def turn_ended(self, turn):
         self.calls.append(("turn_ended", turn.id))
 

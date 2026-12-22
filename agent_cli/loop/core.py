@@ -252,6 +252,7 @@ class AgentLoop:
             skill_stack=skill_stack,
             agent_stack=agent_stack,
             origin_turn=start.origin_turn,
+            turn_person=start.turn_person,
         )
         # 중단 핸들: 런의 것(main — 펌프가 런마다 새로) > 종류의 것 > 새 Event.
         stop_event = (

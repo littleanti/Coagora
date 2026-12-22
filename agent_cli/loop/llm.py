@@ -263,6 +263,12 @@ class LLMCaller:
         # 그 루프에서만 "못 닫으면 wait" 를 꼬리말에 붙인다 (v10.67.1).
         can_wait = "wait" in self.cfg.tools_list
         items = self.state.ledger.block(can_wait=can_wait)
+        # 병렬 턴이면 이 턴이 누구의 어느 요청인가 (F9) — 직렬·스킬·에이전트의 런에는 없다
+        turn_scope = (
+            self.state.ledger.turn_block(self.cfg.turn_person)
+            if self.cfg.origin_turn and self.cfg.kind.turn_scoping
+            else ""
+        )
         # 내가 사람에게 건 열린 질문 (6a) — 질문이 열린 턴에만 선다
         questions = self.state.ledger.questions_block(can_wait=can_wait)
         used = self.ctx.get_estimated_tokens() if self.ctx else 0
@@ -287,6 +293,7 @@ class LLMCaller:
             agents=agents,
             memory=memory,
             web_sources=web,
+            turn_scope=turn_scope,
             items=items,
             jobs=jobs,
             questions=questions,

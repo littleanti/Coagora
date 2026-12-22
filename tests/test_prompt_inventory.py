@@ -197,3 +197,32 @@ class TestAgentSamples:
         assert "finish what is yours, then call `wait`" in tail
         assert "[dead] are stopped" in tail and "limit of 1 alive agents" in tail
         assert "[busy · 1 queued]" in tail and "[dead · resumable]" in tail
+
+
+class TestTurnBlockSamples:
+    """꼬리 `## Your turn` 의 세 꼴이 inventory 에 표본으로 실린다 — 표기 가드가 거기까지 보게."""
+
+    def test_the_three_shapes_carry_every_sentence(self, inv):
+        from agent_cli.loop import ledger
+
+        texts = {
+            r["id"]: r["text"]
+            for r in inv["dialects"]["json_fc"]["runtime"]
+            if r["id"].startswith("your_turn_")
+        }
+        assert set(texts) == {
+            "your_turn_request",
+            "your_turn_delivery",
+            "your_turn_system",
+        }
+        assert all(t.startswith("## Your turn\n") for t in texts.values())
+        assert "> [amy]: rename the parser module" in texts["your_turn_request"]
+        assert "\n> [amy]\n" in texts["your_turn_delivery"]
+        assert "> [Scheduler-nightly]: run the nightly" in texts["your_turn_system"]
+        sentences = [
+            v
+            for k, v in vars(ledger).items()
+            if k.startswith("_TURN_") and isinstance(v, str)
+        ]
+        assert len(sentences) == 8
+        assert all(any(v in t for t in texts.values()) for v in sentences)

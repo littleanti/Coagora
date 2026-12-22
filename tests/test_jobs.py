@@ -204,6 +204,7 @@ class TestTail:
                 kind=make_kind(ports=make_ports(owner="agent:k"), depth=1),
                 run_owner="agent:k",
                 work_owner="agent:k",
+                origin_turn="",
             ),
             ctx=None,
             state=SimpleNamespace(turn=1, segment_turn0=0, ledger=Ledger()),

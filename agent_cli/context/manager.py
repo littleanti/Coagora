@@ -829,11 +829,12 @@ class ContextManager:
         cache = self._cache
 
         # ── tail annotations (feed time only, never persisted) ──────────
-        # Both are appended to the LAST message rather than added as new ones:
-        # providers forward ``messages`` verbatim, so an extra trailing user
-        # message would create consecutive same-role turns whose handling
-        # differs per provider. Copy before mutating so _nl_cache and the
-        # stored records stay clean.
+        # Both go on the end of a trailing USER message rather than into a new
+        # one: providers forward ``messages`` verbatim, so a second user message
+        # would create consecutive same-role turns whose handling differs per
+        # provider. After a ``tool`` message, or (parallel turns) after another
+        # turn's assistant message, they are a user message of their own. Copy
+        # before mutating so _nl_cache and the stored records stay clean.
         tail = ""
         # (a) complete-nudge — CURRENT observation only (it is about how to end
         # a turn, which only makes sense right after a tool result).
@@ -855,6 +856,10 @@ class ContextManager:
             last = dict(result[-1])
             last["content"] = last.get("content", "") + tail
             result[-1] = last
+        elif tail and result and self._origin():
+            # 병렬 턴: 마지막 레코드가 다른 턴의 assistant 일 수 있다(그 턴이 방금 끝났다) — 꼬리는 user 메시지로
+            # 따로 둔다. 이 턴의 요청이 열린 항목·턴 안내 없이 가지 않는다.
+            result.append({"role": "user", "content": tail.strip()})
         return result
 
     def _render_rest_start(self) -> int:

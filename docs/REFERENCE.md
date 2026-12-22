@@ -585,6 +585,12 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
     사람이고, 스트림 없이 말하는 호출자(벤치·API)도 자기를 댈 수 있습니다. 스트림을 연 적 없는 viewer 는 화면(턴 목록의 `label`,
     턴 카드 제목)에서 그 id 로 불리고, 모델이 읽는 말은 이름 모르는 접속처럼 `[?]: <글>` 입니다.
     대기열 스티키(`queue`)의 항목은 말의 사람이 접속 id 와 다를 때 그 사람 `person` 도 싣습니다(병렬 방에서만 생깁니다).
+- **모델에게 하는 턴 안내** (`--turn-scoping`, 기본 켬, `+pt.18`): 턴들은 대화 하나를 나눠 쓰므로 모델은 다른 사람의
+  요청도 읽습니다. 그래서 턴의 모델 호출마다 꼬리의 `## Open Items` 바로 앞에 `## Your turn` 이 붙습니다 — 누구의 턴인지,
+  답할 요청(400자까지 한 줄로 인용), 같은 사람이 턴 중에 더한 말은 이 턴의 일이라는 것, 다른 사람의 요청은 그들의 턴이
+  처리하니 맥락으로만 읽으라는 것. 모니터·예약 발화 등이 연 `system` 턴에는 "사람이 연 턴이 아니다" 라고 적습니다. 스킬과
+  에이전트의 런에는 붙지 않습니다. **모델에게 주는 안내이지 보장이 아닙니다** — 모델이 남의 요청에 손대는 것을 하니스가
+  막지는 않습니다. `--no-turn-scoping` 이면 이 블록이 통째로 빠집니다. 시스템 프롬프트는 어느 쪽이든 같습니다.
 - **상한과 차례**: 함께 도는 턴은 `--max-concurrent-turns`(기본 4)개까지입니다 — `system` 턴도 셉니다. 다 차면 다른 사람의 말과
   명령(`/help` 등)은 자리가 날 때까지 기다리고, 자리가 나면 도착 순서로 턴을 엽니다. 이미 턴이 열린 사람의 명령은
   기다리지 않고 그 턴 안에서 처리됩니다.
@@ -1010,6 +1016,7 @@ agent-cli 인스턴스 하나를 단일 세션으로 브라우저 UI 에 노출.
 | `--concurrency-metrics` | **동시성 계측** — `run` 과 같다(세션 폴더의 `concurrency.jsonl`, 락 요청 한 줄씩). 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
 | `--concurrency-contract` | **여러 사람의 요청을 받는 법** (`+pt.15`) — `serial`(한 번에 한 턴, 나머지는 대기열) · `parallel`(사람마다 턴 하나씩 함께, `--max-concurrent-turns` 까지). 시작할 때 고정. 모르는 값은 `unknown concurrency contract '<값>' (expected: serial \| parallel)` 과 종료 코드 `2`(다른 옵션보다 먼저 본다). 설명은 "여러 사람이 동시에" 절. `run` 에는 없다 | `serial` |
 | `--max-concurrent-turns` | **함께 도는 턴의 상한** (`+pt.15`) — `--concurrency-contract parallel` 에서만 쓴다. 1 보다 작으면 `--max-concurrent-turns must be at least 1, got <N>` 과 종료 코드 `2`. `serial` 에서는 무시한다(값을 보지 않는다). `run` 에는 없다 | `4` |
+| `--turn-scoping` / `--no-turn-scoping` | **턴 안내** (`+pt.18`) — `--concurrency-contract parallel` 에서, 턴의 모델 호출마다 이 턴이 누구의 어느 요청에 답하는지 꼬리의 `## Your turn` 으로 알린다. 안내이지 보장이 아니다. `serial` 에서는 아무 일도 하지 않는다. `run` 에는 없다. 설명은 "여러 사람이 동시에" | 켬 |
 | `--title` | **방 제목** (v10.71.0) — 헤더 첫 줄(제목만의 줄 — 칩·노브·아이콘은 그 아래 줄, v10.74.1)과 브라우저 탭(`<제목> · agent-cli`), 배너 `Title:` 줄, `web.json` 의 `title`. 세션 메타에 남아 `--resume` 이 지킨다. agent-board 는 글의 topic 을 spawn 마다 넘기므로 보드에서 고친 제목은 다음 재시작에 들어온다. 없으면 제목 줄 없이 탭은 `agent-cli` | (없음) |
 | `--endpoint NAME` | 쓸 모델 서버 이름 (v10.144.0; env `AGENT_CLI_ENDPOINT`) — `run` 과 같은 순서로 고르고 세션에 기록한다. 배너 `Server:` 줄, 머리 줄의 서버 칩, `web.json` 의 `endpoint`. 방이 뜬 뒤에는 바뀌지 않는다(다른 서버는 보드에서 복제). agent-board 는 글에 기록된 서버를 spawn 마다 넘긴다 | 세션 기록 → config `endpoint` |
 
@@ -2302,7 +2309,7 @@ keeps it verbatim, … Pace and scope stay the same.
 
 **경계선 (v9.25.2)**: 꼬리는 사용자 메시지 **본문에 이어** 붙으므로, 모델이 받는 메시지는 `이건 왜 필요한거야?` 바로 뒤에 `## Task Guidelines` 가 오는 모양입니다. 실제로 한 모델이 그 질문에 가이드라인을 설명했습니다 — "이건" 의 가장 가까운 후보가 가이드라인이고, 사용자가 이 블록을 쓰지도 보지도 않는다는 것을 모델은 알 수 없기 때문입니다. 그래서 꼬리의 첫 줄이 그 사실을 말합니다(`the user neither writes nor sees it`). 규칙이 아니라 사실이며, "무시해도 된다" 로 읽힐 말은 넣지 않습니다 — 규칙 헤더의 `always in effect` 는 그대로입니다.
 
-**전달 방식**: 새 메시지를 추가하지 않고 **마지막 메시지 본문에 덧붙입니다** — 프로바이더가 `messages` 를 그대로 전송하므로(`providers/anthropic.py`) 끝에 `role=user` 를 하나 더 붙이면 연속 동일-롤 턴이 되고 처리 방식이 프로바이더마다 갈립니다. `_OBS_COMPLETE_NUDGE` 와 같은 기구로 **feed 시점에만**(복사본에) 적용되며 **`history.jsonl` 에 절대 저장되지 않습니다**(저장하면 낡은 숫자가 매 턴 재공급되고 resume 프리뷰가 오염됩니다).
+**전달 방식**: 마지막 메시지가 `role=user` 이면 새 메시지를 추가하지 않고 **그 본문에 덧붙입니다** — 프로바이더가 `messages` 를 그대로 전송하므로(`providers/anthropic.py`) 끝에 `role=user` 를 하나 더 붙이면 연속 동일-롤 턴이 되고 처리 방식이 프로바이더마다 갈립니다. 마지막이 `role=user` 가 아닌 두 경우에는 꼬리가 `role=user` 메시지 하나로 따로 갑니다: 도구 결과가 `role=tool` 인 방언(`native_fc`), 그리고 병렬 방(`--concurrency-contract parallel`)에서 다른 턴의 답이 마지막 기록일 때. `_OBS_COMPLETE_NUDGE` 와 같은 기구로 **feed 시점에만**(복사본에) 적용되며 **`history.jsonl` 에 절대 저장되지 않습니다**(저장하면 낡은 숫자가 매 턴 재공급되고 resume 프리뷰가 오염됩니다).
 
 **같은 말은 한 자리에 (v10.76.0)**: 프롬프트 지도 리뷰에서 같은 지시가 두세 곳에 있던 것을 정리했습니다. 도구 결과 뒤에 붙는 넛지는 이제 "(If nothing remains to do, call `complete`.)" 한 문장입니다. `wait` 안내는 꼬리 `## Open Items` 꼬리말과 Task Guidelines 의 긴 명령 불릿이 맡습니다. 넛지는 무조건 붙어서, `wait` 가 없는 서브·스킬 루프에도 없는 도구를 가리키고 있었습니다. "추론을 짧게" 는 꼬리 Task Guidelines 한 곳에만 남겼고(머리 Context Discipline 에서 삭제), "결과를 정직하게 보고하라" 는 `complete` 의 `Checked:`/`Not checked:` 틀이 맡습니다(Task Guidelines 에서 삭제).
 

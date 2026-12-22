@@ -47,6 +47,8 @@ class LoopConfig:
     #: 레코드에 ``origin_turn`` 키를 쓰지 않고, 보내는 요청에도 싣지 않는다. 있으면 이 런의 기록(`ContextManager.turn_scope`)과
     #: 이 런이 보내는 요청(`Caller.origin_turn` → 회신이 이 턴 앞으로)과 이 런이 여는 스킬 런이 이 턴을 든다.
     origin_turn: str = ""
+    #: 그 턴의 사람의 이름(모르면 "") — None 은 사람이 없는 턴(시스템 턴)이거나 턴 없는 런 (`Start.turn_person`)
+    turn_person: str | None = None
 
     @property
     def run_owner(self) -> str:

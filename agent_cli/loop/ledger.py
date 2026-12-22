@@ -56,6 +56,39 @@ OPEN_QUESTIONS_HEAD = (
 )
 
 
+#: 턴 안내(`Ledger.turn_block`)가 인용하는 요청 글·이름의 최대 글자 수 — 원문은 대화에 있고, 여기서는 어느 요청인지
+#: 가리키기만 한다.
+TURN_QUOTE_LIMIT = 400
+TURN_NAME_LIMIT = 40
+
+_TURN_HEAD = "## Your turn\nSeveral people share this conversation. "
+_TURN_REQUEST = "This turn answers one person's request, quoted here:"
+_TURN_NO_REQUEST = (
+    "This turn belongs to the person named here. No request of theirs is open in "
+    "it: handle what arrived for them and what `## Open Items` still lists."
+)
+_TURN_SYSTEM = (
+    "No person opened this turn: handle what was delivered to it and what "
+    "`## Open Items` lists."
+)
+#: 시스템 턴의 요청 — 예약 발화, 또는 그 턴의 제자리 고리 확인(StaleGuard)에 사람이 답한 말
+_TURN_SYSTEM_REQUEST = "The request it answers, quoted here:"
+#: 같은 사람이 열린 턴에 더한 말은 그 턴의 일이다(D2) — 장부에 올라 `## Open Items` 가 싣는다
+_TURN_ADDED = (
+    "A message the same person adds while you work joins this turn and is listed "
+    "in `## Open Items`: act on it too."
+)
+_TURN_OTHERS = (
+    "Requests from other people are handled by other turns: read them as context, "
+    "and do not carry them out here."
+)
+#: 시스템 턴의 것 — 이 턴에 답한 사람의 다른 요청도 그 사람의 턴이 맡으므로 "다른 사람" 으로 가르지 않는다
+_TURN_SYSTEM_OTHERS = (
+    "A request in the conversation that `## Open Items` does not list is handled "
+    "by another turn: read it as context, and do not carry it out here."
+)
+
+
 #: ``complete`` 절의 끝, 닫는 줄 바로 아래 (v10.75.0) — result 의 모양. 도구 설명의
 #: 같은 틀은 GLM 8/8 · 35B 0/8 이었다: 35B 는 머리의 형식을 고른 뒤에야 읽고,
 #: 꼬리는 complete 를 고르는 그 순간에 읽는다.
@@ -80,6 +113,19 @@ def _head(text) -> str:
     접지 않으면 항목 줄이 중간에서 끊겨 닫는 안내(`→ reply …`)가 엉뚱한 줄 끝에
     붙는다(P3 재생 덤프로 발견 — 감사 회신처럼 여러 줄인 메시지)."""
     return " ".join(str(text or "").split())[:120]
+
+
+def _turn_quote(author, text: str | None = None) -> str:
+    """턴 안내의 인용 한 줄 — ``> [이름]: 글``(대화에 보이는 꼴), ``text`` 가 None 이면 이름만. 사람이 쓴 것은 모두
+    이 줄 안에 있다: 빈칸류(줄바꿈·유니코드 줄 구분자)를 공백 하나로 접어 줄이 갈리지 않고, 줄이 ``> [`` 로 시작해
+    그 안의 ``##``·코드 울타리가 꼬리의 제목이나 새 절이 되지 못한다."""
+    name = " ".join(str(author or "").split())[:TURN_NAME_LIMIT] or "name not known"
+    if text is None:
+        return f"> [{name}]"
+    line = " ".join(text.split()) or "(no text, only an attachment)"
+    if len(line) > TURN_QUOTE_LIMIT:
+        line = line[:TURN_QUOTE_LIMIT] + "…"
+    return f"> [{name}]: {line}"
 
 
 def _debt_line(d: dict) -> str:
@@ -194,6 +240,28 @@ class Ledger:
             return ""
         lines = [f'- "{qid}" · "{_head(text)}"' for qid, text in questions]
         return "\n".join([OPEN_QUESTIONS_HEAD, *lines])
+
+    def turn_block(self, person: str | None) -> str:
+        """``## Your turn`` (병렬 턴, docs/parallel-turns/PORT_DESIGN.md F9) — 이 턴이 누구의 것이고 어느 요청에
+        답하는가, 남의 요청은 맥락일 뿐이라는 것. 모델에게 주는 안내지 강제가 아니다. ``person`` 은 턴의 사람의
+        이름(모르면 ""), None 이면 사람이 없는 시스템 턴이다. 인용하는 요청은 장부에 열려 있는 첫 사람 요청이다 —
+        답한 요청은 인용하지 않는다. 턴 id 는 쓰지 않는다(모델이 읽는 글에 ``t-N`` 은 없다)."""
+        opened = set(self.unanswered_human_request_ids())
+        request = next((r for r in self.requests if str(r.get("id")) in opened), None)
+        quote = _turn_quote(request["author"], request["text"]) if request else ""
+        if person is None:
+            lines = [_TURN_HEAD + _TURN_SYSTEM]
+            if quote:
+                lines += [_TURN_SYSTEM_REQUEST, quote]
+            lines.append(_TURN_SYSTEM_OTHERS)
+        else:
+            lines = [
+                _TURN_HEAD + (_TURN_REQUEST if quote else _TURN_NO_REQUEST),
+                quote or _turn_quote(person),
+                _TURN_ADDED,
+                _TURN_OTHERS,
+            ]
+        return "\n".join(lines)
 
     def _from_port(self, name: str) -> list:
         """질문 포트의 목록 하나 — 이 런의 턴으로 묻는다(`bind_questions`). 포트가 없거나, 그 이름이 없거나, 깨지면 빈

@@ -31,7 +31,7 @@ from agent_cli.context.manager import origin_turn_scope
 from agent_cli.main_input import MAIN, MainInput
 from agent_cli.subagent import agent_stop
 from agent_cli.tools.result import ToolResult
-from agent_cli.turns import Turn, TurnRegistry
+from agent_cli.turns import SYSTEM, Turn, TurnRegistry
 
 
 class LifetimePolicy(Protocol):
@@ -139,6 +139,9 @@ class PumpSurface(Protocol):
         """병렬 턴 하나가 그 턴의 스레드에서 시작한다(``opened`` 는 그 턴을 연 흡수 항목, ``stop`` 은 그 턴만의 정지 플래그
         — `agent_stop.LinkedStop`) — web 은 그 스레드의 출력을 턴 하나의 묶음(렌더러 스코프)에 담고, 그 턴을 턴 목록과
         턴 하나의 정지(``/api/turn/{id}/stop``)에 건다. 직렬 펌프는 부르지 않는다."""
+
+    def person_name(self, owner: str) -> str:
+        """턴의 소유자(사람)의 이름 — 대화의 ``[이름]:`` 과 같은 것, 모르면 "". 모델이 읽는다(``## Your turn``)."""
 
     def turn_ended(self, turn: Turn) -> None:
         """그 턴의 스레드에서 턴의 일이 끝났다(턴을 닫기 직전) — `turn_began` 의 짝. 어떻게 끝나든 부른다."""
@@ -552,6 +555,8 @@ class TurnsActor(MainActor):
                     if item is not None:
                         d.surface.echo(item)
                     start = d.main.start(opened, stop, turn_id)
+                    if turn.owner != SYSTEM:
+                        start.turn_person = d.surface.person_name(turn.owner)
                     if item is not None and item.get("command"):
                         try:
                             routed = d.surface.route(

@@ -34,11 +34,13 @@ the previous call. So WHERE volatile text sits decides what it costs.
 The tail is also where recency attention is strongest, which is what this
 content wants: it is the state the model should be deciding against RIGHT NOW.
 
-Delivery is by appending to the last message rather than adding a new one:
+Delivery is by appending to the last message when that is a ``role=user`` one:
 providers hand ``messages`` to the server verbatim (``providers/anthropic.py``
-sends the list as-is), so an extra trailing ``role=user`` message would create
-consecutive same-role turns whose handling differs per provider. Appending
-keeps the message count unchanged. Same mechanism as ``_OBS_COMPLETE_NUDGE``:
+sends the list as-is), so a second trailing ``role=user`` message would create
+consecutive same-role turns whose handling differs per provider. When the last
+message is a ``role=tool`` result (a server-parsed dialect) or, in a parallel
+turn, the assistant message of another turn that just ended, the block is a
+``role=user`` message of its own. Same mechanism as ``_OBS_COMPLETE_NUDGE``:
 applied at feed time in ``ContextManager.get_messages``, on a copy, and NEVER
 persisted to history.jsonl (a stored block would re-feed stale numbers every
 turn afterwards and pollute resume previews).
@@ -194,6 +196,7 @@ def build_session_state(
     agents: str = "",
     memory: str = "",
     web_sources: str = "",
+    turn_scope: str = "",
     items: str = "",
     jobs: str = "",
     questions: str = "",
@@ -223,6 +226,12 @@ def build_session_state(
     module docstring for what re-processing it every turn costs).
     ``web_sources`` (v10.57.0) is the ``## Web Sources`` block
     (`agent_cli.web_sources.render`) — only for a loop that has ``fetch``.
+    ``turn_scope`` is the ``## Your turn`` block (``Ledger.turn_block``) — only
+    for a parallel turn of main: whose turn it is, and that other people's
+    requests in the shared conversation are context. It sits right before
+    ``items``, which lists that turn's own requests. Here and not in the system
+    prompt: it differs per turn, and the system prompt is the prefix every turn
+    of the session shares.
     ``items`` (v10.56.0, ledger P3) is the run's ``## Open Items`` block
     (``Ledger.block``) — every open item in the order they close: by action
     (owed replies, questions) first, then ``complete``'s ``answers`` (user
@@ -248,6 +257,7 @@ def build_session_state(
     blocks = [
         b
         for b in (
+            turn_scope.strip(),
             items.strip(),
             jobs.strip(),
             questions.strip(),

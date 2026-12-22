@@ -819,6 +819,33 @@ def _tool_help_samples(dialect) -> list[tuple[str, str, str]]:
     ]
 
 
+def _turn_block_samples() -> list[tuple[str, str, str]]:
+    """The tail's ``## Your turn`` block in its three shapes (`Ledger.turn_block`)."""
+    from agent_cli.loop.ledger import Ledger
+
+    asked, scheduled = Ledger(), Ledger()
+    asked.add_request("u-5", "amy", "rename the parser module")
+    scheduled.add_request("u-6", "Scheduler-nightly", "run the nightly checks")
+    when = "The tail of a parallel turn (web --concurrency-contract parallel)"
+    return [
+        (
+            "your_turn_request",
+            f"{when} with a person's request",
+            asked.turn_block("amy"),
+        ),
+        (
+            "your_turn_delivery",
+            f"{when} opened by a reply or report for a person",
+            Ledger().turn_block("amy"),
+        ),
+        (
+            "your_turn_system",
+            f"{when} that no person opened (here: a schedule)",
+            scheduled.turn_block(None),
+        ),
+    ]
+
+
 def _runtime_texts(dialect) -> list[dict]:
     """Texts the harness injects mid-run. Hand-kept: add an entry when a new
     model-facing text is introduced outside the system prompt."""
@@ -857,6 +884,7 @@ def _runtime_texts(dialect) -> list[dict]:
         ),
         ("rules_header", "Opens the standing-rules part of that block", RULES_HEADER),
         ("tail_boundary", "Separates the tail block from the message", TAIL_BOUNDARY),
+        *_turn_block_samples(),
         ("compaction_notice", "First turn after a compaction", COMPACTION_NOTICE),
         (
             "restart_notice",

@@ -949,6 +949,7 @@ class _Surface:
         self.ctx = None
         self.lock = threading.Lock()
         self.stop: threading.Event | None = None
+        self.names: dict[str, str] = {}  # 접속 → 별명 (`_Room.say`)
         self.ended: list[tuple[str, object]] = []
         self.compacts: list[tuple] = []
         self.marks: list[tuple] = []
@@ -965,6 +966,9 @@ class _Surface:
 
     def turn_began(self, turn, opened, stop):
         pass
+
+    def person_name(self, owner):
+        return self.names.get(owner, "")
 
     def turn_ended(self, turn):
         pass
@@ -1012,14 +1016,22 @@ class _Surface:
 class _Room:
     """실제 조립 하나 — 웹 수명(SHUTDOWN 까지), 병렬 턴 ``parallel`` 개."""
 
-    def __init__(self, root: Path, scripts: dict[str, list], *, parallel: int = 2):
+    def __init__(
+        self,
+        root: Path,
+        scripts: dict[str, list],
+        *,
+        parallel: int = 2,
+        turn_scoping: bool = True,
+        resume: bool = False,
+    ):
         self.surface = _Surface()
         self.main_input = MainInput(is_command=self.surface.is_command)
         self.provider = _Provider(self.main_input.post, scripts)
         self.renderer = _Renderer(Console(file=io.StringIO(), width=200))
         set_renderer(self.renderer)
         binding = make_binding(provider=self.provider, capabilities=CAPS, model="m")
-        self.ctx = ContextManager(root / "s", binding=binding)
+        self.ctx = ContextManager(root / "s", binding=binding, resume=resume)
         self.surface.ctx = self.ctx
         self.spec = SessionSpec(
             binding=binding,
@@ -1033,6 +1045,7 @@ class _Room:
             verbose=False,
             record_turns=False,
             parallel_turns=parallel,
+            turn_scoping=turn_scoping,
         )
         self.stores = build_session_stores(self.spec, main_input=self.main_input)
         self.owners = build_session_owners(
@@ -1056,6 +1069,7 @@ class _Room:
             self.errors.append(exc)
 
     def say(self, conn: str, text: str, nickname: str) -> dict:
+        self.surface.names[conn] = nickname
         return self.main_input.enqueue(conn, text, nickname=nickname, origin_turn="")
 
     def history(self) -> list[dict]:

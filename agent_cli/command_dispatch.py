@@ -126,6 +126,9 @@ class _ConsoleSurface:
     def turn_began(self, turn, opened: dict, stop: threading.Event) -> None:
         """터미널은 턴을 그리지 않는다 — `run` 에는 병렬 턴이 없다(직렬 펌프는 이 자리를 부르지 않는다)."""
 
+    def person_name(self, owner: str) -> str:
+        return ""  # run 은 직렬이다 — 턴이 없다
+
     def turn_ended(self, turn) -> None:
         """터미널은 턴을 그리지 않는다(`turn_began`)."""
 

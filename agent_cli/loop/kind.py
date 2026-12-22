@@ -185,6 +185,8 @@ class Start:
     #: 이 런이 속한 턴(``t-N``, F6) — 엔진이 `LoopConfig.origin_turn` 으로 옮긴다. 스킬은 호출자의 턴(`SkillLoop.start`),
     #: 그 밖은 비어 있다(직렬 — 턴을 여는 쪽은 아직 없다).
     origin_turn: str = ""
+    #: main 의 병렬 턴만 — 그 턴의 사람의 이름(모르면 ""), 시스템 턴이면 None. 펌프가 적고 꼬리의 ``## Your turn`` 이 읽는다
+    turn_person: str | None = None
 
 
 class LoopKind:
@@ -212,6 +214,9 @@ class LoopKind:
     graceful_interrupt: bool = False
     verbose: bool = False
     record_turns: bool = True
+    #: 턴에 속한 런의 꼬리에 ``## Your turn``(`Ledger.turn_block`)을 싣는가 — 방의 턴은 main 의 런뿐이라 `MainLoop` 만
+    #: 켠다. 스킬 런은 호출자의 턴에서 돌아도 자기 대화를 따로 가져 남의 요청을 보지 않는다.
+    turn_scoping: bool = False
     #: ``(kind, start, ctx) -> (ToolResult, secs)`` — ``None`` 이면 `run_loop`.
     engine: Callable | None = None
     ctx: Any = None

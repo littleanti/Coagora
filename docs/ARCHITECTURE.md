@@ -670,8 +670,15 @@ provider.call() → 예외
   정책은 `Tool.render_oversized` 하나다 — 전문은 파일로(도구가 이미 쓴 파일이 아니면 `persist_oversized` 가 `<session_dir>/oversized/` 에),
   head/tail 발췌(`oversized_excerpt`)와 좁혀 읽는 길을 함께. 경로는 `paths.display_path()` 로 cwd 상대.
 - **세션 상태 블록(꼬리)**: 매 턴 바뀌는 상태를 마지막 메시지 뒤에 붙인다 (`prompts/session_state.py`, docs/tail/DESIGN.md). 첫 줄은 `TAIL_BOUNDARY`.
-  Task Guidelines, `## Open Items`(장부), `## Session Memory`, `## Background jobs`, `## Your open questions`(내가 사람에게 건 열린 질문 — 열린 동안만), `## Web Sources`, 상주 에이전트 목록, 턴 예산, 압축 안내
+  Task Guidelines, `## Your turn`(main 의 병렬 턴만), `## Open Items`(장부), `## Session Memory`, `## Background jobs`, `## Your open questions`(내가 사람에게 건 열린 질문 — 열린 동안만), `## Web Sources`, 상주 에이전트 목록, 턴 예산, 압축 안내
   (`COMPACTION_NOTICE_STEPS`)가 여기 있다. 컨텍스트 사용량 숫자는 싣지 않는다.
+  - `## Your turn`(`Ledger.turn_block`)은 이 턴이 누구의 어느 요청에 답하는지, 남의 요청은 맥락일 뿐임을 말하는 안내다(강제가
+    아니다). `LoopKind.turn_scoping` 이 참인 종류(`MainLoop` — `SessionSpec.turn_scoping`, web `--turn-scoping`)의 런이 턴에
+    속할 때만 싣는다. 턴의 사람은 펌프가 `Start.turn_person` 에 적고(시스템 턴은 None), 인용은 장부에 열린 첫 사람 요청이다 —
+    사람이 쓴 글·별명은 `> [` 로 시작하는 한 줄에만 든다. 턴마다 달라 시스템 프롬프트에는 두지 않는다(모든 턴이 나눠 쓰는 접두).
+    꼬리라 저장되지 않고, 압축 뒤에도 호출마다 장부에서 다시 짓는다.
+  - 병렬 턴의 요청은 마지막 레코드가 다른 턴의 assistant 일 수 있다 — 그때 꼬리는 user 메시지로 따로 붙는다
+    (`ContextManager.get_messages`).
 - **관측**: 압축마다 `TurnRecorder.record_compaction` 이 turns.jsonl 에 `event: "compaction"` 줄을 쓴다 (§7.7).
   화면은 `render_compaction_progress` → `Renderer.compaction`(web 은 `compaction` SSE 이벤트).
 - **resume**: `compaction.json` 의 `dynamic_start_index` 가 유효하면 그 뒤부터 다시 읽는다.

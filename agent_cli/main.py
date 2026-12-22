@@ -1234,6 +1234,14 @@ _MAX_CONCURRENT_TURNS_OPTION = typer.Option(
     "(at least 1); a further person's words or commands wait for a free turn. "
     "Ignored with serial.",
 )
+_TURN_SCOPING_OPTION = typer.Option(
+    True,
+    "--turn-scoping/--no-turn-scoping",
+    help="With --concurrency-contract parallel: tell the model in every call of "
+    "a turn whose turn it is and which request it answers, and that other "
+    "people's requests are context. Guidance to the model, not a guarantee. "
+    "No effect with serial.",
+)
 _CONCURRENCY_METRICS_OPTION = typer.Option(
     False,
     "--concurrency-metrics",
@@ -2410,6 +2418,7 @@ def web(
     concurrency_metrics: bool = _CONCURRENCY_METRICS_OPTION,
     concurrency_contract: str = _CONCURRENCY_CONTRACT_OPTION,
     max_concurrent_turns: int = _MAX_CONCURRENT_TURNS_OPTION,
+    turn_scoping: bool = _TURN_SCOPING_OPTION,
 ) -> None:
     """Start a browser room for one agent session.
 
@@ -2614,6 +2623,7 @@ def web(
         verbose=verbose,
         record_turns=record_turns,
         parallel_turns=parallel_turns,
+        turn_scoping=turn_scoping,
     )
     # main 앞 사람의 말은 서버가 들고 있다 — 배선은 run 과 같다 (v10.130.8)
     main_input = server.main_input
