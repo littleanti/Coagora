@@ -426,12 +426,12 @@ def _apply_lock_scope(scope: str) -> None:
 
 
 #: ``web --concurrency-contract`` 의 값 — main 이 여러 사람의 요청을 받는 법(docs/parallel-turns/PORT_DESIGN.md F7)
-CONCURRENCY_CONTRACTS = ("serial", "parallel")
+CONCURRENCY_CONTRACTS = ("serial", "reject", "parallel")
 
 
 def _parallel_turns(contract: str, max_concurrent_turns: int) -> int:
-    """``--concurrency-contract``·``--max-concurrent-turns`` → `SessionSpec.parallel_turns`(0 = 직렬). 모르는 계약과
-    1 보다 작은 상한은 종료 코드 2 — 상한은 병렬일 때만 본다(직렬은 상한을 쓰지 않으므로 무시한다)."""
+    """``--concurrency-contract``·``--max-concurrent-turns`` → `SessionSpec.parallel_turns`(0 = 한 번에 런 하나 — 직렬과
+    거절). 모르는 계약과 1 보다 작은 상한은 종료 코드 2 — 상한은 병렬일 때만 본다(나머지는 쓰지 않으므로 무시한다)."""
     if contract not in CONCURRENCY_CONTRACTS:
         console.print(
             f"unknown concurrency contract {contract!r} "
@@ -441,7 +441,7 @@ def _parallel_turns(contract: str, max_concurrent_turns: int) -> int:
             highlight=False,
         )
         raise typer.Exit(2)
-    if contract == "serial":
+    if contract != "parallel":
         return 0
     if max_concurrent_turns < 1:
         console.print(
@@ -459,6 +459,28 @@ def _enable_concurrency_metrics(session_dir) -> None:
     from agent_cli import concurrency_metrics
 
     concurrency_metrics.enable(session_dir)
+
+
+def _record_room(server, pump, binding) -> None:
+    """``room`` 줄 — 이 방이 실제로 어떤 방인가. 받은 옵션이 아니라 지어진 것(서버·펌프·락 범위·모델 바인딩)에서 읽는다: 기록을
+    읽는 쪽이 "그 계약으로, 같은 모델 능력으로 돌았는가" 를 이것으로 확인한다. 꺼져 있으면 아무것도 하지 않는다."""
+    from agent_cli import __version__, concurrency_metrics
+    from agent_cli.providers.capabilities import caps_to_entry
+    from agent_cli.pump import TurnsActor
+    from agent_cli.tools import effect_lock
+
+    parallel = isinstance(pump, TurnsActor)
+    single = "reject" if server.refuse_when_busy else "serial"
+    concurrency_metrics.emit(
+        "room",
+        version=__version__,
+        contract="parallel" if parallel else single,
+        lock_scope=effect_lock.get_scope(),
+        max_concurrent_turns=pump.max_concurrent if parallel else 1,
+        turn_scoping=parallel and pump.deps.main.turn_scoping,
+        dialect=binding.dialect.name,
+        model_entry=caps_to_entry(binding.capabilities),
+    )
 
 
 def _apply_style(style: str | None) -> None:
@@ -1222,17 +1244,19 @@ _WEB_LOCK_SCOPE_OPTION = typer.Option(
 _CONCURRENCY_CONTRACT_OPTION = typer.Option(
     "serial",
     "--concurrency-contract",
-    help="How main takes requests from several people: serial | parallel. "
-    "'serial' runs one turn at a time and queues the rest; 'parallel' runs one "
-    "turn per person at once, up to --max-concurrent-turns, and a person's "
-    "next words wait for their own turn. Fixed at startup.",
+    help="How main takes requests from several people: serial | reject | "
+    "parallel. 'serial' runs one turn at a time and queues the rest; 'parallel' "
+    "runs one turn per person at once, up to --max-concurrent-turns, and a "
+    "person's next words wait for their own turn; 'reject' is serial without the "
+    "queue: a message sent while main is busy gets a 409 and must be sent again "
+    "(a baseline for measurements). Fixed at startup.",
 )
 _MAX_CONCURRENT_TURNS_OPTION = typer.Option(
     4,
     "--max-concurrent-turns",
     help="With --concurrency-contract parallel: how many turns run at once "
     "(at least 1); a further person's words or commands wait for a free turn. "
-    "Ignored with serial.",
+    "Ignored with serial and reject.",
 )
 _TURN_SCOPING_OPTION = typer.Option(
     True,
@@ -1240,15 +1264,17 @@ _TURN_SCOPING_OPTION = typer.Option(
     help="With --concurrency-contract parallel: tell the model in every call of "
     "a turn whose turn it is and which request it answers, and that other "
     "people's requests are context. Guidance to the model, not a guarantee. "
-    "No effect with serial.",
+    "No effect with serial and reject.",
 )
 _CONCURRENCY_METRICS_OPTION = typer.Option(
     False,
     "--concurrency-metrics",
-    help="Append one row per side-effect lock request (wait, hold and release "
-    "times, what blocked it) to {session_dir}/concurrency.jsonl. Structural "
-    "fields only: no prompts, responses, tool arguments or paths. Rows are "
-    "written only when --lock-scope is not off.",
+    help="Append timing rows to {session_dir}/concurrency.jsonl: one per "
+    "side-effect lock request (wait, hold and release times, what blocked it; "
+    "only when --lock-scope is not off) and one per step of each message to "
+    "main (queued, taken by a run, first token, answered or ended, refused). "
+    "Structural fields only: no prompts, responses, names, tool "
+    "arguments or paths.",
 )
 # run·web 이 같은 글을 쓴다 — 화면에는 아무것도 보이지 않고 세션 폴더에 기록한다
 _VERBOSE_HELP = "Record raw LLM responses to verbose.jsonl in the session folder."
@@ -2558,6 +2584,7 @@ def web(
         binding=binding,
         # 병렬 방은 처음부터 턴의 방 — 뷰어 id 는 거기서만 효력이 있다 (F8)
         parallel=bool(parallel_turns),
+        refuse_when_busy=concurrency_contract == "reject",
     )
 
     # Prime the session-info ``ready`` so a client opening the page
@@ -2706,6 +2733,7 @@ def web(
         _mon_notice = _previous_monitors_notice(spec.session_dir)
         if _mon_notice:
             renderer.status("running", _mon_notice)
+        _record_room(server, wired.pump, binding)
         wired.pump.run()
 
     def _worker_loop_guarded() -> None:

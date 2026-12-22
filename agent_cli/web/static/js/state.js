@@ -29,5 +29,6 @@
 export const session = {
   connId: null,
   workerBusy: false,
+  refusesWhenBusy: false, // 바쁜 동안 말을 받지 않는 방(--concurrency-contract reject)
   stopRequested: false,
 };

@@ -725,13 +725,20 @@ class TestCli:
         assert not (off / concurrency_metrics.FILE_NAME).exists()
         on = _run(monkeypatch, "--concurrency-metrics")
         assert (on / "turns.jsonl").read_bytes() == (off / "turns.jsonl").read_bytes()
-        got = [(r["event"], r["owner"], r["tool"]) for r in _rows(on)]
-        assert got == [("lock", "main", "write_file")]
+        rows = _rows(on)
+        locks = [(r["owner"], r["tool"]) for r in rows if r["event"] == "lock"]
+        assert locks == [("main", "write_file")]
+        # argv 의 질의도 main 앞 사람의 말이다
+        assert [r["phase"] for r in rows if r["event"] == "turn"] == [
+            "enqueue",
+            "dispatch",
+            "complete",
+        ]
 
     def test_no_record_turns_still_means_no_turns_file(self, cli, monkeypatch):
         s = _run(monkeypatch, "--concurrency-metrics", "--no-record-turns")
         assert not (s / "turns.jsonl").exists()
-        assert [r["tool"] for r in _rows(s)] == ["write_file"]
+        assert [r["tool"] for r in _rows(s) if r["event"] == "lock"] == ["write_file"]
 
     def test_cache_read_tokens_per_call_stay_in_turns_jsonl(self, cli, monkeypatch):
         """모델 호출마다의 캐시 적중은 이미 turns.jsonl 의 줄마다 있다 — 계측은 ``llm`` 줄을 다시 쓰지 않는다."""
@@ -750,7 +757,8 @@ class TestCli:
             [100, 7, 11, 3],
             [100, 7, 22, 3],
         ]
-        assert {r["event"] for r in _rows(s)} == {"lock"}
+        assert {r["event"] for r in _rows(s)} == {"lock", "turn"}
+        assert not any("token" in k for r in _rows(s) for k in r)
 
     def test_web_enables_it_in_the_session_folder(self, cli, monkeypatch):
         import agent_cli.render.web as web_render

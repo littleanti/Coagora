@@ -507,10 +507,10 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
 
 ### 동시성 계측 (`--concurrency-metrics`)
 
-`--concurrency-metrics` 를 주면(`run`·`web`, 기본 끔) 부수효과 락에 줄을 선 요청 하나가 끝날 때마다 세션 폴더의
-`concurrency.jsonl` 에 한 줄을 남깁니다 — 락을 기다린 시간과 쥔 시간을 재서 `--lock-scope` 기본값 같은 결정을 숫자로 하려는
-기록입니다. `--lock-scope off`(기본)에는 락이 없으므로 줄도 없고, 플래그를 주지 않으면 파일이 생기지 않습니다. 줄은 락을 놓은
-**뒤에** 쓰므로 기록하는 시간은 보유 시간에도 남의 대기 시간에도 들지 않습니다. 디스크에 쓰지 못하면(또는 쓸 수 없는 값이면) 그 줄만 버리고 런은 그대로입니다.
+`--concurrency-metrics` 를 주면(`run`·`web`, 기본 끔) 세션 폴더의 `concurrency.jsonl` 에 사건마다 한 줄을 남깁니다 — 부수효과 락에
+줄을 선 요청 하나가 끝날 때(`lock` — 아래 표), 남이 바꾼 파일 위의 `write_file` 을 거절할 때(`stale_write`), `web` 방이 열릴 때(`room`), main 에게
+온 말 하나가 지나는 단계마다(`turn` — `room` 과 함께 이 절 끝의 "말 하나가 기다린 시간", `+pt.19`). 락 범위나 계약(`--concurrency-contract`)을 숫자로 견주려는 기록입니다. `--lock-scope off`(기본)에는
+락이 없으므로 `lock` 줄도 없고, 플래그를 주지 않으면 파일이 생기지 않습니다. `lock` 줄은 락을 놓은 **뒤에** 쓰므로 기록하는 시간은 보유 시간에도 남의 대기 시간에도 들지 않습니다. 디스크에 쓰지 못하면(또는 쓸 수 없는 값이면) 그 줄만 버리고 런은 그대로입니다.
 
 ```json
 {"event": "lock", "timestamp": "2026-12-17T05:14:34.512345+00:00", "mono_ms": 81234567.125,
@@ -521,7 +521,7 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
 
 | 필드 | 뜻 · 단위 |
 |---|---|
-| `event` | `lock`(락 요청 하나), `stale_write`(남이 바꾼 파일 위의 `write_file` 거절 하나 — 아래) |
+| `event` | `lock`(락 요청 하나), `stale_write`(남이 바꾼 파일 위의 `write_file` 거절 하나 — 아래), `turn`·`room`(말 하나의 단계와 그 방의 계약 — 이 절 끝) |
 | `timestamp` · `mono_ms` | 줄을 쓴 때(락을 놓은 직후) — ISO-8601 UTC(다른 기록과 맞춰 볼 때), 단조 시계 밀리초(같은 프로세스 안에서 구간을 잴 때) |
 | `owner` | 누구의 호출인가 — 루프의 주인 `main`·`agent:<key>`(스레드 이름이 아니다). 병렬 턴(`--concurrency-contract parallel`)의 main 은 그 턴 id `t-N` |
 | `tool` | 도구 이름(`write_file`·`shell` …). 같은 파일 `edit_file` 묶음은 한 줄 `edit_file`, 훅 명령은 `PreToolUse hook`·`PostToolUse hook`·`PostToolUseFailure hook` |
@@ -549,6 +549,52 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
 - **모델 호출의 토큰은 여기 없습니다**: 호출마다의 입력·출력·캐시 적중(`cache_read_input_tokens`)·캐시 쓰기 토큰은 이미
   `turns.jsonl`(`--record-turns`, 기본 켬)의 줄마다 있습니다 — main 은 세션 폴더의 것, 에이전트는 `agents/<key>/turns.jsonl`.
   두 기록은 `timestamp`(둘 다 ISO UTC)로 맞춰 봅니다.
+
+**말 하나가 기다린 시간 — `turn` 줄** (`+pt.19`): 사람이 main 에게 보낸 말(`u-N`)마다 단계별로 한 줄입니다. 계약 셋에서 모두
+같은 뜻이라, 같은 말의 두 줄의 `mono_ms` 를 빼면 구간이 됩니다(예: `first_token` − `enqueue` = 첫 토큰까지 기다린 시간).
+
+```json
+{"event": "turn", "timestamp": "2026-12-22T05:14:34.512345+00:00", "mono_ms": 81234567.125,
+ "phase": "dispatch", "request": "u-12", "turn": "t-11", "conn": "c3f0a1", "person": "b-7e21", "joined": false}
+```
+
+| `phase` | 때 | 더 싣는 것 |
+|---|---|---|
+| `enqueue` | 말이 main 의 상자에 든 때 | 명령(`/help` 등)이면 `command: true` |
+| `dispatch` | 런이 그 말을 꺼낸 때 | `joined` — 이미 돌던 런이 턴 경계에서 받았으면 `true`, 그 말이 새 런·턴을 열었으면 `false`. 명령의 줄은 여기까지입니다 |
+| `first_token` | 그 말을 읽은 첫 모델 호출의 첫 토큰. 합류한 말이면 합류한 **뒤**의 첫 호출입니다 — 그전의 호출은 그 말을 보지 못했습니다 | `kind` — `text`·`thinking`·`tool_call` |
+| `complete` | 그 말의 번호를 `answers` 에 든 최종 답이 나간 때. 답 하나가 말 여럿을 갚으면 말마다 한 줄입니다 | |
+| `ended` | 답 없이 끝난 때 | `reason` — `stopped`(정지) · `failed`(실패한 런) · `unanswered`(런은 끝났는데 그 번호의 답이 없다) · `session_end` · `crashed` · `withdrawn`(보낸 사람이 대기열에서 거둠) |
+| `reject` | `--concurrency-contract reject` 의 방이 바빠서 받지 않은 때 | 번호 `request` 가 없습니다(받지 않은 말입니다). 보낸 접속 `conn` 으로 뒤의 `enqueue` 와 잇습니다 |
+
+- `turn`(`t-N`)은 병렬 턴에서만 있습니다. `conn` 은 말을 보낸 접속, `person` 은 그 사람의 id 이고 있을 때만 싣습니다. **별명과 글은
+  싣지 않습니다.** 에이전트 창에 친 말, 메일·모니터·예약이 연 런에는 줄이 없습니다.
+- `mono_ms` 는 그 단계의 때이고 줄은 그 뒤에 씁니다 — **파일의 줄 순서가 단계의 순서와 다를 수 있으니 `mono_ms` 로 정렬해
+  읽으세요.**
+- **`room` 줄**: `web` 방이 열릴 때 한 줄 — `version`, `contract`, `lock_scope`, `max_concurrent_turns`, `turn_scoping`,
+  `dialect`(대화 형식), `model_entry`(방이 아는 모델의 능력 — 문맥 창·출력 한도·사고·문법·비전, `models.json` 의 모양). 준 옵션이 아니라
+  실제로 선 방의 값입니다. 모델 이름과 서버 주소는 없습니다. 재개한 방은 같은 파일에 이어 쓰고 `room` 줄로 시작합니다 — `mono_ms` 와 번호는 한 `room` 줄부터 다음
+  `room` 줄까지에서만 견주세요.
+- 켜도 모델이 읽는 글과 대화 기록은 같습니다. 이 기록으로 계약과 락 범위를 재는 스크립트가 `bench/multiuser/` 에 있습니다.
+
+### 바쁘면 받지 않는 방 (`--concurrency-contract reject`, `+pt.19`)
+
+직렬 방에서 **대기열만 뺀** 방입니다. 대기열이 있는 직렬과 `parallel` 을 재서 견줄 때의 기준선으로 있는 것이고, 여럿이 일하는
+방에 권하는 계약이 아닙니다 — 받지 않은 말은 어디에도 남지 않아 보낸 사람이 직접 다시 보내야 합니다.
+
+- main 이 한가하면 직렬 방과 같습니다. main 이 일하는 동안 온 말은 `409` 와 `the room is busy and does not queue messages
+  (--concurrency-contract reject) — send it again when the current work is done` 를 받습니다. 줄에 서지 않고, 번호(`u-N`)를 쓰지
+  않고, 대화와 기록에 남지 않습니다(`--concurrency-metrics` 를 켰을 때의 `reject` 줄 하나만 남습니다).
+- **무엇이 바쁜 것인가**: 직렬 방이라면 그 말이 main 의 대기열에서 기다렸을 때입니다. 남의 말뿐 아니라 메일·예약 발화로 도는 일과,
+  main 이 `wait` 로 기다리는 동안도 바쁩니다. **슬래시 명령도 같습니다** — 명령도 그 대기열에 서기 때문입니다.
+- **받는 것**: 그 대기열을 지나지 않는 것은 바빠도 예전대로입니다 — Stop, 질문과 위험 명령 확인에 답하기(`/approve c-N`·`/allow c-N`·
+  `/deny c-N` 포함), 에이전트 창에 말하기, 파일 올리기. 올린 파일은 저장되지만 그것을 붙인 말은 받지 않을 수 있습니다. 메일·모니터·
+  예약 발화는 직렬 방처럼 기다렸다가 들어갑니다 — 받지 않는 것은 사람의 말뿐입니다.
+- 형식이 틀린 말(빈 글, 잘못된 id, 읽을 수 없는 첨부)은 바쁜지 보기 전에 `400` 입니다.
+- **웹 페이지**: main 이 바쁜 동안 입력창의 안내가 `The room is busy and does not queue messages — send yours when the current work is
+  done` 입니다. 그래도 보내면 거절한 까닭이 뜨고, 친 글과 붙인 파일은 입력창에 그대로 있습니다. 서버는 이 방임을 상태 이벤트
+  `worker_state` 의 `refuses: true` 로 알립니다(다른 두 계약에는 이 필드가 없습니다).
+- `--lock-scope` 의 기본은 직렬처럼 `off` 이고 `--max-concurrent-turns`·`--turn-scoping` 은 쓰지 않습니다.
 
 ### 여러 사람이 동시에 (`--concurrency-contract parallel`, `+pt.15`–`+pt.17`)
 
@@ -899,7 +945,7 @@ agent-cli run "task description" [options]
 | `--style` | 렌더러 스타일 (minimal 또는 커스텀 — `agent_cli/render/<name>.py` 플러그인. 커스텀 렌더러의 필수 구현은 **9개**(출력 코어 7 + 입력 2, v4.50.0)로 축소 — 디버그/장식 메서드는 안전한 기본값) | `minimal` |
 | `--record-turns / --no-record-turns` | 세션 디렉토리에 `turns.jsonl` 기록 — 턴별 parse 결과·실패 신호·회복 primitive 에 더해 **프로바이더 토큰 사용량**(`input_tokens`/`output_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens`, `TokenUsage` 와 동일 의미 — 세션 비용·캐시 적중률은 행 합산으로 산출, v8.49.0). v10.129.0 부터 줄마다 `harness_version`·`dialect` 와 클라이언트가 잰 `llm_ms`·`ttft_ms`·`tool_ms`(사람 승인 대기 포함)·`tools`(`[이름, 성공, ms]`)·`output_chars`·`thinking_chars`·`reasoning_tokens` — 못 잰 값은 0 이 아니라 키가 없다(필드 표: docs/ARCHITECTURE.md §7.7). prompt·응답 본문·도구 인자·경로 미포함 | `--record-turns` |
 | `--lock-scope` | **부수효과 락** — 같은 작업공간을 만지는 루프(main·상주 에이전트) 사이에서 충돌하는 도구 효과만 차례로 돌린다. `off`·`conflict`·`workspace`, 시작할 때 고정(노브 아님). 모르는 값은 종료 코드 `2`. 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` |
-| `--concurrency-metrics` | **동시성 계측** — 부수효과 락 요청 하나가 끝날 때마다 세션 폴더의 `concurrency.jsonl` 에 한 줄(대기·보유·내려놓은 시간, 무엇이 막았나), 남이 바꾼 파일 위의 `write_file` 거절마다 한 줄. 구조 필드만 — 프롬프트·응답·도구 인자·경로 없음. `--lock-scope` 가 `off` 면 관문이 없어 줄도 없다. 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
+| `--concurrency-metrics` | **동시성 계측** — 부수효과 락 요청 하나가 끝날 때마다 세션 폴더의 `concurrency.jsonl` 에 한 줄(대기·보유·내려놓은 시간, 무엇이 막았나), 남이 바꾼 파일 위의 `write_file` 거절마다 한 줄, main 에게 온 말의 단계(대기열·꺼냄·첫 토큰·답)마다 한 줄. 구조 필드만 — 프롬프트·응답·도구 인자·경로 없음. `--lock-scope` 가 `off` 면 관문이 없어 락 줄이 없다. 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
 
 **종료 코드 (v10.124.0)** — `--result-file` 과 **같은 판정**입니다(플래그를 줬는지와 무관):
 
@@ -1013,10 +1059,10 @@ agent-cli 인스턴스 하나를 단일 세션으로 브라우저 UI 에 노출.
 | `--base-path` | **리버스 프록시가 `/<prefix>/*` 를 이 인스턴스로 라우팅(+prefix strip)할 때의 URL 경로 prefix** (예 `/s/doom`). UI 의 모든 URL 은 상대경로이고 serve 되는 index.html 에 `<base href="<prefix>/">` 가 주입돼 prefix 하위로 resolve 됩니다. 기본 `''` = 루트(`<base href="/">`, 기존과 동일). | `''` (루트) |
 | `--allowed-host NAME` | **`Host` 로 받을 이름을 더한다**(반복 가능, v10.189.0). IP 주소·`localhost`·이 컴퓨터의 이름(과 그 `.local` 꼴)은 언제나 받는다 — 그 밖의 이름은 403. 브라우저가 방을 부르는 이름(예: 게이트웨이의 이름)을 적는다. 아래 "요청 출처" | (없음) |
 | `--lock-scope` | **부수효과 락** — `run` 과 같다(`off`·`conflict`·`workspace`, 시작할 때 고정, 모르는 값은 종료 코드 `2`). 주지 않으면 `--concurrency-contract parallel` 에서는 `conflict` 다(준 값이 이긴다). 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` (parallel 이면 `conflict`) |
-| `--concurrency-metrics` | **동시성 계측** — `run` 과 같다(세션 폴더의 `concurrency.jsonl`, 락 요청 한 줄씩). 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
-| `--concurrency-contract` | **여러 사람의 요청을 받는 법** (`+pt.15`) — `serial`(한 번에 한 턴, 나머지는 대기열) · `parallel`(사람마다 턴 하나씩 함께, `--max-concurrent-turns` 까지). 시작할 때 고정. 모르는 값은 `unknown concurrency contract '<값>' (expected: serial \| parallel)` 과 종료 코드 `2`(다른 옵션보다 먼저 본다). 설명은 "여러 사람이 동시에" 절. `run` 에는 없다 | `serial` |
-| `--max-concurrent-turns` | **함께 도는 턴의 상한** (`+pt.15`) — `--concurrency-contract parallel` 에서만 쓴다. 1 보다 작으면 `--max-concurrent-turns must be at least 1, got <N>` 과 종료 코드 `2`. `serial` 에서는 무시한다(값을 보지 않는다). `run` 에는 없다 | `4` |
-| `--turn-scoping` / `--no-turn-scoping` | **턴 안내** (`+pt.18`) — `--concurrency-contract parallel` 에서, 턴의 모델 호출마다 이 턴이 누구의 어느 요청에 답하는지 꼬리의 `## Your turn` 으로 알린다. 안내이지 보장이 아니다. `serial` 에서는 아무 일도 하지 않는다. `run` 에는 없다. 설명은 "여러 사람이 동시에" | 켬 |
+| `--concurrency-metrics` | **동시성 계측** — `run` 과 같다(세션 폴더의 `concurrency.jsonl` — 락 요청 한 줄씩, 말의 단계 한 줄씩, 거절된 말과 방의 계약도). 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
+| `--concurrency-contract` | **여러 사람의 요청을 받는 법** (`+pt.15`) — `serial`(한 번에 한 턴, 나머지는 대기열) · `reject`(직렬에서 대기열을 뺀 것 — 바쁠 때 온 말은 `409`; 재서 견주는 기준선, `+pt.19`) · `parallel`(사람마다 턴 하나씩 함께, `--max-concurrent-turns` 까지). 시작할 때 고정. 모르는 값은 `unknown concurrency contract '<값>' (expected: serial \| reject \| parallel)` 과 종료 코드 `2`(다른 옵션보다 먼저 본다). 설명은 "바쁘면 받지 않는 방"·"여러 사람이 동시에" 절. `run` 에는 없다 | `serial` |
+| `--max-concurrent-turns` | **함께 도는 턴의 상한** (`+pt.15`) — `--concurrency-contract parallel` 에서만 쓴다. 1 보다 작으면 `--max-concurrent-turns must be at least 1, got <N>` 과 종료 코드 `2`. `serial`·`reject` 에서는 무시한다(값을 보지 않는다). `run` 에는 없다 | `4` |
+| `--turn-scoping` / `--no-turn-scoping` | **턴 안내** (`+pt.18`) — `--concurrency-contract parallel` 에서, 턴의 모델 호출마다 이 턴이 누구의 어느 요청에 답하는지 꼬리의 `## Your turn` 으로 알린다. 안내이지 보장이 아니다. `serial`·`reject` 에서는 아무 일도 하지 않는다. `run` 에는 없다. 설명은 "여러 사람이 동시에" | 켬 |
 | `--title` | **방 제목** (v10.71.0) — 헤더 첫 줄(제목만의 줄 — 칩·노브·아이콘은 그 아래 줄, v10.74.1)과 브라우저 탭(`<제목> · agent-cli`), 배너 `Title:` 줄, `web.json` 의 `title`. 세션 메타에 남아 `--resume` 이 지킨다. agent-board 는 글의 topic 을 spawn 마다 넘기므로 보드에서 고친 제목은 다음 재시작에 들어온다. 없으면 제목 줄 없이 탭은 `agent-cli` | (없음) |
 | `--endpoint NAME` | 쓸 모델 서버 이름 (v10.144.0; env `AGENT_CLI_ENDPOINT`) — `run` 과 같은 순서로 고르고 세션에 기록한다. 배너 `Server:` 줄, 머리 줄의 서버 칩, `web.json` 의 `endpoint`. 방이 뜬 뒤에는 바뀌지 않는다(다른 서버는 보드에서 복제). agent-board 는 글에 기록된 서버를 spawn 마다 넘긴다 | 세션 기록 → config `endpoint` |
 
@@ -2482,7 +2528,7 @@ python -m agent_cli.prompts.inventory --html inventory.html   # 훑어보는 페
     {session_id}/
       session.jsonl                     # 메타데이터 (1줄: id, workspace, updated_at, query)
       history.jsonl                     # 전체 대화 기록 (JSON Lines, append-only)
-      concurrency.jsonl                 # 동시성 계측 — --concurrency-metrics 일 때만, 락 요청 한 줄씩
+      concurrency.jsonl                 # 동시성 계측 — --concurrency-metrics 일 때만, 락 요청·말의 단계 한 줄씩
       agents/{key}/                     # 에이전트(run·spawn) — history.jsonl·conversation.jsonl
                                         #   (v10.140.0 까지의 세션은 run 을 run_{name}_{hash}_{ts}/ 에 두었다)
       skill_{name}_{hash}_{ts}/         # skill subdir

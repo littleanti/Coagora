@@ -18,8 +18,13 @@ import re
 import threading
 from collections.abc import Callable
 
-from agent_cli import item_ids
-from agent_cli.constants import EMPTY_WORDS, INPUT_IS_COMMAND, is_blank_words
+from agent_cli import concurrency_metrics, item_ids
+from agent_cli.constants import (
+    EMPTY_WORDS,
+    INPUT_IS_COMMAND,
+    ROOM_IS_BUSY,
+    is_blank_words,
+)
 from agent_cli.post.envelope import Envelope, is_human_words, words
 from agent_cli.post.office import CLOSED, SYSTEM, PostOffice
 
@@ -28,6 +33,7 @@ __all__ = [
     "MAIN",
     "EmptyWords",
     "MainInput",
+    "RoomBusy",
     "human_addr",
     "intake_item",
     "person_id_refusal",
@@ -67,6 +73,10 @@ class EmptyWords(ValueError):
     """글도 이미지도 없는 말 — 사람의 말이 아니라 넣지 않았다(`MainInput.enqueue`)."""
 
 
+class RoomBusy(Exception):
+    """main 이 바빠 넣지 않았다 — 기다리지 않을 말(`MainInput.enqueue` 의 ``only_if_free``)이다."""
+
+
 class MainInput:
     def __init__(
         self,
@@ -102,6 +112,7 @@ class MainInput:
         src: str | None = None,
         person: str = "",
         origin_turn: str,
+        only_if_free: bool = False,
     ) -> dict:
         """사람의 말 하나를 상자 끝에 — 그 항목을 돌려준다. id 는 장부 형식(``u-N``, 세션 할당기 하나)이고 그 문자열이
         꼬리·`answers`·기록의 `request_id`·웹 취소까지 같다. ``src`` 는 봉투의 보낸 이 — 없으면 그 사람(`human_addr`),
@@ -114,11 +125,40 @@ class MainInput:
         없는 말(사람이 친 말·예약 발화·되돌아간 명령)은 "".
 
         글도 이미지도 없는 말(공백뿐인 글 포함)은 말이 아니다 — 넣지 않고 `EmptyWords`. main 앞에 서는 사람의 말은
-        모두 이 문을 지난다."""
+        모두 이 문을 지난다.
+
+        ``only_if_free`` (거절 계약)면 기다리게 될 말(`PostOffice.would_wait`)은 넣지 않고 `RoomBusy` — 번호도 쓰지 않는다.
+        판정과 넣기가 한 락 구간이라 한가한 방에 함께 온 두 말 가운데 하나만 들어간다."""
         if is_blank_words(text, media):
             raise EmptyWords(EMPTY_WORDS)
         command = self._is_command is not None and bool(self._is_command(text))
-        env = words(
+        with self.post.cv:
+            refused = only_if_free and self.post.would_wait(MAIN)
+            if not refused:
+                env = self._words(
+                    conn_id, text, nickname, media, src, person, origin_turn, command
+                )
+                who = {"conn": conn_id, "person": env.payload.get("person", "")}
+                queued_at = concurrency_metrics.request_arriving(env.id, **who)
+                self.post.deliver(env)
+        if refused:
+            concurrency_metrics.request_refused(
+                conn=conn_id, person=person if person != conn_id else ""
+            )
+            raise RoomBusy(ROOM_IS_BUSY)
+        self._changed()  # 줄(디스크)보다 먼저 — 기록이 화면의 "기다리는 중" 을 늦추지 않는다
+        if queued_at is not None:
+            concurrency_metrics.request_queued(
+                env.id, queued_at, **who, command=command
+            )
+        return self.item_of(env)
+
+    @staticmethod
+    def _words(
+        conn_id, text, nickname, media, src, person, origin_turn, command
+    ) -> Envelope:
+        """`enqueue` 가 넣을 봉투 — 번호를 여기서 받는다."""
+        return words(
             item_ids.next_id(item_ids.USER),
             src or human_addr(nickname),
             MAIN,
@@ -134,9 +174,6 @@ class MainInput:
                 **({"person": person} if person and person != conn_id else {}),
             },
         )
-        self.post.deliver(env)
-        self._changed()
-        return self.item_of(env)
 
     # ── 꺼내기 ───────────────────────────────────────
 
@@ -147,6 +184,7 @@ class MainInput:
         got = self.post.next_run(MAIN, timeout=timeout)
         if got is None or got is CLOSED:
             return got
+        note_dispatched(got, turn="", joined=False)
         self._changed()
         return intake_item(got)
 
@@ -158,6 +196,7 @@ class MainInput:
         if got is None or got is CLOSED:
             return got
         turn, env = got
+        note_dispatched(env, turn=turn.id, joined=False)
         self._changed()
         return turn, intake_item(env)
 
@@ -172,11 +211,7 @@ class MainInput:
         first = next(iter(self.post.words_for(MAIN, origin_turn=origin_turn)), None)
         if first is None or not first.payload.get(INPUT_IS_COMMAND):
             return None
-        env = self.post.withdraw(MAIN, first.id)
-        if env is None:
-            return None  # 그 사이 취소됐다
-        self._changed()
-        return self.item_of(env)
+        return self._take_waiting_command(first.id, origin_turn)
 
     def take_command(self, *, origin_turn: str) -> dict | None:
         """``origin_turn`` 의 런이 받을 사람의 말(`PostOffice.words_for`) 가운데 처음 만나는 명령(들어올 때의 판정)을 꺼내
@@ -193,9 +228,13 @@ class MainInput:
         )
         if first is None:
             return None
-        env = self.post.withdraw(MAIN, first.id)
+        return self._take_waiting_command(first.id, origin_turn)
+
+    def _take_waiting_command(self, msg_id: str, origin_turn: str) -> dict | None:
+        env = self.post.withdraw(MAIN, msg_id)
         if env is None:
             return None  # 그 사이 취소됐다
+        note_dispatched(env, turn=origin_turn, joined=True)
         self._changed()
         return self.item_of(env)
 
@@ -207,6 +246,7 @@ class MainInput:
         )
         if not mine or self.post.withdraw(MAIN, msg_id) is None:
             return False
+        concurrency_metrics.requests_ended([msg_id], turn="", reason="withdrawn")
         self._changed()
         return True
 
@@ -267,6 +307,17 @@ class MainInput:
             "command": bool(p.get(INPUT_IS_COMMAND)),
             **({"person": p["person"]} if p.get("person") else {}),
         }
+
+
+def note_dispatched(env: Envelope, *, turn: str, joined: bool) -> None:
+    """main 상자에서 꺼낸 봉투가 사람의 말이면 ``dispatch`` 를 적는다(`concurrency_metrics`). ``joined`` 는 도는 런이 꺼냈는가."""
+    if is_human_words(env):
+        concurrency_metrics.request_dispatched(
+            env.id,
+            turn=turn,
+            joined=joined,
+            command=bool(env.payload.get(INPUT_IS_COMMAND)),
+        )
 
 
 def intake_item(env: Envelope) -> dict:

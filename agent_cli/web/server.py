@@ -103,6 +103,7 @@ from agent_cli.main_input import (
     MAIN,
     EmptyWords,
     MainInput,
+    RoomBusy,
     human_addr,
     person_id_refusal,
 )
@@ -388,8 +389,13 @@ class WebServer:
         binding=None,
         allowed_hosts: tuple[str, ...] = (),
         parallel: bool = False,
+        refuse_when_busy: bool = False,
     ) -> None:
         self.renderer = renderer
+        #: ``--concurrency-contract reject`` — ``/api/input`` 은 기다리게 될 말을 줄 세우지 않고 409 로 돌려보낸다
+        #: (`MainInput.enqueue` 의 ``only_if_free``). 화면은 ``worker_state`` 의 ``refuses`` 로 안다.
+        self.refuse_when_busy = refuse_when_busy
+        renderer.refuses_when_busy = refuse_when_busy
         #: 세션의 `ModelBinding` (v10.43.0) — 능력(🧠/📐 잠김)·✨ directive 생성의
         #: LLM 호출이 복사본이 아니라 이걸 읽는다. None(테스트/기동 전)이면 생성
         #: 엔드포인트가 503, 능력은 unknown.
@@ -676,7 +682,8 @@ class WebServer:
         """Add a user message to the pending queue (any connection may).
         Returns the queued item ``{id, conn_id, nickname, text, media}``.
         ``media`` (v10.60.0) — ``MediaRef`` dicts from :meth:`media_refs`.
-        The message belongs to its person (F8, :meth:`sender`)."""
+        The message belongs to its person (F8, :meth:`sender`). Under the
+        reject contract a message that would have to wait raises `RoomBusy`."""
         person, nickname = self.sender(conn_id, viewer)
         return self.main_input.enqueue(
             conn_id,
@@ -685,6 +692,7 @@ class WebServer:
             media=media,
             person=person,
             origin_turn="",
+            only_if_free=self.refuse_when_busy,
         )
 
     def answer_confirm_command(
@@ -1994,6 +2002,10 @@ def create_app(server: WebServer) -> FastAPI:
 
         확인 명령(``/approve|/allow|/deny <c-N>``, 6d)은 줄 세우지 않고 이 문에서 바로 답한다 — 기다리는 호출이 막혀
         있어 main 의 차례를 기다리지 않는다. 말풍선과 결과 카드는 다른 명령과 같다.
+
+        In a room that refuses while busy (``--concurrency-contract reject``) a
+        message or slash command that would have to wait is refused with 409 and
+        leaves nothing behind; the caller sends it again.
         """
         body = await _json_object(request)
         kind = body.get("kind")
@@ -2018,6 +2030,9 @@ def create_app(server: WebServer) -> FastAPI:
             EmptyWords
         ) as e:  # 글도 이미지도 없다 — 말이 아니다(에이전트 창과 같은 글)
             raise HTTPException(status_code=400, detail=str(e)) from None
+        except RoomBusy as e:
+            # 거절 계약 — 줄 세우지 않는다. 다시 보내는 것은 보낸 쪽이다
+            raise HTTPException(status_code=409, detail=str(e)) from None
         return JSONResponse({"accepted": True})
 
     @app.post("/api/queue/cancel")

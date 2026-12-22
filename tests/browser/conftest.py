@@ -64,7 +64,7 @@ class WebStack:
     — 시나리오마다 필요한 대기 상대가 다르므로 픽스처는 전송층만 소유.
     """
 
-    def __init__(self, *, parallel: bool = False):
+    def __init__(self, *, parallel: bool = False, refuse_when_busy: bool = False):
         import pathlib
         import tempfile
 
@@ -98,6 +98,7 @@ class WebStack:
             ctx=self.ctx,
             binding=self.binding,
             parallel=parallel,
+            refuse_when_busy=refuse_when_busy,
         )
         self.server.agent_registry = AgentRegistry(pathlib.Path(self._ctxdir))
         # 확인(6d)은 세션의 레지스트리에 걸고 렌더러로 그린다 — 실 부트와 같은 두 전역

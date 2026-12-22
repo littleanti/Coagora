@@ -413,6 +413,7 @@ class TurnsActor(MainActor):
 
     def __init__(self, deps: PumpDeps, *, max_concurrent: int):
         super().__init__(deps)
+        self.max_concurrent = max_concurrent
         self._turns = TurnRegistry(
             deps.main_input.post, MAIN, max_concurrent=max_concurrent
         )

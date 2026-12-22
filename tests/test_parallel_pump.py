@@ -1582,6 +1582,8 @@ class TestTurnOwnershipAssembled:
         real_emit = concurrency_metrics.emit
 
         def emit(event, **fields):
+            if event != "lock":
+                return real_emit(event, **fields)
             lines = box["r"].ctx.history_path.read_text("utf-8").splitlines()
             turns = {json.loads(line).get("origin_turn") for line in lines}
             in_history.append(fields.get("owner") in turns)
@@ -1602,7 +1604,11 @@ class TestTurnOwnershipAssembled:
             .read_text("utf-8")
             .splitlines()
         ]
-        assert rows and {row["owner"] for row in rows} == {ta}
+        locks = [row for row in rows if row["event"] == "lock"]
+        assert locks and {row["owner"] for row in locks} == {ta}
+        # 요청의 단계 줄도 그 턴의 것이다 — 줄 서는 때(enqueue)에는 아직 턴이 없다
+        steps = [(r["phase"], r.get("turn")) for r in rows if r["event"] == "turn"]
+        assert steps == [("enqueue", None), ("dispatch", ta), ("complete", ta)]
         assert in_history and all(in_history)
         assert _record_of(history, "TASK-A hello")["origin_turn"] == ta
         monkeypatch.setattr(item_ids, "_last", 0)

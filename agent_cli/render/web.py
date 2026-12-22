@@ -183,6 +183,8 @@ class WebRenderer(Renderer):
         #: 병렬 턴의 ``(열린 턴, 기다리는 턴, 이제까지 연 턴)`` — 직렬은 None(``worker_state`` 가 ``busy`` 만 싣는다,
         #: `turn_counts`)
         self._turn_counts: tuple[int, int, int] | None = None
+        #: 바쁜 동안 말을 받지 않는 방인가(``--concurrency-contract reject``) — 서버가 지어질 때 세운다
+        self.refuses_when_busy = False
         # 🔎 감사 런 진행 중 (v10.42.0) — status.json `auditing` 의 소스. 하니스
         # 작업 실행기의 on_change 가 note_harness 로 갱신한다.
         self._auditing = False
@@ -2103,9 +2105,12 @@ class WebRenderer(Renderer):
             self.set_sticky("worker_state", "worker_state", payload)
 
     def _worker_state_locked(self) -> dict:
-        """``worker_state`` 의 모양 — ``{busy}``, 병렬 턴이면 ``{busy, active_turns, pending_turns, opened_turns}``.
+        """``worker_state`` 의 모양 — ``{busy}``, 병렬 턴이면 ``{busy, active_turns, pending_turns, opened_turns}``, 바쁜
+        동안 말을 받지 않는 방(``--concurrency-contract reject``)이면 ``{busy, refuses: true}``.
         ``_lock`` 안에서."""
         payload: dict = {"busy": self._worker_busy}
+        if self.refuses_when_busy:
+            payload["refuses"] = True
         if self._turn_counts is not None:
             (
                 payload["active_turns"],

@@ -80,14 +80,14 @@ class TestConcurrencyOptionValidation:
             tmp_path,
             monkeypatch,
             "--concurrency-contract",
-            "reject",
+            "refuse",
             "--lock-scope",
             "workspace",
         )
         assert r.exit_code == 2, r.output
         assert (
-            "unknown concurrency contract 'reject' (expected: serial | parallel)"
-            in r.output
+            "unknown concurrency contract 'refuse' "
+            "(expected: serial | reject | parallel)" in r.output
         )
         assert effect_lock.get_scope() == "off"  # 락 범위보다 먼저 판정한다
 
@@ -113,6 +113,7 @@ class TestConcurrencyOptionValidation:
         [
             ((), "off"),
             (("--concurrency-contract", "serial"), "off"),
+            (("--concurrency-contract", "reject"), "off"),
             (("--concurrency-contract", "parallel"), "conflict"),
             (("--concurrency-contract", "parallel", "--lock-scope", "off"), "off"),
             (
@@ -137,8 +138,11 @@ class TestConcurrencyOptionValidation:
         params = inspect.signature(m.run).parameters
         assert "concurrency_contract" not in params
         assert "max_concurrent_turns" not in params
-        assert "serial | parallel" in _option_help("web", "--concurrency-contract")
-        assert "Ignored with serial" in _option_help("web", "--max-concurrent-turns")
+        contracts = _option_help("web", "--concurrency-contract")
+        assert "serial | reject | parallel" in contracts
+        assert "Ignored with serial and reject" in _option_help(
+            "web", "--max-concurrent-turns"
+        )
 
 
 # ── 부트 배선 ───────────────────────────────────────────────────

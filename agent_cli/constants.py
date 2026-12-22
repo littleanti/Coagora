@@ -319,6 +319,12 @@ def has_words(text) -> bool:
 #: 빈 말을 거절하는 글 — 웹의 400(main 의 ``/api/input``, 에이전트 창의 ``/api/agent/<key>/input``)
 EMPTY_WORDS = "content must be a non-empty string"
 
+#: 바쁜 방이 말을 받지 않는 글 — 거절 계약(``web --concurrency-contract reject``)의 ``/api/input`` 의 409
+ROOM_IS_BUSY = (
+    "the room is busy and does not queue messages (--concurrency-contract reject) "
+    "— send it again when the current work is done"
+)
+
 
 def is_blank_words(text, media=None) -> bool:
     """사람의 말이 아닌가 — 글을 strip 하면 비고 이미지도 없다. 공백뿐인 글도 빈 글이다. 사람의 말이 들어오는 문

@@ -341,6 +341,7 @@ es.addEventListener("worker_state", function (e) {
   // the worker to actually transition.
   const d = JSON.parse(e.data);
   session.workerBusy = !!d.busy;
+  session.refusesWhenBusy = !!d.refuses;
   // A real transition ends a pending stop: idle = the turns we were
   // stopping have finished; a turn opened since = a fresh turn (Stop applies
   // to it anew) — also when the open count stays 1 → 1 because a stopped turn

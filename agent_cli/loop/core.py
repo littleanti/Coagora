@@ -6,7 +6,7 @@ import signal
 import sys
 import threading
 
-from agent_cli import item_ids
+from agent_cli import concurrency_metrics, item_ids
 from agent_cli import media as _media
 from agent_cli import verbose as _verbose
 from agent_cli.constants import (
@@ -104,6 +104,17 @@ def mail_item(reply: dict) -> tuple[str, str] | None:
     if not reply.get("item_id"):
         reply["item_id"] = item_ids.next_id(item_ids.MAIL)
     return reply["item_id"], "mail"
+
+
+def _why_unanswered(result: ToolResult | None) -> str:
+    """답이 나가지 않은 요청의 ``ended`` 까닭(`concurrency_metrics`) — ``None`` 은 런이 예외로 끝났다."""
+    if result is None:
+        return "crashed"
+    if result.session_ended:
+        return "session_end"
+    if result.stopped:
+        return "stopped"
+    return "unanswered" if result.success else "failed"
 
 
 class AgentLoop:
@@ -473,6 +484,7 @@ class AgentLoop:
         턴에 속한 런(``origin_turn``, F6)은 이 스레드가 남기는 기록에 그 턴을 단다 — 턴 없는 런은 ctx 를 건드리지 않는다.
         그 구간에서 ctx 의 턴 칸에 이 루프의 콜백을 붙이고(`_attach_ctx`), 끝나면 이 턴이 본 파일 판본을 대화의 기록에
         합친다(`ToolBridge.turn_ended`)."""
+        result = None
         with origin_turn_scope(self.ctx, self._config.origin_turn):
             if self._config.origin_turn:
                 self._attach_ctx()
@@ -480,6 +492,11 @@ class AgentLoop:
                 result = self._run()
             finally:
                 self._tools.turn_ended()
+                concurrency_metrics.requests_ended(
+                    self._state.ledger.human_request_ids(),
+                    turn=self._config.origin_turn,
+                    reason=_why_unanswered(result),
+                )
         result.human_requests = self._state.ledger.human_request_ids()
         return result
 

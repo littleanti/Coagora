@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+from agent_cli import concurrency_metrics
 from agent_cli import images as _images
 from agent_cli import media as _media
 from agent_cli import verbose as _verbose
@@ -386,12 +387,24 @@ class LLMCaller:
             f"LLM_CALL turn={self.state.turn} skill={self.cfg.kind.skill_name or 'main'} msg_count={len(self.state.messages)}"
         )
 
+        # 이 호출이 처음 보는 main 앞 사람의 말 — 첫 토큰의 때를 적는다(계측이 꺼져 있으면 비었다)
+        unseen = concurrency_metrics.awaiting_first_token(
+            self.state.ledger.human_request_ids()
+        )
+
+        def note_first_token(kind: str) -> None:
+            if unseen:
+                concurrency_metrics.first_token(
+                    unseen, turn=self.cfg.origin_turn, kind=kind
+                )
+
         # Build streaming callback: stops spinner on first chunk, then streams
         spinner_active = True
 
         def on_chunk(text: str) -> None:
             nonlocal spinner_active
             if spinner_active:
+                note_first_token("text")
                 render_spinner_stop()
                 spinner_active = False
             render_stream_chunk(text)
@@ -401,6 +414,7 @@ class LLMCaller:
             # content 없이 사고만 수 분 이어지는 러너웨이가 무음이 되지 않게.
             nonlocal spinner_active
             if spinner_active:
+                note_first_token("thinking")
                 render_spinner_stop()
                 spinner_active = False
             render_thinking_chunk(text)
@@ -410,6 +424,7 @@ class LLMCaller:
             # 긴 python 호출을 쓰는 동안 ~0 tokens 로 멈춘 듯 보이던 것을 메운다.
             nonlocal spinner_active
             if spinner_active:
+                note_first_token("tool_call")
                 render_spinner_stop()
                 spinner_active = False
             render_tool_call_chunk(text)

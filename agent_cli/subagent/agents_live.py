@@ -59,7 +59,7 @@ from agent_cli.constants import (
     work_owner,
 )
 from agent_cli.loop.kind import LoopKindError
-from agent_cli.main_input import intake_item
+from agent_cli.main_input import intake_item, note_dispatched
 from agent_cli.post.office import CLOSED, PostOffice
 from agent_cli.post.request_book import RowError
 from agent_cli.session.store import AGENTS_DIR
@@ -2106,12 +2106,12 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         """main 의 턴 경계 — 상자의 줄 선 것 전부를 지금 런의 흡수 항목으로(도착 순서, `intake_item`).
         무엇이든 꺼냈으면 대기열을 다시 그린다. ``origin_turn`` 을 주면 그 턴에 가는 것만(F7 — 그 소유자의 말과 그의
         턴 앞으로 온 회신·답, 시스템 턴이면 무소유 우편; `PostOffice.absorb`)."""
-        out = [
-            intake_item(e) for e in self._post.absorb("main", origin_turn=origin_turn)
-        ]
-        if out:
+        envs = self._post.absorb("main", origin_turn=origin_turn)
+        for env in envs:
+            note_dispatched(env, turn=origin_turn, joined=True)
+        if envs:
             self._pending_changed()
-        return out
+        return [intake_item(e) for e in envs]
 
     # ── private 메일함 (v10.84.0, docs/wait/DESIGN.md §7) ─────────────────
 

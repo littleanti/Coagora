@@ -76,7 +76,7 @@ agent_cli/
 ├── net_errors.py            `requests` 예외 사슬 순회와 TLS 사유 한 줄 — 도구 층·공급자 층이 같이 쓴다(표준 라이브러리만 import)
 ├── token_estimator.py       토큰 추정(chars/4)과 `utf8_len` — import 없는 잎
 ├── instance_file.py         세션별 `web.json`·`status.json` 쓰기·읽기·지우기 — 서버와 렌더러가 같이 쓴다(`fsio` 만 import)
-├── concurrency_metrics.py   동시성 계측 `--concurrency-metrics` — 프로세스 전역 `<session>/concurrency.jsonl` 기록(`emit`)과 계측 시계 `now_ms`(`fsio` 만 import)
+├── concurrency_metrics.py   동시성 계측 `--concurrency-metrics` — 프로세스 전역 `<session>/concurrency.jsonl` 기록(`emit`), main 앞 말의 단계 `turn` 줄, 계측 시계 `now_ms`(`fsio` 만 import)
 ├── main_input.py            main 앞 사람의 입력 `MainInput` — 창구의 main 상자에 봉투로 넣기·보이기·취소·런(병렬이면 턴)을 열 것 기다리기·턴 닫기
 ├── turns.py                 턴 장부 `TurnRegistry` — 창구의 턴 칸 위에 `t-N` id·동시 턴 상한, 다음 턴 열기·닫기·목록 (PORT_DESIGN F7)
 ├── item_ids.py              열린 항목 id `<접두>-<토큰>` 의 할당·해석 — 접두가 닫는 법을 말한다 (docs/ledger/DESIGN.md)
@@ -861,6 +861,11 @@ id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌�
 하나에 대해서는 열린 턴이 있으면 그것을 받을 턴이 열려 있지 않은가, 열린 턴이 없으면 상자의 한가함이다(`PostOffice.idle_for` — main 에게
 가는 메일을 레지스트리가 배달할 때마다 배달 구간에서 읽는다: 그 메일이 새 런·턴을 여는가). 턴 없는 런(직렬)은 빈 턴 `""` 으로 같은 길을 간다.
 
+거절 계약(`web --concurrency-contract reject`)은 직렬 펌프 그대로이고 말이 들어오는 자리만 다르다: `WebServer(refuse_when_busy=)` 가
+`MainInput.enqueue(only_if_free=True)` 로 넣고, 그 함수는 창구의 락(`PostOffice.cv`) 한 구간에서 main 이 비었는지 묻고(`would_wait` — 도는 런이 있거나
+깨우는 봉투·말이 이미 섰는가) 번호를 떼어 배달한다. 비지 않았으면 번호도 봉투도 없이 `RoomBusy` 이고 `/api/input` 이 `409` 로 답한다. 도는 런은
+`next_run` 이 봉투를 내준 때부터 펌프가 다시 물을 때까지다.
+
 턴을 여는 것은 펌프다(`pump.TurnsActor`, `SessionSpec.parallel_turns` 가 1 이상일 때 — `web --concurrency-contract parallel` 이
 `--max-concurrent-turns` 를 상한으로 세운다. 기본과 `run` 은 직렬 `MainActor`). 펌프 스레드는 `MainInput.wait_to_open_turn`(→
 `TurnRegistry.open_next`)으로 턴과 그것을 연 봉투를 받아 바쁨을 알리고 그 턴의 스레드를 띄운다. 턴의 스레드는 `origin_turn_scope` 안에서
@@ -1153,8 +1158,22 @@ OpenAIProvider 하나로 OpenAI·vLLM·LM Studio·omlx 를 `--base-url` 만 바�
 `turns.jsonl`·`agent-cli stats` 와는 다른 파일이다. 모델 호출마다의 토큰(캐시 적중·쓰기 포함)은 이미 §7.7 의 줄마다 있어 여기에 다시 쓰지 않는다
 (에이전트의 호출은 `agents/<key>/turns.jsonl`).
 
-지금 쓰는 사건은 둘이다. `lock` — 효과 락(§6.7)에 줄을 선 요청 하나가 끝나면 한 줄, 놓은 뒤에 쓴다. `stale_write` — `write_file` 이 남이 바꾼
+`lock` — 효과 락(§6.7)에 줄을 선 요청 하나가 끝나면 한 줄, 놓은 뒤에 쓴다. `stale_write` — `write_file` 이 남이 바꾼
 파일 위의 덮어쓰기를 거절할 때 한 줄(`owner`·`tool`·`reason` = `changed`·`blind`, 경로 없음 — §6.7). 범위 `off` 에는 관문이 없어 둘 다 없다.
+`room` — 웹 방의 배선이 끝나면 한 줄(`main._record_room`): 받은 옵션이 아니라 지어진 서버·펌프·관문·모델 바인딩에서 읽은 계약·락 범위·상한·턴 안내·대화 형식·모델 능력. `turn` — main
+앞 사람의 말(`u-N`)이 지나는 단계마다 한 줄:
+
+| `phase` | 쓰는 자리 |
+|---|---|
+| `enqueue` · `reject` | `MainInput.enqueue` — 창구의 락 밖에서, 대기열을 알린 뒤에. 때는 넣기 직전에 잰다 |
+| `dispatch` | 봉투를 연 자리: 런·턴을 연 말은 `MainInput`(`joined` 거짓), 턴 경계가 흡수한 말은 `agents_live.absorb_main`(참), 제자리에서 기다리는 런이 꺼낸 명령은 `MainInput.take_first_command`·`take_command`(참) |
+| `first_token` | 스트림의 첫 조각을 받는 `loop/llm.py` — 그 호출의 입력에 든 말 중 아직 적지 않은 것 |
+| `complete` | `loop/dispatch.py` — 최종 답을 낸 직후, `answers` 의 번호마다 |
+| `ended` | `loop/core.py` 의 런 정리(답 없이 남은 말), `MainInput.cancel`(거둔 말) |
+
+말마다의 칸(`_requests`)은 넣을 때 생기고 `complete`·`ended`(명령은 `dispatch`)에서 지워진다. 칸이 없는 번호는 어느 단계도 적지 않는다 — 에이전트 창의
+말이 같은 루프 코드를 지나도 줄이 없는 까닭이다. `mono_ms` 는 단계의 때라 줄의 순서와 다를 수 있다.
+
 아래 표는 `lock` 의 필드다.
 
 | 필드 | 뜻 |
@@ -1302,6 +1321,7 @@ Task Guidelines(`TASK_GUIDELINES`)는 이 파일이 단일 소스지만 꼬리�
 | omlx 통합 (E2E) | `omlx_integration` 마커 | `pytest tests/ -m omlx_integration` — 서버가 없으면 skip |
 | 실브라우저 | `tests/browser/` | `AGENT_CLI_BROWSER_TESTS=1 pytest tests/browser/` — 기본 수트에서는 skip |
 | 하니스 벤치 어댑터 | `bench/harbor/` | `pytest bench/harbor` |
+| 여러 사람 실험(CI 밖) | `bench/multiuser/` — 계약과 락 범위를 재는 스크립트. 산식·판정은 `tests/test_multiuser_bench.py` | `python bench/multiuser/e1_waiting.py --quick --out <폴더>` |
 | 마이크로 벤치(CI 밖) | `scripts/bench_effect_lock.py` — 경합 없는 효과 락 한 번의 비용(계측 끔·켬) | `python scripts/bench_effect_lock.py` |
 
 - **실브라우저 테스트**는 실서버(`WebRenderer`+`WebServer`+uvicorn)와 헤드리스 Chromium 으로 유닛이 못 보는 것 — 연결 풀, CSS 렌더링,

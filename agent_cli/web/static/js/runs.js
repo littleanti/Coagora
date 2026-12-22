@@ -623,7 +623,9 @@ export function ovApplyChannelInput() {
   } else if (ovActiveChannel !== "main") {
     $input.placeholder = "To " + ovAgentLabel(ovActiveChannel) + "… (Enter to send)";
   } else {
-    $input.placeholder = busyForMe()
+    $input.placeholder = busyForMe() && session.refusesWhenBusy
+      ? "The room is busy and does not queue messages — send yours when the current work is done"
+      : busyForMe()
       ? "Worker is processing… your message will be queued (injected next turn)"
       : "Type a message — Enter to send, Shift+Enter for newline";
   }

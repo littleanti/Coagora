@@ -6,7 +6,7 @@ import json
 import os
 import time
 
-from agent_cli import confirm
+from agent_cli import concurrency_metrics, confirm
 from agent_cli import render as render_surface
 from agent_cli.constants import format_duration
 from agent_cli.dialects import try_foreign_parse
@@ -1232,6 +1232,9 @@ class TurnDispatcher:
         awaited = ledger.awaited()
         render_step(
             "final", answer, self.state.turn, requests=answered, hidx=self._next_hidx()
+        )
+        concurrency_metrics.requests_completed(
+            [r["id"] for r in answered], turn=self.cfg.origin_turn
         )
         nag = bool(still_open or debts or awaited) and ledger.spend()
         show_open_items(self.cfg, self.state)  # 정산·예산 소진이 띠에 바로 선다

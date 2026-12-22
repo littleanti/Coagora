@@ -88,6 +88,8 @@ class PostOffice:
         self._book = RequestBook()
         #: 런을 열 것을 기다리는 주소(`next_run` 안) — 타임아웃에도 내리지 않고, 꺼낼 때 내린다
         self._idle: set[str] = set()
+        #: `next_run` 이 봉투를 내준 뒤 다시 들어오지 않은 주소 — 그 봉투가 연 런(명령이면 그 라우팅)이 도는 중이다
+        self._running: set[str] = set()
         self._closed: set[str] = set()
         #: 받아들여진 `wait` 로 기다리는 주소 — `mark_waiting`·`clear_waiting` (5a: 세우고 내리기만, 판정은 읽지 않는다)
         self._waiting: set[str] = set()
@@ -301,6 +303,7 @@ class PostOffice:
         판정과 내림이 한 락 구간이다. 꺼낸 봉투의 줄은 picked."""
         with self.cv:
             box = self._box(addr)
+            self._running.discard(addr)
             self._idle.add(addr)
             self.cv.wait_for(
                 lambda: (
@@ -316,6 +319,7 @@ class PostOffice:
             if env is None:
                 return None
             self._idle.discard(addr)
+            self._running.add(addr)
             self._picked((env,))
             return env
 
@@ -341,6 +345,15 @@ class PostOffice:
         """``addr`` 가 지금 런을 열 것을 기다리는 중인가(`next_run` 안, 턴을 여는 상자면 열린 턴 없이 `next_turn` 안)."""
         with self.cv:
             return addr in self._idle
+
+    def would_wait(self, addr: str) -> bool:
+        """지금 ``addr`` 앞에 넣는 말이 기다리게 되는가 — `next_run` 이 연 런이 돌고 있거나, 런을 열 봉투가 이미 줄 서
+        있다. `idle` 의 반대가 아니다: 펌프가 처음 `next_run` 에 들어오기 전(부트)에는 한가하지도 않지만 기다릴 앞의 것도
+        없다. 판정과 넣기를 한 구간으로 묶으려면 부르는 쪽이 ``cv`` 를 쥔다."""
+        with self.cv:
+            return addr in self._running or bool(
+                self._box_or_empty(addr).arrivals(waking_only=True, words=True)
+            )
 
     def idle_for(self, addr: str, env_id: str) -> bool:
         """``addr`` 가 줄 선 봉투 ``env_id`` 에 대해 한가한가 — 돌고 있는 런이 그것을 경계에서 흡수할 것이면 거짓. 열린
