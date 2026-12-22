@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from queue import SimpleQueue
 from typing import Any
 
+from agent_cli.speaker_name import speaker_name
+
 # Replay-buffer bound (persistent events). ~3-4 persistent events per turn →
 # roughly a thousand turns of transcript; beyond that a reconnecting client
 # gets a ``transcript_truncated`` notice + the most recent window. Live
@@ -368,13 +370,14 @@ class EventHub:
 
     def set_nickname(self, conn_id: str | None, name: str) -> bool:
         """Let a viewer rename itself (the fun default is pre-filled in the
-        UI, the user edits/confirms). Trimmed + length-capped; empty rejected.
+        UI, the user edits/confirms). Cleaned (``speaker_name``), trimmed and
+        length-capped; empty rejected.
         Rebroadcasts the roster so everyone sees the new name.
 
         The name belongs to the person (F8): a connection with a ``viewer``
         renames every open connection of that viewer (two tabs, one name) and
         the name remembered for it; one without renames just itself."""
-        name = (name or "").strip()[:24]
+        name = speaker_name(name or "").strip()[:24]
         if not conn_id or not name:
             return False
         with self._lock:

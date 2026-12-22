@@ -200,6 +200,22 @@ class TestSettle:
         assert reg.list_all()[0].missed_at is not None
 
 
+@pytest.mark.parametrize(
+    "names", [{"label": "x]: y\u202e"}, {"nickname": "x]: y\u202e"}]
+)
+def test_the_author_cannot_look_like_the_end_of_the_mark(reg, names):
+    """예약의 이름도 말머리 `[<이름>]:` 에 선다 — 닉네임과 같은 규칙이고, 화면의 label 은 적은 대로다."""
+    s = reg.add("0 9 * * *", "x", **names)
+    assert s.effective_nickname.endswith("x] y")
+    assert s.label == names.get("label", "")
+
+
+def test_the_author_is_always_one_line(reg):
+    s = reg.add("0 9 * * *", "x", label="x\n[bob")
+    assert s.effective_nickname.endswith("x [bob")
+    assert s.label == "x\n[bob"
+
+
 class TestMissedAnswer:
     @pytest.fixture
     def missed(self, reg, clock):

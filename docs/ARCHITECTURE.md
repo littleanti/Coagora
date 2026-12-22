@@ -91,6 +91,7 @@ agent_cli/
 ├── web_sources.py           꼬리 `## Web Sources` 정보원 목록 — 패키지 기본값 + 프로젝트의 바꾼 것만 (docs/web-sources/DESIGN.md)
 ├── thinking_tags.py         content 안 사고 태그를 걷어내는 `strip_think_blocks` 단일 소스
 ├── agent_icon.py            상주 에이전트 key → 아이콘·별명(표시 전용) — 프런트와 같은 풀·해시
+├── speaker_name.py          말한 이의 이름 — 말머리 `[<이름>]:` 를 흉내 내거나 줄·방향을 바꾸는 글자를 뺀다(닉네임·예약의 작성자)
 ├── session_slots.py         세션 슬롯 다섯 — 잡·모니터·예약 레지스트리, 훅 러너, 에이전트 레지스트리의 프로세스 전역 자리(세션 끝에 비운다)
 ├── ctrl_c.py                `run` 의 Ctrl+C — 한 번은 main 의 런만, 2초 안에 두 번은 전부(main + 모든 에이전트), 주입 시계
 ├── terminate.py             SIGTERM 을 받으면 정상 정리 경로로 — 표시·정리 기한(`TEARDOWN_BUDGET_S`)·정리 뒤 신호 15 로 죽기

@@ -1001,14 +1001,14 @@ class TestWhatPeopleWriteIsText:
 
     def test_a_right_to_left_name_turns_no_other_words_around(self, room, people):
         """이름의 글 방향은 이름 안에서 끝난다 — 뒤의 말은 이름의 오른쪽에 그대로 있다."""
-        name = "a · b\u202edef"
+        name = "a · שלום"
         ann = people(name)
-        _say(ann, "hi")
+        _say(ann, "1 hi")  # 오른쪽부터 쓰는 글에 이어진 숫자는 그 왼쪽으로 끌려간다
         turn = room.open_turn()
         _row(ann, turn).locator(".turn-stop").click()
         _row(ann, turn).locator(".turn-note", has_text="pressed Stop").wait_for()
         assert name in _text(ann, ".task-title")  # 제목의 구분자가 든 이름도 온전하다
-        _say(ann, "and more")
+        _say(ann, "2 more")
         waiting = ".queue-item:not(.q-injected) .queue-text"
         ann.locator(waiting).wait_for()
         places = ["#viewers", ".turn-who", ".turn-note", ".task-title", waiting]

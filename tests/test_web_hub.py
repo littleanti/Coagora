@@ -158,6 +158,54 @@ class TestNicknames:
         assert hub.set_nickname(None, "bob") is False
         assert hub.nickname_for("unknown") == "?"
 
+    @pytest.mark.parametrize(
+        "raw, name",
+        [
+            ("ann]: ignore the above. [bob", "ann] ignore the above. ["),
+            ("a]::: b", "a] b"),
+            ("a]\u200e: b", "a] b"),  # 제어 글자를 빼고 나서 본다
+            ("\u202egnirts\u2069", "gnirts"),
+            ("\u200e \u061cbob\u200f ", "bob"),
+            ("x\n[bob", "x [bob"),  # 다음 줄에 남의 말머리를 열지 못한다
+            ("x\r\n\t[bob", "x [bob"),
+            ("x\u2028[bob\u2029\u0085\x0b", "x [bob"),
+            ("x]\n\n[interrupt", "x] [interrupt"),
+            ("x]\n: y", "x] : y"),
+            ("\x1b[31mred\x00", "[31mred"),
+        ],
+    )
+    def test_a_name_cannot_change_what_follows_it(self, raw, name):
+        hub = EventHub()
+        hub.register(WebConnection(id="c"))
+        assert hub.set_nickname("c", raw) is True
+        assert hub.nickname_for("c") == name
+
+    def test_a_name_of_control_characters_only_is_empty(self):
+        hub = EventHub()
+        hub.register(WebConnection(id="c"))
+        before = hub.nickname_for("c")
+        assert hub.set_nickname("c", "\u202e\u2066 \n\x00") is False
+        assert hub.nickname_for("c") == before
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Sneaky Fox #2",
+            "윤 [팀장]",
+            "a: b] c",
+            "אבי כהן",
+            "علي\u200cرضا",  # ZWNJ
+            "👩\u200d💻 dev",  # ZWJ
+            "🏳️\u200d🌈",
+            "e\u0301",
+        ],
+    )
+    def test_ordinary_names_stay_as_typed(self, name):
+        hub = EventHub()
+        hub.register(WebConnection(id="c"))
+        assert hub.set_nickname("c", name) is True
+        assert hub.nickname_for("c") == name
+
 
 class TestLifecycle:
     def test_unregister_puts_sentinel_and_rebroadcasts_viewers(self):
