@@ -1120,6 +1120,25 @@ class TestNarrowScreen:
             "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
         )
 
+    @pytest.mark.parametrize(("width", "lines"), [(360, 2), (1200, 1)])
+    def test_words_just_taken_stay_readable(self, room, people, width, lines):
+        """대기 줄에서 막 넘어간 남의 말 — 상태 글이 말의 자리를 빼앗지 않는다: 좁으면 다음 줄로 내려간다."""
+        ann, bob = people("ann", width=width), people("bob")
+        _say(bob, "please look into the report " * 3)
+        room.open_turn()
+        row = ann.wait_for_function(
+            """() => {
+              const row = document.querySelector('.q-injected');
+              if (!row) return null;
+              const [r, text, state] = [row, row.querySelector('.queue-text'), row.querySelector('.queue-state')]
+                .map((n) => n.getBoundingClientRect());
+              return { share: text.width / r.width, below: state.top >= text.bottom, inside: state.right <= r.right };
+            }""",
+            timeout=5000,
+        ).json_value()
+        assert row["share"] > 0.6 and row["inside"]
+        assert row["below"] == (lines == 2)
+
     @pytest.mark.parametrize("width", [360, 600, 1200])
     @pytest.mark.parametrize("name", ["bob", "Maximiliana Featherstone"])
     def test_who_stopped_a_turn_comes_before_the_request(

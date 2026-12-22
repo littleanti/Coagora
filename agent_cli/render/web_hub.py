@@ -425,11 +425,11 @@ class EventHub:
     def person_label(self, person: str) -> str:
         """The name the SCREEN shows for a person — `person_name`, except that
         a viewer known only by id (`note_viewer` — it never opened a stream
-        here, e.g. an API caller) is shown by that id. Human-only: never the
-        author the model reads."""
+        here, e.g. an API caller) is "someone". Human-only: never the author
+        the model reads."""
         with self._lock:
             if person in self._viewer_names:
-                return self._viewer_names[person] or person
+                return self._viewer_names[person] or "someone"
             return self._nicknames.get(person, "?")
 
     def viewer_count(self) -> int:

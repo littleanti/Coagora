@@ -1143,8 +1143,8 @@ class TestPersonIdentity:
         assert registry.answer_confirm.call_args.kwargs["by"] == "user:ann"
 
     def test_an_api_caller_names_itself(self):
-        """스트림 없는 호출자(벤치)는 ``viewer`` 로 자기를 댄다 — 화면은 그 id 로 부르고, 모델이 읽는 저자는 이름 없는
-        호출자처럼 ``?`` 다."""
+        """스트림 없는 호출자(벤치)는 ``viewer`` 로 자기를 댄다 — 화면은 id 대신 ``someone`` 이라 부르고, 모델이 읽는
+        저자는 이름 없는 호출자처럼 ``?`` 다."""
         server, turns = _parallel()
         client = _client(server)
         r = client.post(
@@ -1158,7 +1158,7 @@ class TestPersonIdentity:
         assert turn.owner == "bench-1"
         server.add_turn(turn, opened_by=opened["message"]["id"], stop=threading.Event())
         (listed,) = client.get(f"/api/turns?token={TOKEN}").json()["turns"]
-        assert listed["label"] == "bench-1"
+        assert (listed["owner"], listed["label"]) == ("bench-1", "someone")
         bad = client.post(
             f"/api/input?token={TOKEN}",
             json={"kind": "chat", "content": "go", "viewer": "user:x"},

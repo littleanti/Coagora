@@ -1919,7 +1919,7 @@ class WebRenderer(Renderer):
     def person_label(self, owner: str) -> str:
         """턴의 소유자(사람)의 이름표 — 사람이 보는 곳(턴 카드 제목·턴 목록·🧵 잡 칩)만 쓴다. 시스템 턴은 ``system``,
         사람 주소(``user``·``user:<별명>``)는 그 별명, 사람 id(뷰어 id·접속 id)는 그 사람의 별명(`EventHub.person_label`
-        — 이름 없이 id 로만 아는 뷰어는 그 id, 모르면 ``?``)."""
+        — 이름 없이 id 로만 아는 뷰어는 ``someone``, 모르면 ``?``)."""
         if owner == SYSTEM:
             return "system"
         if owner == "user" or owner.startswith("user:"):

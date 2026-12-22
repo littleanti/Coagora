@@ -1011,11 +1011,12 @@ footer {
 /* Pending message queue (live) */
 #queue-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
 .queue-item {
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   background: var(--warn-soft-bg); border: 1px solid var(--warn-soft-border); border-radius: 6px;
   padding: 5px 10px; font-size: 13px; color: var(--warn-soft-fg);
 }
-.queue-text { flex: 1; white-space: pre-wrap; word-break: break-word; }
+/* 말의 자리가 이보다 좁아지면 뒤의 상태 글이 다음 줄로 내려간다 */
+.queue-text { flex: 1 1 12em; white-space: pre-wrap; word-break: break-word; }
 .queue-cancel {
   border: none; background: none; color: var(--warn); cursor: pointer;
   font-size: 14px; line-height: 1; padding: 2px 4px;

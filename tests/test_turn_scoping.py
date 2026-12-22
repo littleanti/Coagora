@@ -622,7 +622,7 @@ class TestWebOption:
             binding=None,
             dispatch=None,
         )
-        assert hub.person_label("deadbeef") == "deadbeef"
+        assert hub.person_label("deadbeef") == "someone"
         assert surface.person_name("deadbeef") == ""
         hub._viewer_names["deadbeef"] = "amy"
         assert surface.person_name("deadbeef") == "amy"

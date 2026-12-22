@@ -662,14 +662,15 @@ class WebServer:
 
     def presser(self, body: dict, *, required: bool = True) -> tuple[str, str]:
         """Who pressed a stop in a parallel room — ``(person, name shown)``. The
-        name is the one the room sees (`WebRenderer.person_label`), "someone" if
-        it is not known. A body that names nobody → 400, unless not
-        ``required``."""
-        person, _nickname = self.sender(*self.caller_ids(body))
+        name is their nickname; without one it is the ``viewer`` they sent (the
+        room sees who stopped a turn), else "someone". A body that names nobody
+        → 400, unless not ``required``."""
+        conn_id, viewer = self.caller_ids(body)
+        person, _nickname = self.sender(conn_id, viewer)
         if required and not person:
             raise HTTPException(status_code=400, detail=WHO_IS_STOPPING)
-        label = self.renderer.person_label(person)
-        return person, "someone" if label == "?" else label
+        name = self.renderer.hub.person_name(person)
+        return person, name if name != "?" else viewer or "someone"
 
     def enqueue(
         self,
