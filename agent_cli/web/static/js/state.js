@@ -24,6 +24,8 @@
 // idle. While set, the button shows "Stopping…" and is disabled so a
 // second click can't fire a redundant /api/stop. Reset on the next
 // worker_state event (idle = the turn ended; busy = a fresh turn).
+// In a parallel room it is the room-wide stop ("Stop everything") only —
+// stopping one turn is that turn's (`isStopping`, turns.js).
 export const session = {
   connId: null,
   workerBusy: false,

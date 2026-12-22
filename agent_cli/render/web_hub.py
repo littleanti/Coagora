@@ -131,6 +131,11 @@ class EventHub:
         # keeps their name while they reload, and a returning browser gets its
         # name back on register.
         self._viewer_names: dict[str, str] = {}
+        #: The mark of this server process, sent in ``identity`` (the server sets
+        #: it in a parallel room). A page that comes back to another mark is
+        #: talking to a restarted server: events look the same after a resume.
+        #: "" (a serial room) — the event does not carry it.
+        self.epoch = ""
         self._on_viewers_changed = on_viewers_changed
 
     # ─── 팬아웃 ───────────────────────────────────────────
@@ -246,7 +251,10 @@ class EventHub:
                 else:
                     snapshot.append(entry)
             # ``identity`` first: the client needs its conn_id before anything.
-            snapshot.insert(0, ("identity", {"conn_id": conn.id}))
+            identity = {"conn_id": conn.id}
+            if self.epoch:
+                identity["epoch"] = self.epoch
+            snapshot.insert(0, ("identity", identity))
             self._assign_nickname_locked(conn)
             # Live viewers: the JOINING conn learns the roster via its snapshot
             # (no extra queue event — keeps single-conn queue assertions

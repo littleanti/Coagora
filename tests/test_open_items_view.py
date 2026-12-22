@@ -395,4 +395,5 @@ class TestWebSource:
 
         body = js_fn_body(js_text("roster"), "qRender")
         assert body.count('el("span", ["oi-id"]') == 2  # 대기 행·영수증 행
-        assert '"⏳ [" + it.nickname + "] " + it.text' in body  # 글은 그대로
+        # 글은 그대로 — 이름만 제 방향에 가둔다
+        assert '"⏳ [", el("bdi", [], it.nickname), "] " + it.text' in body

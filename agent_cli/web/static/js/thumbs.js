@@ -194,7 +194,7 @@ function stripPlaceholders(text) {
     .replace(/\n+$/, "");
 }
 
-export function renderUserMessage(content, ts, author, hidx, media, cardKey) {
+export function renderUserMessage(content, ts, author, hidx, media, cardKey, turnId) {
   const card = el("div", ["card", "card-user"]);
   if (hidx != null) card.dataset.hidx = String(hidx);
   let body = content;
@@ -206,7 +206,7 @@ export function renderUserMessage(content, ts, author, hidx, media, cardKey) {
   if (imgs.length) body = stripPlaceholders(body);
   const bubble = elHtml("div", ["bubble"], escapeAndFormat(body));
   if (author) bubble.insertBefore(el("span", ["who"], author), bubble.firstChild);
-  if (imgs.length) bubble.appendChild(thumbStrip(imgs));
+  if (imgs.length) bubble.appendChild(thumbStrip(imgs, turnId));
   card.appendChild(bubble);
   card._md = function () {
     const lines = imgs.map(placeholderOf);
@@ -214,7 +214,8 @@ export function renderUserMessage(content, ts, author, hidx, media, cardKey) {
   };
   // main 에 두는 것을 **명시**한다 — 에이전트 채널의 사용자 입력은 여기
   // 오지 않는다 — `api/agent/<key>/input` 을 거쳐 `agent_msg` 왕래 줄로 온다.
+  // ``turnId`` — 병렬 턴의 말은 그 턴의 카드 안에 선다(두 사람의 말이 섞이지 않게).
   // ``cardKey`` — 자기 레코드를 아직 모르는 말풍선(병렬 턴)의 열쇠, `card_hidx` 가 서수로 묶는다.
-  finishCard(card, { ts: ts, task_id: MAIN.task_id, card: cardKey });
+  finishCard(card, { ts: ts, task_id: turnId || MAIN.task_id, card: cardKey });
   scheduleScroll();
 }

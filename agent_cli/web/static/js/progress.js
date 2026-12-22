@@ -3,6 +3,7 @@
 
 import { el } from "./dom.js";
 import { scheduleScroll } from "./scroll.js";
+import { es } from "./sse.js";
 import { appendToTimeline, channelOf, finishCard } from "./timeline.js";
 import { fmtTok } from "./share.js";
 
@@ -14,15 +15,23 @@ import { fmtTok } from "./share.js";
 //            마커가 scope 별 줄을 재사용하는 것과 동형)
 //   resend = 드문 전이 → 기록으로 남긴다
 //   clear  = 대기 종료 → 제자리 카드 제거
-let stallLine = null;
+// 병렬 턴 안의 호출은 스코프마다 줄 하나다(서버의 슬롯도 그렇다 — `WebRenderer.stream_stall`): 함께 도는 두 턴이
+// 한 줄을 나누면 한쪽의 끝이 아직 기다리는 다른 쪽의 줄을 거둔다. 그 밖은 방에 하나.
+const stallLines = {}; // "" (방) 또는 스코프 id → 그 줄
 function mmss(s) {
   const n = Math.max(0, Math.floor(Number(s) || 0));
   return Math.floor(n / 60) + ":" + String(n % 60).padStart(2, "0");
 }
+function dropStallLine(key) {
+  if (stallLines[key]) stallLines[key].remove();
+  delete stallLines[key];
+}
 export function renderStreamStall(d) {
+  const key = d.turn_id ? d.task_id : "";
   if (d.kind === "wait") {
+    let stallLine = stallLines[key];
     if (!stallLine || !stallLine.isConnected) {
-      stallLine = el("div", ["card", "card-sys", "stall-line"]);
+      stallLine = stallLines[key] = el("div", ["card", "card-sys", "stall-line"]);
       stallLine.appendChild(el("span", ["sys-icon"], "⏳"));
       stallLine.appendChild(el("span", ["sys-text"]));
       const bar = el("div", ["stall-bar"]);
@@ -51,8 +60,7 @@ export function renderStreamStall(d) {
     return;
   }
   // 전이·정리 — 제자리 줄을 먼저 걷는다(낡은 경과 시간을 남기지 않는다).
-  if (stallLine && stallLine.isConnected) stallLine.remove();
-  stallLine = null;
+  dropStallLine(key);
   if (d.kind === "resend") {
     const line = el("div", ["card", "card-sys", "stall-resend"]);
     line.appendChild(el("span", ["sys-icon"], "↻"));
@@ -70,6 +78,10 @@ export function renderStreamStall(d) {
     finishCard(line, d);
   }
 }
+// 다시 붙었다 — 그 사이 끝난 턴의 대기는 스냅샷에 없다. 걷어 두면 아직 기다리는 것은 뒤이은 스냅샷이 다시 세운다.
+es.addEventListener("identity", function () {
+  Object.keys(stallLines).filter(Boolean).forEach(dropStallLine);
+});
 
 // ── 생성 중 표시 (v9.4.0 ④, docs/chat-ui §2) ────────────────────
 // 스트리밍(라이브 타이핑)을 버리고 **한 줄**만 남긴다:
@@ -85,27 +97,37 @@ export function renderStreamStall(d) {
 //
 // `channel -> {el, body, think, retry}`. 귀속은 `channelOf(task_id)` —
 // 카드가 쓰는 그 함수라 필터와 어긋날 수 없다.
+//
+// main 의 병렬 턴은 턴마다 하나이고 그 턴의 카드 안에 선다 — 함께 도는 두 턴이 한 줄을 나누면 숫자가 서로를
+// 덮는다. 그 턴에서 연 스킬의 것도 그 턴의 줄, 에이전트의 것은 종전대로 자기 채널의 줄이다.
 const genByCh = {};
+function genPlace(d) {
+  const channel = channelOf(d.task_id || "");
+  const turn = channel === "main" ? d.turn_id || "" : "";
+  return { key: turn || channel, turn: turn, channel: channel };
+}
 // 📐 문법 제약이 실리는 세션인가 — 생성 중 줄이 읽는다(sticky knob:grammar).
 export const GRAMMAR = { active: false };
 // fmtTok 은 헤더 토큰바가 이미 가진 것을 쓴다 (같은 IIFE — 중복 선언 금지).
 
-export function genSlot(channel) {
-  let g = genByCh[channel];
+/** 이벤트 `d` 가 속한 생성 중 줄의 자리(없으면 만든다). */
+export function genSlot(d) {
+  const key = genPlace(d).key;
+  let g = genByCh[key];
   if (!g) {
     const node = el("div", ["gen"]);
     node.appendChild(el("span", ["gen-pulse"]));
     node.appendChild(el("span", ["gen-label"], "Generating"));
     node.appendChild(el("span", ["gen-tok"]));
-    g = genByCh[channel] = { el: node, body: 0, think: 0, tool: 0, retry: 0 };
+    g = genByCh[key] = { el: node, body: 0, think: 0, tool: 0, retry: 0 };
   }
   return g;
 }
 
-/** `taskId` 가 속한 채널의 생성 중 줄을 갱신한다(없으면 만든다). */
-export function showGenerating(taskId) {
-  const channel = channelOf(taskId || "");
-  const g = genSlot(channel);
+/** 이벤트 `d` 가 속한 생성 중 줄을 갱신한다(없으면 만든다). */
+export function showGenerating(d) {
+  const place = genPlace(d);
+  const g = genSlot(d);
   const parts = [];
   // v10.70.0: 앞 숫자는 세 채널(본문·🧠 사고·🔧 호출 조각)의 합 — "생성 중" 의
   // 크기. 내역은 0 이 아닌 사고·호출만. 아이콘은 노브 칩(🧠)과 같다.
@@ -122,18 +144,23 @@ export function showGenerating(taskId) {
   if (GRAMMAR.active) parts.push("· 📐");
   g.el.querySelector(".gen-tok").textContent = parts.join(" ");
   // 매번 다시 붙인다 = **맨 아래로 이동**(appendChild 는 기존 노드를 옮긴다).
-  // 진행 표시는 그 채널의 마지막 줄이어야 한다. taskId 를 비워 넘기는 이유:
-  // delegate/skill 스코프의 접히는 카드 **안**으로 들어가면 접었을 때 사라져
-  // "멈춘 것처럼" 보인다 — 귀속은 채널로 직접 지정한다.
-  appendToTimeline(g.el, "", channel);
+  // 진행 표시는 그 채널(병렬 턴이면 그 턴)의 마지막 줄이어야 한다. 스코프 id 를 넘기지 않는
+  // 이유: delegate/skill 스코프의 접히는 카드 **안**으로 들어가면 접었을 때 사라져
+  // "멈춘 것처럼" 보인다 — 귀속은 채널·턴으로 직접 지정한다.
+  appendToTimeline(g.el, place.turn, place.channel);
   scheduleScroll();
 }
 
-/** 그 채널의 생성 중 줄을 거둔다. 다른 채널은 건드리지 않는다. */
-export function hideGenerating(taskId) {
-  const channel = channelOf(taskId || "");
-  const g = genByCh[channel];
+/** 이벤트 `d` 가 속한 생성 중 줄을 거둔다. 다른 채널·다른 턴은 건드리지 않는다. */
+export function hideGenerating(d) {
+  const key = genPlace(d).key;
+  const g = genByCh[key];
   if (!g) return;
   g.el.remove();
-  delete genByCh[channel];
+  delete genByCh[key];
 }
+// 턴이 닫혔다 — 응답을 맺지 못하고 끝난 턴(정지·오류, 끊긴 사이의 끝)의 줄이 남지 않게.
+es.addEventListener("scope_end", function (e) {
+  const d = JSON.parse(e.data);
+  if (d.kind === "turn") hideGenerating(d);
+});

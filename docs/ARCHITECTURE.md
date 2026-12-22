@@ -325,13 +325,15 @@ agent_cli/
             ├── state.js         여러 모듈이 대입하는 세션 전역 상태 `session`
             ├── markdown.js      HTML 이스케이프·최소 마크다운·diff 색칠·`mediaUrl`·`humanSize` (순수 모듈)
             ├── scroll.js        따라가기 — 자동 스크롤·새 줄 점프 버튼
-            ├── sse.js           `EventSource` 하나(`es`)와 연결 상태, 클립보드 helper
+            ├── viewer.js        이 브라우저의 사람 id `viewerId` 와 localStorage 의 안전한 읽기·쓰기
+            ├── sse.js           `EventSource` 하나(`es`)와 연결 상태, 다시 붙은 스트림에서 아는 이벤트 거르기(병렬 방), 클립보드 helper
             ├── copy.js          카드·타임라인 마크다운 복사
             ├── attach.js        📎 매체 첨부(버튼·붙여넣기·끌어놓기)·업로드 칩·종류별 능력(`mediaSupport`)
             ├── send.js          보내기 한 번(`sendOnce` — 응답·오류·상한, 사유 읽기)
             ├── ledger.js        📋 열린 항목 띠
             ├── stuck.js         🔁 제자리 고리 띠
             ├── jobs.js          🧵 백그라운드 작업 칩과 ■ 멈춤
+            ├── turns.js         병렬 방의 턴 화면 — 활성 턴 칩, 턴 목록, 턴마다의 Stop(목록·카드 머리), 카드 발치의 ⏳/🔁, 사람마다의 레인 색
             ├── changes.js       Changes 패널과 입구(📁 배지·main 의 마지막 complete 카드 줄)·📁 트리 행 표시(workspace.js 행의 data-rel·data-type, DOM 으로만) — 스냅샷 기준점 ↔ 지금 디스크의 바뀐 파일
             ├── channels.js      채널·트레이 상태, 채널 필터·점프 — 순환 묶음의 진입점
             ├── timeline.js      카드 시각, 접히는 그룹, 타임라인 추가, `scope_*` 배선
@@ -546,7 +548,8 @@ web 의 Stop 은 `POST /api/stop` → `WebServer.trigger_stop()` → 펌프 표�
 (범위 `all`)은 세우기 전에 그 이벤트를 `AgentRegistry.quiet_stops`(약한 참조 집합)에 넣는다 — 그 플래그(병렬 턴이면 그 플래그를 부모로 둔
 턴의 `LinkedStop`)로 멈춘 런의 정지 회신은 받는 쪽을 깨우지 않는다(`agent_stop.stopped_quietly`, 런 끝 정리가 그 런의 플래그로 묻는다).
 다음 런·턴은 새 플래그로 돌아 조용하지 않다. 병렬 턴 하나의 정지는 `POST /api/turn/{id}/stop` → `WebServer.stop_turn` 이 그 턴의
-`LinkedStop` 자신을 세운다(방의 플래그는 그대로).
+`LinkedStop` 자신을 세운다(방의 플래그는 그대로). 병렬 방에서 범위 `main` 은 부른 사람의 턴만 그렇게 멈추고(`stop_own_turn`), 방의
+플래그를 세우는 것은 `all` 뿐이다.
 `_on_interrupt` 는 `{role: user, tool: "interrupt", content: INTERRUPT_NOTICE}` 관찰 레코드를 남긴다.
 
 #### 저장과 표현
@@ -1364,12 +1367,28 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
   `MainInput` 의 알림(넣기·꺼내기·취소·턴 열기·닫기), 메일은 레지스트리의 알림(`AgentRegistry.on_pending_change` — 메일이 서거나
   흡수·회수될 때). 그래서 상한이 찬 동안 선 보고·메일도 곧바로 `pending_turns` 에 든다.
 - 턴의 화면: 턴마다 `WebSurface.turn_began` 이 그 턴을 서버의 턴 표(`WebServer.add_turn` — 턴·그 턴을 연 말의 id·그 턴의 정지; `GET
-  /api/turns` 가 읽고 `POST /api/turn/{id}/stop` 이 세운다, 직렬은 둘 다 409)에 건 뒤 그 턴 스레드의 렌더러 스코프(`kind="turn"`, 이름표
+  /api/turns` 가 읽고 `POST /api/turn/{id}/stop` 이 멈춘다, 직렬은 둘 다 409)에 건 뒤 그 턴 스레드의 렌더러 스코프(`kind="turn"`, 이름표
   `main · t-N · <사람>`)를 열고, `turn_ended` 는 턴 표에서 먼저 뺀 뒤 스코프를 닫는다. 확인 카드(`WebRenderer.open_confirms`)는 묻는 턴의
   이름표를 받는다. 렌더러는 턴 스코프의 사슬 안에서 난 이벤트에 `turn_id` 를 단다(`_shape` — 스코프 사슬을 거슬러 `kind="turn"` 을 찾는다;
   직렬에는 턴 스코프가 없다). 스티키(`set_sticky`)는 달지 않는다 — 방의 상태라 늦게 붙은 화면의 스냅샷과 라이브가 같아야 한다. ⏳·🔁 띠(`wait_in_place`·`stale_loop`)는 턴 자신의 루프(스레드의 가장 안쪽 스코프가 턴)이면
   `<이름>:<턴>` 스티키와 `turn_id` 를 실은 같은 이벤트로 내고(status.json 은 방의 것만), 턴이 닫히면 `WebRenderer.turn_closed` 가 거둔다.
+  스트림 무진전 줄(`stream_stall`)은 턴 안의 호출이면 스코프마다 `stream_stall:<스코프>` 스티키이고, 턴이 닫힐 때 남은 것도 `turn_closed` 가 거둔다.
   🧵 잡의 주인이 사람의 일(`main:<사람>`)이면 `jobs_changed` 가 `owner_label`(`WebRenderer.person_label`)을 단다.
+- 멈춘 사람: 정지를 누른 사람(`WebServer.presser` — 본문의 `conn_id`·`viewer`)의 이름을 서버의 턴 표가 든다. 적기와 플래그 세우기는 한
+  락 안이고 이미 멈추던 턴에는 적지 않아, 먼저 누른 사람이 남는다. 새로 적으면 `turn_stopping` 을 내어 화면들이 턴 목록을 다시 가져온다.
+  정지가 그 턴의 일을 끊었는지는 일의 결과(`ToolResult.stopped`)가 말한다 — 런이면 `WebSurface.run_ended`, 명령이면
+  `WebDispatchOutput` 이 `WebRenderer.turn_work_ended` 에 알린다. 끊긴 턴의 `scope_end` 만 `stopped_by` 를 싣는다. 그 이벤트는 재접속 버퍼와
+  사이드카 `scopes.jsonl` 에 들어, 다시 붙은 화면과 재개한 방의 카드에도 이름이 있다. "Stop everything" 의 이름은 방의 플래그와 함께 산다
+  (`_flag_set_by`) — 방이 새 플래그를 건 뒤에야 턴 표에 걸린 턴도 자기를 멈춘 플래그(`LinkedStop.parent`)에서 그 이름을 읽는다.
+- 레인: 사람마다 번호 하나(`WebRenderer.lane_of` — 처음 물은 차례)를 턴의 `scope_start` 와 턴 목록의 줄이 `lane` 으로 싣고, 화면은 그것으로
+  색을 고른다. 이름은 바뀌고 겹치므로 쓰지 않고, 카드에 사람의 id 도 싣지 않는다. 재개한 방은 되살린 카드들의 번호 다음부터 센다.
+- 사람의 id(viewer)는 브라우저가 만들어(`viewer.js`) 스트림·입력·정지에 싣는 주장이다 — 서버는 모양만 본다(`person_id_refusal`). 신뢰된 방의
+  모델이고 보안 경계가 아니다.
+- 화면(`turns.js`)은 `worker_state` 에 턴의 수가 있을 때만 산다. 목록의 출처는 `GET /api/turns` 하나이고, 턴이 열리고 닫힐 때·수나 이름이
+  바뀔 때·정지가 눌릴 때·다시 붙을 때 가져온다(한 번에 하나). 다시 붙은 스트림의 스냅샷에서 이미 그린 이벤트는 `sse.js` 가 걸러 낸다 —
+  이름·서버 시각·길이로 알아본다. 이어 붙일 수 없으면 — 서버가 다시 떴거나(`identity` 의 `epoch` — 병렬 방의 서버가 프로세스마다 만드는
+  `EventHub.epoch` — 이 바뀌었다) 아는 것이 하나도 없으면(버퍼가 다 밀렸다) — 페이지를 새로 연다(그 앞의 `agentcli:reopen` 에 `input.js` 가 쓰던 글과 그
+  글을 받을 창을 `sessionStorage` 로 건넨다).
 - 레코드보다 먼저 그리는 카드의 서수: 카드가 가리킬 레코드는 `ContextManager.card_ordinal()` 이 정한다 — 턴 구간 밖(직렬)은
   `next_ordinal`, 병렬 턴 안은 그 사이 다른 턴이 기록할 수 있어 None 이고 렌더러에 그 턴의 레코드를 기다린다고 알린다
   (`card_awaits_record(턴)` — 다음 카드 이벤트가 `hidx` 대신 열쇠 `card` 를 싣는다). 그 턴의 칸이 다음 레코드를 붙이면 `add` 가
@@ -1383,7 +1402,7 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
   회신이 닿을 때 닫히고, 턴이 닫혀도 열려 있으며 그 동안 창구가 그 턴의 소유자를 기억한다. 그래서 화면의 장부 사본(`Ledger.snapshot` →
   `QuestionPort.awaited_on_screen` → `AgentRegistry.person_awaited_replies`)은 그 사람의 턴들이 기다리는 것 전부를 싣고, 모델의 꼬리
   (`awaited`)는 그 턴의 것이다. 띠와 `worker_state` 는 턴들이 저마다 내므로 뜨고 내는 일이 한 걸음이다(아래 "읽기와 내기가 한 걸음").
-  `/api/stop` 은 방의 정지라 모든 턴을 멈춘다.
+  `/api/stop` 의 `all` 은 방의 정지라 모든 턴을 멈춘다.
 - `--base-path <prefix>`: 프런트 URL 이 전부 상대 경로이고 `index` 가 `<base href="<prefix>/">` 를 넣어, 리버스 프록시의 경로 접두 밑에서 돈다.
 - 세션별 `web.json`(주소·토큰·pid, 있으면 title·endpoint)과 `status.json` 을 `instance_file.py` 가 쓴다 — 바깥 오케스트레이터(보드)가 읽는다. `--idle-timeout` 이면 `web/idle.py` 가 스스로 끝낸다.
 - 프런트(`web/static/`)는 빌드 없는 ES 모듈이다(docs/web-modules/DESIGN.md). 요소는 `dom.js` 의 `el(tag, classes, text)`(세 번째 인자는 textContent)로 만들고,

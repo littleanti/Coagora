@@ -112,10 +112,13 @@ if ($badge && $drawer) {
     $badge.textContent = n ? String(n) : "";
     $badge.title = n ? tip(n) : "";
   }
-  // main 채널의 가장 최근 최종답 카드(cards.js 가 그린 것, 루트 직계 — 에이전트 채널의
-  // 런 블록이나 서브에이전트 묶음 안의 것은 아니다)
+  // main 채널의 가장 최근 최종답 카드(cards.js 가 그린 것, 루트 직계이거나 병렬 턴 카드의 직계 —
+  // 에이전트 채널의 런 블록이나 서브에이전트 묶음 안의 것은 아니다)
   function lastMainFinal() {
-    const fins = $messages.querySelectorAll(':scope > .card-assistant[data-ch="main"] > .final');
+    const fins = $messages.querySelectorAll(
+      ':scope > .card-assistant[data-ch="main"] > .final, ' +
+      ':scope > .card-task-group[data-kind="turn"] > .task-body > .card-assistant > .final'
+    );
     return fins.length ? fins[fins.length - 1].parentNode : null;
   }
   function placeLine() {
@@ -515,7 +518,8 @@ if ($badge && $drawer) {
       if ($filesDrawer.getAttribute("aria-hidden") === "false") recountSoon();
     }).observe($filesDrawer, { attributes: true, attributeFilter: ["aria-hidden"] });
   }
-  // 새 main 최종답 카드가 그려지면 줄을 그리로 — 직계 자식 추가만 본다(subtree 아님)
+  // 새 main 최종답 카드가 그려지면 줄을 그리로 — 직계 자식 추가만 본다(subtree 아님).
+  // 병렬 턴 카드 안의 답은 곧 오는 그 턴의 `scope_end` 가 다시 세며 옮긴다
   new MutationObserver(function (records) {
     if (!count()) return;
     const hit = records.some(function (r) {

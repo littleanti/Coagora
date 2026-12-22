@@ -4,7 +4,7 @@
 import { $tokenUsage, el } from "./dom.js";
 import { copyToClipboard, es } from "./sse.js";
 import { ovOnConfirms, ovOnQuestions, ovOnRoster } from "./channels.js";
-import { channelOf, finishCard, MAIN } from "./timeline.js";
+import { finishCard, MAIN } from "./timeline.js";
 import {
   ctxApplyView,
   ctxViewKey,
@@ -148,8 +148,8 @@ es.addEventListener("thinking_tick", function (e) {
   // v9.4.0 ④: 생성 중 줄에도 싣는다. 사고만 하고 본문이 아직 없는 구간
   // (러너웨이가 정확히 그 모양이다)에서도 살아있음이 보여야 한다 —
   // 헤더 배지만 갱신하면 대화 쪽은 조용해 멎은 것처럼 읽힌다.
-  genSlot(channelOf(d.task_id || "")).think = d.tokens;
-  showGenerating(d.task_id);
+  genSlot(d).think = d.tokens;
+  showGenerating(d);
 });
 
 es.addEventListener("directives_changed", function () {
@@ -194,7 +194,7 @@ es.addEventListener("token_usage", function (e) {
 
 es.addEventListener("user_message", function (e) {
   const d = JSON.parse(e.data);
-  renderUserMessage(d.content, d.ts, d.author || "", d.hidx, d.media, d.card);
+  renderUserMessage(d.content, d.ts, d.author || "", d.hidx, d.media, d.card, d.turn_id);
   // ``author`` (a user's nickname) puts the message on the swimlane's
   // multiplexed user lane; author-less messages (🤝 starter) are card-only.
   qOnUserMsg(d); // 큐: 이 메시지가 큐서 주입된 것이면 ✓ 영수증
@@ -202,7 +202,7 @@ es.addEventListener("user_message", function (e) {
 
 es.addEventListener("assistant_turn", function (e) {
   const d = JSON.parse(e.data);
-  hideGenerating(d.task_id);
+  hideGenerating(d);
   renderAssistantTurn(d);
 });
 
@@ -213,8 +213,8 @@ es.addEventListener("assistant_turn", function (e) {
 // 재시도를 다 쓰면 하드페일이 `turn_error` 로 **영속** 표면에 남는다.
 es.addEventListener("retry_tick", function (e) {
   const d = JSON.parse(e.data || "{}");
-  genSlot(channelOf(d.task_id || "")).retry += 1;
-  showGenerating(d.task_id);
+  genSlot(d).retry += 1;
+  showGenerating(d);
 });
 
 es.addEventListener("observation", function (e) {
@@ -302,18 +302,18 @@ es.addEventListener("transcript_truncated", function (e) {
 // 본문·사고 tick — 토큰 수만 온다(텍스트 없음).
 es.addEventListener("stream_tick", function (e) {
   const d = JSON.parse(e.data) || {};
-  genSlot(channelOf(d.task_id || "")).body = d.tokens || 0;
-  showGenerating(d.task_id);
+  genSlot(d).body = d.tokens || 0;
+  showGenerating(d);
 });
 
 es.addEventListener("tool_tick", function (e) {
   // v10.70.0: 서버가 구조로 보내는 호출 조각(native_fc) — 긴 python 호출을 쓰는
   // 동안 본문·사고가 0 이라 멈춘 듯 보이던 구간을 메운다.
   const d = JSON.parse(e.data) || {};
-  genSlot(channelOf(d.task_id || "")).tool = d.tokens || 0;
-  showGenerating(d.task_id);
+  genSlot(d).tool = d.tokens || 0;
+  showGenerating(d);
 });
 
 es.addEventListener("stream_end", function (e) {
-  hideGenerating((JSON.parse(e.data || "{}") || {}).task_id);
+  hideGenerating(JSON.parse(e.data || "{}") || {});
 });

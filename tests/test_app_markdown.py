@@ -49,6 +49,8 @@ HARNESS_IMPORTS = {
     ),
     "cards": ("obsSummary",),
     "state": ("session",),
+    "sse": ("es",),
+    "turns": ("laneColor",),
     "share": ("usageLine", "usageTooltip"),
     "channels": (
         "ovAgentIcon",
@@ -89,29 +91,32 @@ globalThis.window = {
 };
 // boot.js 가 주소창의 ?token= 을 history.replaceState 로 걷는다.
 globalThis.history = { replaceState: function () {} };
-globalThis.document = {
+// 이름마다 리스너를 모으는 이벤트 대상 — 브라우저처럼 건 차례로 부르고 ``stopImmediatePropagation`` 에 멎는다.
+function _target(self) {
+  self.on = {};
+  self.addEventListener = function (name, f) { (self.on[name] = self.on[name] || []).push(f); };
+  self.dispatchEvent = function (e) {
+    let stopped = false;
+    const ev = { type: e.type, data: e.data, detail: e.detail, stopImmediatePropagation: function () { stopped = true; } };
+    (self.on[e.type] || []).forEach(function (f) { if (!stopped) f(ev); });
+  };
+  return self;
+}
+globalThis.document = _target({
   getElementById: function () { return _stubEl(); },
   createElement: function () { return _stubEl(); },
   body: _stubEl(),
-  // v10.119.0: channels.js 가 `agentcli:jump`(📋 띠의 점프)를 document 에서 듣는다.
-  addEventListener: function () {},
-};
-// SSE 리스너는 이름마다 모은다 — 하니스가 ``__sse.fire(name, data)`` 로 서버 이벤트를 흘린다.
+});
+// 하니스가 ``__sse.fire(name, data)`` 로 서버 이벤트를 흘린다. ``__sse.url`` 은 연 스트림의 주소.
 globalThis.__sse = {
-  on: {},
   fire: function (name, data) {
-    (this.on[name] || []).forEach(function (f) { f({ data: JSON.stringify(data) }); });
+    this.source.dispatchEvent({ type: name, data: JSON.stringify(data) });
   },
 };
-globalThis.EventSource = function () {
-  return new Proxy(_stubEl(), {
-    get: function (t, k) {
-      if (k === "addEventListener") {
-        return function (name, f) { (globalThis.__sse.on[name] = globalThis.__sse.on[name] || []).push(f); };
-      }
-      return t[k];
-    },
-  });
+globalThis.EventSource = function (url) {
+  globalThis.__sse.url = url;
+  globalThis.__sse.source = _target(this);
+  this.close = function () { globalThis.__sse.fire = function () {}; };  // 닫은 뒤에는 아무것도 오지 않는다
 };
 // v9.26.0 따라가기가 로드 시 붙이는 관찰자 — 여기선 아무것도 안 본다.
 globalThis.MutationObserver = function () { return { observe: function () {} }; };
@@ -436,9 +441,9 @@ def test_harness_does_not_pass_the_script_as_an_argv_string():
 
 
 class TestStopRequestedAndWorkerState:
-    """``worker_state`` 와 "Stopping…"(``session.stopRequested``, input.js) — 바쁨이 바뀌면 끝난다(한가 = 멈추던 턴이
-    끝났다, 한가 → 바쁨 = 새 턴). 병렬 턴(+pt.15)은 바쁜 동안 턴 수만 바뀐 ``worker_state`` 도 보낸다 — 그것은
-    "Stopping…" 을 풀지 않는다. 직렬 이벤트에는 턴 수가 없고 예전처럼 매번 푼다."""
+    """``worker_state`` 와 방 전체의 "Stopping…"(``session.stopRequested``, input.js) — 한가해지면 끝나고(멈추던 턴이
+    끝났다), 그 사이 새 턴이 열려도 끝난다(연 턴의 수 ``opened_turns`` 가 늘었다). 병렬 턴은 바쁜 동안 턴 수만 바뀐
+    ``worker_state`` 도 보낸다 — 그것은 "Stopping…" 을 풀지 않는다. 직렬 이벤트에는 턴 수가 없고 예전처럼 매번 푼다."""
 
     @staticmethod
     def _stopping_after(steps: list) -> list:
@@ -456,27 +461,33 @@ class TestStopRequestedAndWorkerState:
             _run_node_harness(_harness_import("state", "session") + body, dom_stub=True)
         )
 
-    def test_a_count_only_update_keeps_stopping_until_the_room_is_idle(self):
-        def busy(active, pending):
-            return {"busy": True, "active_turns": active, "pending_turns": pending}
+    @staticmethod
+    def _room(active: int, pending: int, opened: int) -> dict:
+        return {
+            "busy": active > 0,
+            "active_turns": active,
+            "pending_turns": pending,
+            "opened_turns": opened,
+        }
 
+    def test_a_count_only_update_keeps_stopping_until_the_room_is_idle(self):
         assert self._stopping_after(
             [
-                [busy(2, 0), False],
-                [busy(2, 1), True],  # Stop, 그리고 누가 줄을 섰다
-                [busy(1, 1), False],  # 멈춘 턴 하나가 닫혔다
-                [{"busy": False, "active_turns": 0, "pending_turns": 1}, False],
+                [self._room(2, 0, 2), False],
+                [self._room(2, 1, 2), True],  # Stop, 그리고 누가 줄을 섰다
+                [self._room(1, 1, 2), False],  # 멈춘 턴 하나가 닫혔다
+                [self._room(0, 1, 2), False],
             ]
         ) == [False, True, True, False]
 
     def test_a_fresh_turn_ends_it(self):
-        """새 턴이 열리면(한가 → 바쁨, 또는 열린 턴이 하나 늘었다) 정지는 그 턴에 다시 걸 수 있다."""
+        """새 턴이 열리면 정지는 그 턴에 다시 걸 수 있다 — 멈춘 턴이 닫히며 열려 열린 수가 1 → 1 이어도."""
         assert self._stopping_after(
             [
-                [{"busy": False, "active_turns": 0, "pending_turns": 0}, False],
-                [{"busy": True, "active_turns": 1, "pending_turns": 0}, True],
-                [{"busy": True, "active_turns": 1, "pending_turns": 1}, True],
-                [{"busy": True, "active_turns": 2, "pending_turns": 0}, False],
+                [self._room(0, 0, 0), False],
+                [self._room(1, 0, 1), True],
+                [self._room(1, 1, 1), True],
+                [self._room(1, 0, 2), False],
             ]
         ) == [False, False, True, False]
 
@@ -484,6 +495,172 @@ class TestStopRequestedAndWorkerState:
         assert self._stopping_after(
             [[{"busy": True}, True], [{"busy": True}, True], [{"busy": False}, True]]
         ) == [False, False, False]
+
+
+class TestViewerId:
+    """viewer.js — 이 브라우저의 사람 id. 만든 것도 저장된 것도 언제나 서버가 받는 모양이다."""
+
+    _KEY = "agentcli_viewer"
+
+    def _load(self, stored: str | None, *, blocked: bool = False) -> dict:
+        """``stored`` 가 든 localStorage(``blocked`` 면 막힌 것)로 viewer.js 를 연다 — ``{id, kept}``. ``crypto`` 는
+        평문 http 의 것이다(``getRandomValues`` 뿐, ``randomUUID`` 없음)."""
+        body = (
+            f"const store = new Map({json.dumps([[self._KEY, stored]] if stored is not None else [])});\n"
+            "const real = globalThis.crypto;\n"
+            "Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues: (a) => real.getRandomValues(a) } });\n"
+            "Object.defineProperty(globalThis, 'localStorage', { get() {\n"
+            f"  if ({json.dumps(blocked)}) throw new Error('blocked');\n"
+            "  return { getItem: (k) => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, v) };\n"
+            "} });\n"
+            f"const m = await import({json.dumps(_module_url('viewer'))});\n"
+            f"process.stdout.write(JSON.stringify({{ id: m.viewerId, kept: store.get({json.dumps(self._KEY)}) ?? null }}));\n"
+        )
+        return json.loads(_run_node_harness(body))
+
+    def test_a_new_browser_gets_an_id_the_server_takes_and_keeps_it(self):
+        from agent_cli.main_input import person_id_refusal
+
+        first, second = self._load(None), self._load(None)
+        for made in (first, second):
+            assert person_id_refusal(made["id"]) == ""
+            assert made["kept"] == made["id"]
+        assert first["id"] != second["id"]
+        assert self._load(first["id"]) == first  # 다음에도 그 사람이다
+
+    @pytest.mark.parametrize(
+        "stored",
+        ["", "system", "user", "t-3", "u-1-x", "-v", "a b", "<b>", "v" + "0" * 80],
+    )
+    def test_a_stored_value_the_server_may_refuse_is_replaced(self, stored):
+        from agent_cli.main_input import person_id_refusal
+
+        got = self._load(stored)
+        assert got["id"] != stored and got["kept"] == got["id"]
+        assert person_id_refusal(got["id"]) == ""
+
+    def test_a_blocked_storage_still_names_the_browser(self):
+        from agent_cli.main_input import person_id_refusal
+
+        got = self._load(None, blocked=True)
+        assert person_id_refusal(got["id"]) == "" and got["kept"] is None
+
+
+def test_there_are_six_lane_colours():
+    """일곱 번째 사람부터 되풀이된다 — 색 없는 사람은 없고, 번호가 없는 시스템 턴만 색이 없다."""
+    out = _run_node_harness(
+        _harness_import("turns", "laneColor")
+        + "process.stdout.write(JSON.stringify([0, 5, 6, 13, undefined].map(laneColor)));\n",
+        dom_stub=True,
+    )
+    assert json.loads(out) == ["0", "5", "0", "1", ""]
+
+
+class TestReattachedStream:
+    """끊겼다 다시 붙은 스트림(sse.js 의 문지기) — 병렬 방에서는 새 스냅샷 가운데 이미 받은 이벤트를 어느 리스너에도 넘기지
+    않는다. 직렬 방은 거르지 않는다."""
+
+    _ROOM = ("worker_state", {"busy": True, "active_turns": 1, "ts": 0.5})
+
+    def _heard(self, *streams: list, epochs: tuple = ()) -> dict:
+        """접속마다 이벤트를 흘린다 — ``probe`` 리스너가 들은 ``n`` 들과 새로고침한 횟수. ``epochs`` 는 접속마다 서버의
+        표식(없으면 싣지 않는다 — 직렬 방)."""
+        ids = [{"conn_id": "c"} | ({"epoch": e} if e else {}) for e in epochs]
+        ids += [{"conn_id": "c"}] * (len(streams) - len(ids))
+        body = (
+            "const heard = [];\n"
+            "let reloads = 0;\n"
+            "window.location.reload = () => { reloads += 1; };\n"
+            "es.addEventListener('probe', (e) => heard.push(JSON.parse(e.data).n));\n"
+            "es.addEventListener('probe_tick', (e) => heard.push(JSON.parse(e.data).n));\n"
+            f"for (const [id, events] of {json.dumps(list(zip(ids, streams)))}) {{\n"
+            "  globalThis.__sse.fire('identity', id);\n"
+            "  for (const [name, d] of events) globalThis.__sse.fire(name, d);\n"
+            "}\n"
+            "process.stdout.write(JSON.stringify({ heard, reloads }));\n"
+        )
+        return json.loads(
+            _run_node_harness(_harness_import("sse", "es") + body, dom_stub=True)
+        )
+
+    @staticmethod
+    def _probe(n: int, ts: float | None = None) -> tuple:
+        return ("probe", {"n": n} if ts is None else {"n": n, "ts": ts})
+
+    def test_known_events_are_dropped_and_missed_ones_are_drawn(self):
+        p, end = self._probe, ("snapshot_end", {})
+        out = self._heard(
+            [p(1, 1.0), self._ROOM, end, p(2, 2.0), p(3, 2.0)],
+            # 끊긴 사이에 4 — 스티키(5 — 서버 시각 없음)는 지금 상태라 늘 온다
+            [
+                p(1, 1.0),
+                p(2, 2.0),
+                p(3, 2.0),
+                p(4, 3.0),
+                p(5),
+                self._ROOM,
+                end,
+                p(6, 9),
+            ],
+            [p(4, 3.0), p(5), self._ROOM, end],
+        )
+        assert out == {"heard": [1, 2, 3, 4, 5, 6, 5], "reloads": 0}
+
+    def test_equal_looking_live_events_are_all_drawn(self):
+        """이름·시각·길이가 같은 이벤트 둘 — 거르는 것은 다시 붙은 스냅샷뿐이다."""
+        p = self._probe
+        out = self._heard(
+            [p(1, 1.0), p(1, 1.0), self._ROOM, ("snapshot_end", {}), p(1, 1.0)]
+        )
+        assert out["heard"] == [1, 1, 1]
+
+    def test_a_snapshot_it_cannot_join_reloads_the_page(self):
+        """아는 이벤트가 하나도 없다 — 끊긴 사이 버퍼가 다 밀렸다. 이어 붙이지 않고 새로 연다."""
+        p, end = self._probe, ("snapshot_end", {})
+        first = [p(1, 1.0), self._ROOM, end]
+        assert self._heard(first, [p(8, 8.0), p(9, 9.0), end])["reloads"] == 1
+        assert (
+            self._heard(first, [p(5), end])["reloads"] == 0
+        )  # 스티키뿐 — 새 것이 없다
+        # 그린 것이 아직 없었다 — 잃을 것도 겹칠 것도 없으니 그대로 이어 그린다
+        nothing = [("worker_state", {"busy": False, "active_turns": 0}), end]
+        out = self._heard(nothing, [p(8, 8.0), end])
+        assert out == {"heard": [8], "reloads": 0}
+        assert self._heard([p(8, 8.0), self._ROOM, end])["reloads"] == 0  # 처음 연 것
+
+    def test_another_server_process_reloads_the_page(self):
+        """재생된 것이 다 아는 이벤트여도 표식이 다르면 다른 프로세스다 — 직렬로 다시 떴거나, 직렬이다가 병렬로 뜬 것도."""
+        known = [self._probe(1, 1.0), self._ROOM, ("snapshot_end", {})]
+        serial = [("worker_state", {"busy": False, "ts": 0.5}), ("snapshot_end", {})]
+        for streams, epochs, reloads in (
+            ((known, known), ("a", "a"), 0),
+            ((known, known), ("a", "b"), 1),
+            ((known, serial), ("a", ""), 1),
+            ((serial, known), ("", "a"), 1),
+            ((serial, serial), ("", ""), 0),
+        ):
+            assert self._heard(*streams, epochs=epochs)["reloads"] == reloads
+        # 다른 프로세스의 스냅샷은 옛 화면에 하나도 그리지 않는다
+        news = [self._probe(2, 2.0), self._ROOM, ("snapshot_end", {})]
+        assert self._heard(known, news, epochs=("a", "b"))["heard"] == [1]
+
+    def test_ticks_are_never_remembered(self):
+        """진행 틱은 재생되지 않는다 — 적지 않는다(탭을 오래 열어 두면 끝없이 는다). 다시 온 것은 새 것이다."""
+        tick = ("probe_tick", {"n": 7, "ts": 1.0})
+        out = self._heard([self._ROOM, tick, ("snapshot_end", {})], [tick])
+        assert out["heard"] == [7, 7]
+
+    def test_a_serial_room_draws_every_snapshot(self):
+        p, serial = self._probe, ("worker_state", {"busy": False, "ts": 0.5})
+        first = [p(1, 1.0), serial, ("snapshot_end", {})]
+        out = self._heard(first, first, [p(8, 8.0), ("snapshot_end", {})])
+        assert out == {"heard": [1, 1, 8], "reloads": 0}
+
+    def test_the_stream_names_the_browser(self):
+        out = _run_node_harness(
+            "process.stdout.write(globalThis.__sse.url);\n", dom_stub=True
+        )
+        assert re.fullmatch(r"api/stream\?viewer=v[0-9a-f]{32}", out)
 
 
 class TestObsSummaryAbsorbedRequest:
@@ -694,6 +871,7 @@ _FAKE_DOM = (
     "      toggle: (c, on) => { if (on === undefined ? !cls.has(c) : on) cls.add(c); else cls.delete(c); },\n"
     "      contains: (c) => cls.has(c) },\n"
     "    appendChild(c) { this.children.push(c); return c; },\n"
+    "    append(...cs) { cs.forEach((c) => { this.textContent += c.textContent ?? c; }); },\n"
     "    insertBefore: noop, removeChild: noop, remove: noop, insertAdjacentElement: noop,\n"
     "    addEventListener: noop, setAttribute: noop,\n"
     "    querySelector: () => fakeEl(), querySelectorAll: () => [],\n"
@@ -805,12 +983,18 @@ class TestTheQueueGrace:
             f"globalThis.__sse.fire('queue', {{ pending: {json.dumps(pending)} }});\n"
             "const first = rows();\n"
             "made.length = 0;\n"
-            "mono += 1520; wall -= 1600;\n"  # 유예가 지났고, 그 사이 벽시계가 1.6 초 뒤로 갔다
-            "timers.filter(([, ms]) => ms >= 1500).forEach(([fn]) => fn());\n"
-            "process.stdout.write(JSON.stringify({ first, after: rows() }));\n"
+            # 유예 중에 온 다음 queue 이벤트 — 유예를 처음부터 다시 재지 않는다: 줄은 처음 일정대로 선다
+            "mono += 1000;\n"
+            f"globalThis.__sse.fire('queue', {{ pending: {json.dumps(pending)} }});\n"
+            "const again = rows();\n"
+            "made.length = 0;\n"
+            "mono += 520; wall -= 1600;\n"  # 유예가 지났고, 그 사이 벽시계가 1.6 초 뒤로 갔다
+            "timers.filter(([, ms]) => ms >= 1500)[0][0]();\n"  # 처음 건 다시 그리기
+            "process.stdout.write(JSON.stringify({ first, again, after: rows() }));\n"
         )
         out = json.loads(_run_node_harness(body, dom_stub=True))
         assert out == {
             "first": ["⏳ [ann] user ask"],
+            "again": ["⏳ [ann] user ask"],
             "after": ["⏳ [ann] user ask", "⏳ [job] done"],
         }

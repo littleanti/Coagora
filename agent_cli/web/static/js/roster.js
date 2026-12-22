@@ -7,6 +7,7 @@ import { attachMessage } from "./attach.js";
 import { sendOnce } from "./send.js";
 import { revealAtBottom } from "./scroll.js";
 import { es } from "./sse.js";
+import { storedItem, storeItem } from "./viewer.js";
 import { miniThumbs } from "./thumbs.js";
 
 // ── Identity + viewer roster ───────
@@ -26,19 +27,23 @@ const $renameBtn = document.getElementById("rename-btn");
 es.addEventListener("viewers", function (e) {
   if (!$viewers) return;
   const d = JSON.parse(e.data);
-  const labels = (d.viewers || []).map(function (v) {
-    return v.id === session.connId ? v.name + " (you)" : v.name;
+  $viewers.textContent = "👁 " + d.count;
+  (d.viewers || []).forEach(function (v, i) {
+    $viewers.append(i ? ", " : " · ", el("bdi", [], v.name), v.id === session.connId ? " (you)" : "");
   });
-  $viewers.textContent =
-    "👁 " + d.count + (labels.length ? " · " + labels.join(", ") : "");
-  $viewers.title = labels.join(", ");
+  $viewers.title = $viewers.textContent.split(" · ").slice(1).join(" · ");
   // ✎ rename: visible once we know who we are and we're in the roster.
   const me = (d.viewers || []).find(function (v) {
     return v.id === session.connId;
   });
   // 2인 이상일 때만 말풍선에 보낸 사람 이름을 보인다(위 renderUserMessage).
   document.body.classList.toggle("multi-viewer", (d.count || 0) > 1);
-  if (me) myNickname = me.name; // latest name for rename prefill
+  if (me) {
+    // 이름은 사람의 것이라 이 브라우저의 다른 탭이 바꾸기도 한다(병렬 방 — 서버가 사람의 접속 모두에 단다).
+    // 열려 있는 이름 줄이 옛 이름을 채워 둔 채면 새 이름으로: 그대로 눌러도 되돌리지 않게.
+    if ($nbInput && $nbInput.value === myNickname) $nbInput.value = me.name;
+    myNickname = me.name; // latest name for rename prefill
+  }
   if ($renameBtn) $renameBtn.hidden = !me;
   maybeNamePrompt(d.viewers || []);
 });
@@ -76,7 +81,7 @@ function openNameBar(current) {
 function maybeNamePrompt(viewers) {
   if (namePrompted || !session.connId || !$nameBar) return;
   namePrompted = true;
-  const saved = (localStorage.getItem(NICK_KEY) || "").trim();
+  const saved = storedItem(NICK_KEY).trim();
   if (saved) {
     postNickname(saved); // remembered from a previous session
     return;
@@ -91,7 +96,7 @@ function applyNickname() {
   const name = $nbInput.value.trim();
   if (name) {
     postNickname(name);
-    localStorage.setItem(NICK_KEY, name);
+    storeItem(NICK_KEY, name);
   }
   $nameBar.hidden = true;
 }
@@ -163,7 +168,7 @@ function qRender() {
     // id 칩 (v10.119.0) — 디큐되면 같은 id 로 📋 띠에 오른다. 두 띠를 잇는다.
     if (it.id) row.appendChild(el("span", ["oi-id"], it.id));
     const txt = el("span", ["queue-text"]);
-    txt.textContent = "⏳ [" + it.nickname + "] " + it.text;
+    txt.append("⏳ [", el("bdi", [], it.nickname), "] " + it.text);
     row.appendChild(txt);
     if (Array.isArray(it.media) && it.media.length) row.appendChild(miniThumbs(it.media));
     if (!it.mail && it.conn_id === session.connId) {
@@ -188,8 +193,9 @@ function qRender() {
     const row = el("div", ["queue-item", cancelled ? "q-cancelled" : "q-injected"]);
     if (lv.item.id) row.appendChild(el("span", ["oi-id"], lv.item.id));
     const txt = el("span", ["queue-text"]);
-    txt.textContent =
-      (cancelled ? "✕" : asking ? "…" : "✓") + " [" + lv.item.nickname + "] " + lv.item.text;
+    txt.append(
+      (cancelled ? "✕" : asking ? "…" : "✓") + " [", el("bdi", [], lv.item.nickname), "] " + lv.item.text
+    );
     row.appendChild(txt);
     if (Array.isArray(lv.item.media) && lv.item.media.length) row.appendChild(miniThumbs(lv.item.media));
     const st = el("span", ["queue-state"]);

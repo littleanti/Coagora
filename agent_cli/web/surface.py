@@ -15,7 +15,7 @@ from collections.abc import Callable
 
 from agent_cli.constants import work_owner
 from agent_cli.providers.capabilities import binding_sees_kind
-from agent_cli.turns import Turn
+from agent_cli.turns import SYSTEM, Turn
 
 #: 매체 딸린 메시지가 그 종류를 못 보는 모델에 갈 때의 알림 — 종류마다 (그림 v10.60.0, 영상 5단계). run 은
 #: 부트 검사로 즉시 끝내지만 웹은 런을 열어야 다음 메시지를 받는다.
@@ -84,16 +84,18 @@ class WebSurface:
             kind="turn",
             label=text.splitlines()[0][:80] if text else "mail",
             agent=f"main · {turn.id} · {self._person_label(turn.owner, item)}",
+            lane=self._renderer.lane_of(turn.owner),
         )
 
     def turn_ended(self, turn: Turn) -> None:
         # 턴 목록·턴 하나의 정지에서 먼저 뺀다 — 스코프의 끝(화면이 턴이 닫힌 것을 아는 것)보다 앞에
-        self._server.remove_turn(turn.id)
+        stopped_by = self._server.remove_turn(turn.id)
         started = self._turn_started.pop(turn.id, None)
         self._renderer.end_scope(
             task_id=turn.id,
             kind="turn",
             duration_s=time.monotonic() - started if started is not None else 0.0,
+            stopped_by=stopped_by,
         )
         # 닫힌 턴의 장부에서 그 런이 닫은 것이 📋 띠에서 빠진다 — 띠의 주인은 그 턴 런의 일 주인(사람)이고, 회신
         # 기다림은 남는다(`WebRenderer.close_open_items`). 그 턴의 🔁·⏳ 띠도 거둔다.
@@ -101,8 +103,11 @@ class WebSurface:
         self._renderer.turn_closed(turn.id)
 
     def _person_label(self, owner: str, item: dict | None) -> str:
-        """턴 소유자의 이름표 — 그 사람의 이름(`WebRenderer.person_label` — 시스템 턴은 ``system``, 뷰어면 그 브라우저의
-        이름: 말을 보낸 탭이 아니라 사람의 것). 그 사람을 더는 모르면(끊긴 옛 접속) 그 말에 적힌 별명."""
+        """턴 소유자의 이름표 — 시스템 턴은 ``⚙ system``(이름이 "system" 인 사람과 가른다), 사람이면 그 이름
+        (`WebRenderer.person_label` — 뷰어면 그 브라우저의 이름: 말을 보낸 탭이 아니라 사람의 것). 그 사람을 더는
+        모르면(끊긴 옛 접속) 그 말에 적힌 별명."""
+        if owner == SYSTEM:
+            return "⚙ system"
         label = self._renderer.person_label(owner)
         if label == "?":
             label = str((item or {}).get("nickname") or "") or label
@@ -147,7 +152,8 @@ class WebSurface:
                 self._renderer.status("error", NOT_SEEN_NOTICES[kind])
 
     def run_ended(self, result) -> None:
-        pass  # 화면이 결과다
+        # 화면이 결과다 — 병렬 턴이면 정지로 끊겼는지만 턴의 카드에 적는다
+        self._renderer.turn_work_ended(cut=result.stopped)
 
     def run_failed(self, exc: Exception) -> bool:
         # 프런트가 보게 밀어 넣고 워커는 다음 메시지를 계속 받는다.

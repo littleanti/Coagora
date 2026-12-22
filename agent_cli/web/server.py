@@ -12,12 +12,16 @@ Endpoints (not exhaustive — see the route decorators):
   - ``GET  /api/media/support`` — ``{image: true|false|null, video: true|false}`` without probing
   - ``GET  /api/workspace/file?path=`` — serve one workspace **media** file (thumbnails, players; ranges)
   - ``POST /api/stop``   — stop the in-flight chat/skill/agent turn; body ``{"scope"}`` (v10.142.0):
-    ``"main"`` (default) · ``"agents"`` (every working agent's run) · ``"all"`` (both)
+    ``"main"`` (default) · ``"agents"`` (every working agent's run) · ``"all"`` (both). In a parallel room
+    ``"main"`` is the caller's own turn only (``conn_id``/``viewer`` in the body say who, F8 — nobody → 400) and
+    ``"all"`` stops everyone's turns and every agent's current run and tells the room who pressed it. Resident
+    agents stay alive and background jobs keep running in every scope
   - ``POST /api/agent/{key}/stop`` — ■ stop that agent's run (a run agent comes down, v10.142.0)
-  - ``GET  /api/turns`` — parallel turns (F8): the open turns ``{id, owner, label, opened_by}`` and the owners
-    waiting for a turn ``{owner, label}``; no message text. A serial session → 409
-  - ``POST /api/turn/{id}/stop`` — stop that one turn (its own stop flag; agents and other turns go on).
-    Unknown or closed turn → 404, a serial session → 409
+  - ``GET  /api/turns`` — parallel turns (F8): the open turns ``{id, owner, label, opened_by, stopped_by?}`` and the
+    owners waiting for a turn ``{owner, label}``; no message text. A serial session → 409
+  - ``POST /api/turn/{id}/stop`` — stop that one turn (its own stop flag; agents and other turns go on). Anyone may,
+    and the turn's card keeps who did: the body names the caller (``conn_id``/``viewer``; nobody → 400). Unknown or
+    closed turn → 404, a serial session → 409
   - ``POST /api/questions/{qid}/answer`` · ``POST /api/questions/{qid}/close`` — answer or close (without an answer)
     one open question to the person (6b)
   - ``POST /api/confirms/{cid}/approve|allow|deny`` — answer one open confirmation (6d)
@@ -71,8 +75,11 @@ import socket
 import tempfile
 import threading
 import zipfile
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, SimpleQueue
+from weakref import WeakKeyDictionary
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import (
@@ -104,6 +111,7 @@ from agent_cli.render.web import WebRenderer
 from agent_cli.render.web_hub import WebConnection
 from agent_cli.session_slots import get_job_registry, get_schedule_registry
 from agent_cli.snapshot import get_snapshot, snapshot_off
+from agent_cli.subagent.agent_stop import LinkedStop
 from agent_cli.turns import Turn
 
 # C3: 도메인 로직은 분리 모듈 소유 — server 는 전송(라우팅·SSE·미들웨어) 전용.
@@ -116,6 +124,21 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 SERIAL_HAS_NO_TURNS = (
     "serial session — per-turn control needs --concurrency-contract parallel"
 )
+#: 병렬 방의 정지는 누른 사람을 보인다 — 누구인지 대지 않은 정지는 받지 않는다(400)
+WHO_IS_STOPPING = "say who is stopping it — conn_id or viewer is required"
+
+
+@dataclass
+class _OpenTurn:
+    """열린 병렬 턴 하나 (`WebServer.add_turn`)."""
+
+    turn: Turn
+    #: 그 턴을 연 사람의 말의 id(``u-N``), 우편이 열었으면 ``mail``
+    opened_by: str
+    #: 그 턴만의 정지 플래그 — 방의 플래그도 함께 본다(`agent_stop.LinkedStop`)
+    stop: threading.Event
+    #: 그 턴의 정지를 처음 누른 사람의 이름 — 아직이면 ""
+    stopped_by: str = ""
 
 
 # ``no-cache`` (revalidate-required) rather than ``no-store`` so the
@@ -420,6 +443,7 @@ class WebServer:
             # ``--concurrency-contract parallel`` (F8): 방은 처음부터 턴의 방이다 — 펌프의 `TurnRegistry` 가 서기 전에
             # 붙은 스트림도 `parallel_turns` 로 판정된다(`viewer_in_effect`)
             self.main_input.post.use_turns(MAIN)
+            self.renderer.hub.epoch = secrets.token_hex(8)
         # Stop handle for the in-flight chat turn. The worker registers a
         # fresh ``threading.Event`` per message and passes it to
         # ``run_loop(stop_event=…)``; ``/api/stop`` sets it so the loop
@@ -428,10 +452,12 @@ class WebServer:
         # request handler thread.
         self._stop_lock = threading.Lock()
         self._stop_handle: threading.Event | None = None
-        #: 열린 병렬 턴 (F8) — 턴 id → (턴, 그 턴을 연 말의 id 또는 "mail", 그 턴만의 정지 플래그). 표면이 턴의
-        #: 시작·끝에 걸고 푼다(`WebSurface.turn_began`·`turn_ended`); ``/api/turns`` 가 읽고 ``/api/turn/{id}/stop`` 이
-        #: 세운다. ``_stop_lock`` 아래.
-        self._turns: dict[str, tuple[Turn, str, threading.Event]] = {}
+        #: 방의 플래그 → 그것을 세운 사람의 이름("Stop everything", 병렬 방). 플래그와 함께 산다 — 방이 새 플래그를 걸어도
+        #: 옛 플래그로 멈춘 턴은 그 이름을 안다(`add_turn`). ``_stop_lock`` 아래.
+        self._flag_set_by: WeakKeyDictionary[threading.Event, str] = WeakKeyDictionary()
+        #: 열린 병렬 턴 (F8) — 턴 id → 그 턴. 표면이 턴의 시작·끝에 걸고 푼다(`WebSurface.turn_began`·`turn_ended`);
+        #: ``/api/turns`` 가 읽고 ``/api/turn/{id}/stop`` 이 멈춘다. ``_stop_lock`` 아래.
+        self._turns: dict[str, _OpenTurn] = {}
         # Workspace root for the download feature = the dir the server (and
         # agent) runs in. Resolved once at startup; downloads are confined to
         # this subtree (path-traversal guarded in ``_safe_workspace_path``).
@@ -469,12 +495,16 @@ class WebServer:
         with self._stop_lock:
             self._stop_handle = event
 
-    def trigger_stop(self, *, quiet: bool = False) -> bool:
+    def trigger_stop(self, *, quiet: bool = False, by: str = "") -> bool:
         """Signal the in-flight turn to stop at the next turn boundary.
 
         Returns ``True`` if a turn was active (a handle was registered),
         ``False`` otherwise — lets ``/api/stop`` report whether anything
         was actually stopped.
+
+        In a parallel room the handle is the room's: every open turn stops,
+        and each remembers ``by`` — the name of the person who pressed — unless
+        someone stopped it earlier.
 
         ``quiet`` ("Stop everything"): the handle joins the registry's
         ``quiet_stops`` **before** it is set, so the runs it stops answer
@@ -482,14 +512,17 @@ class WebServer:
         opens afterwards gets a fresh handle — the quiet stays with the
         runs this press stopped.
         """
+        registry = self.agent_registry
         with self._stop_lock:
             handle = self._stop_handle
-        if handle is None:
-            return False
-        registry = self.agent_registry
-        if quiet and registry is not None:
-            registry.quiet_stops.add(handle)
-        handle.set()
+            if handle is None:
+                return False
+            if quiet and registry is not None:
+                registry.quiet_stops.add(handle)
+            if by and not handle.is_set():
+                self._flag_set_by[handle] = by
+            stopping = self._set_stop_locked(self._turns.values(), handle, by)
+        self._tell_stopping(stopping, by)
         return True
 
     @property
@@ -514,48 +547,99 @@ class WebServer:
 
     def add_turn(self, turn: Turn, *, opened_by: str, stop: threading.Event) -> None:
         """병렬 턴 하나가 시작했다 — 턴 목록(``/api/turns``)과 턴 하나의 정지(``/api/turn/{id}/stop``)에 건다.
-        ``opened_by`` 는 그 턴을 연 사람의 말의 id(``u-N``), 우편이 열었으면 ``mail``."""
+        ``opened_by`` 는 그 턴을 연 사람의 말의 id(``u-N``), 우편이 열었으면 ``mail``. 걸리기 전에 방의 정지가 섰으면
+        그것을 누른 사람이 이 턴도 멈춘 것이다."""
         with self._stop_lock:
-            self._turns[turn.id] = (turn, opened_by, stop)
+            room = stop.parent if isinstance(stop, LinkedStop) else None
+            by = self._flag_set_by.get(room, "") if room is not None else ""
+            self._turns[turn.id] = _OpenTurn(turn, opened_by, stop, by)
 
-    def remove_turn(self, turn_id: str) -> None:
-        """병렬 턴 하나가 끝났다 — 턴 목록과 턴 하나의 정지에서 뺀다. 멱등."""
+    def remove_turn(self, turn_id: str) -> str:
+        """병렬 턴 하나가 끝났다 — 턴 목록과 턴 하나의 정지에서 뺀다. 그 턴의 정지를 처음 누른 사람의 이름을 돌려준다
+        (누르지 않았으면 "") — 정지가 닿았는지는 말하지 않는다(`WebRenderer.end_scope` 가 가린다). 멱등."""
         with self._stop_lock:
-            self._turns.pop(turn_id, None)
+            entry = self._turns.pop(turn_id, None)
+        return entry.stopped_by if entry is not None else ""
 
-    def stop_turn(self, turn_id: str) -> bool:
+    def stop_turn(self, turn_id: str, by: str) -> bool:
         """열린 턴 하나를 멈춘다 — 그 턴만의 플래그를 세운다(`agent_stop.LinkedStop` — 방의 플래그도 에이전트도
-        건드리지 않는다). 그 턴은 다음 턴 경계에서 멈추고, 그 턴이 든 빚에는 깨우는 정지 회신이 간다(``/api/stop`` 의
-        ``main`` 과 같다). 열린 턴이 아니면 거짓."""
+        건드리지 않는다). 그 턴은 다음 턴 경계에서 멈추고, 그 턴이 든 빚에는 깨우는 정지 회신이 간다. 누구나 아무 턴을
+        멈춘다 — 누른 사람의 이름 ``by`` 가 그 턴에 남는다(먼저 누른 사람). 열린 턴이 아니면 거짓."""
         with self._stop_lock:
             entry = self._turns.get(turn_id)
-        if entry is None:
-            return False
-        entry[2].set()
+            if entry is None:
+                return False
+            stopping = self._set_stop_locked([entry], entry.stop, by)
+        self._tell_stopping(stopping, by)
         return True
 
+    def stop_own_turn(self, person: str, by: str) -> bool:
+        """``person`` 의 열린 턴을 멈춘다(``/api/stop`` 의 ``main``, 병렬 방 — `stop_turn`) — 한 사람의 열린 턴은
+        하나다. 없으면 거짓."""
+        with self._stop_lock:
+            own = [tid for tid, e in self._turns.items() if e.turn.owner == person]
+        stopped = [self.stop_turn(tid, by) for tid in own]
+        return any(stopped)
+
+    @staticmethod
+    def _set_stop_locked(
+        turns: Iterable[_OpenTurn], flag: threading.Event, by: str
+    ) -> list[str]:
+        """``flag`` 를 세우고, 그것으로 멈추는 ``turns`` 에 누른 사람을 적는다 — 이미 멈추던 턴은 처음 것 그대로다. 새로
+        적은 턴의 id 를 돌려준다. ``_stop_lock`` 아래 — 적기와 세우기 사이에 다른 정지가 끼지 않는다."""
+        running = [e for e in turns if not e.stop.is_set()]
+        for entry in running:
+            entry.stopped_by = by
+        flag.set()
+        return [e.turn.id for e in running]
+
+    def _tell_stopping(self, turn_ids: list[str], by: str) -> None:
+        for turn_id in turn_ids:
+            self.renderer.turn_stopping(turn_id, by)
+
     def turns_view(self) -> dict | None:
-        """턴 목록 (``/api/turns``) — ``{turns: [{id, owner, label, opened_by}], waiting: [{owner, label}]}``. 열린 턴은
-        연 순서, 기다리는 소유자(턴을 열 말·우편이 줄 선 사람 — ``worker_state`` 의 ``pending_turns`` 가 센 것)는 그
-        줄의 도착 순서. 글은 싣지 않는다. ``label`` 은 사람이 보는 이름(`WebRenderer.person_label`). 직렬이면 None."""
+        """턴 목록 (``/api/turns``) — ``{turns: [{id, owner, label, opened_by}], waiting: [{owner, label}]}``. 사람이면
+        ``lane`` (`WebRenderer.lane_of`)도 싣는다. 열린 턴은
+        연 순서이고 정지를 눌러 멈추는 중이면 ``stopped_by``(누른 사람의 이름)도 싣는다. 기다리는 소유자(턴을 열 말·우편이
+        줄 선 사람 — ``worker_state`` 의 ``pending_turns`` 가 센 것)는 그 줄의 도착 순서. 글은 싣지 않는다. ``label`` 은 사람이 보는 이름(`WebRenderer.person_label`). 직렬이면 None."""
         waiting = self.main_input.post.waiting_owners(MAIN)
         if waiting is None:
             return None
         with self._stop_lock:
             open_turns = list(self._turns.values())
-        label = self.renderer.person_label
+
+        def who(owner: str) -> dict:
+            lane = self.renderer.lane_of(owner)
+            return {
+                "owner": owner,
+                "label": self.renderer.person_label(owner),
+                **({"lane": lane} if lane is not None else {}),
+            }
+
         return {
             "turns": [
                 {
-                    "id": turn.id,
-                    "owner": turn.owner,
-                    "label": label(turn.owner),
-                    "opened_by": opened_by,
+                    "id": e.turn.id,
+                    **who(e.turn.owner),
+                    "opened_by": e.opened_by,
+                    **({"stopped_by": e.stopped_by} if e.stopped_by else {}),
                 }
-                for turn, opened_by, _stop in open_turns
+                for e in open_turns
             ],
-            "waiting": [{"owner": o, "label": label(o)} for o in waiting],
+            "waiting": [who(o) for o in waiting],
         }
+
+    def caller_ids(self, body: dict) -> tuple[str | None, str]:
+        """A request body's ``(conn_id, viewer)`` — who is calling, for `sender`.
+        Both may become the owner of a turn or be compared with one, so both must
+        pass `person_id_refusal` (→ 400 ``conn_id …`` / ``viewer …``): never the
+        system turn's, an address or a turn id."""
+        conn_id = body.get("conn_id")
+        if conn_id not in (None, ""):
+            refusal = person_id_refusal(conn_id)
+            if refusal:
+                raise HTTPException(status_code=400, detail=f"conn_id {refusal}")
+        return conn_id, self.viewer_in_effect(body.get("viewer"))
 
     def sender(self, conn_id: str | None, viewer: str = "") -> tuple[str, str]:
         """The person who sent words and the name the words carry — ``(person,
@@ -569,6 +653,17 @@ class WebServer:
             hub.note_viewer(viewer)
             return viewer, hub.person_name(viewer)
         return (hub.person_of(conn_id) if conn_id else ""), hub.nickname_for(conn_id)
+
+    def presser(self, body: dict, *, required: bool = True) -> tuple[str, str]:
+        """Who pressed a stop in a parallel room — ``(person, name shown)``. The
+        name is the one the room sees (`WebRenderer.person_label`), "someone" if
+        it is not known. A body that names nobody → 400, unless not
+        ``required``."""
+        person, _nickname = self.sender(*self.caller_ids(body))
+        if required and not person:
+            raise HTTPException(status_code=400, detail=WHO_IS_STOPPING)
+        label = self.renderer.person_label(person)
+        return person, "someone" if label == "?" else label
 
     def enqueue(
         self,
@@ -694,18 +789,18 @@ class WebServer:
         for the keep-alive timer.
         """
         snapshot = self.renderer.hub.register(conn)
-        for event, data in snapshot:
-            # ``_emit`` payloads carry a pre-serialized ``json_str`` (dumped
-            # once at the fan-out point); per-connection synthetics (identity /
-            # sticky / viewers) are plain dicts — dump those here (a handful
-            # per connect, vs. the whole buffer per reconnect before).
-            payload = getattr(data, "json_str", None)
-            if payload is None:
-                payload = json.dumps(data, ensure_ascii=False)
-            yield {"event": event, "data": payload}
+        try:  # from here on: a client may leave in the middle of the snapshot
+            for event, data in snapshot:
+                # ``_emit`` payloads carry a pre-serialized ``json_str`` (dumped
+                # once at the fan-out point); per-connection synthetics (identity /
+                # sticky / viewers) are plain dicts — dump those here (a handful
+                # per connect, vs. the whole buffer per reconnect before).
+                payload = getattr(data, "json_str", None)
+                if payload is None:
+                    payload = json.dumps(data, ensure_ascii=False)
+                yield {"event": event, "data": payload}
 
-        loop = asyncio.get_event_loop()
-        try:
+            loop = asyncio.get_event_loop()
             while not conn.closed.is_set():
                 try:
                     event_and_data = await loop.run_in_executor(
@@ -1907,14 +2002,8 @@ def create_app(server: WebServer) -> FastAPI:
         content = body.get("content", "")
         if not isinstance(content, str):
             raise HTTPException(status_code=400, detail="chat content must be a string")
-        # 말의 주인이 될 수 있는 이름인가 (F8) — 접속 id·뷰어 id(또는 API 호출자의 id)가 시스템 턴·주소·턴 id 가
-        # 되지 않게. 어느 길(확인 명령·줄 서기)보다 먼저다.
-        conn_id = body.get("conn_id")
-        if conn_id not in (None, ""):
-            refusal = person_id_refusal(conn_id)
-            if refusal:
-                raise HTTPException(status_code=400, detail=f"conn_id {refusal}")
-        viewer = server.viewer_in_effect(body.get("viewer"))
+        # 말의 주인이 될 수 있는 이름인가 (F8) — 어느 길(확인 명령·줄 서기)보다 먼저다.
+        conn_id, viewer = server.caller_ids(body)
         media = server.media_refs(body.get("media") or [])
         if command_kind(content) == "confirm":
             server.answer_confirm_command(conn_id, content, media=media, viewer=viewer)
@@ -1994,20 +2083,34 @@ def create_app(server: WebServer) -> FastAPI:
         ``scope`` (v10.142.0, 입력창 옆 Stop ▾): ``"main"`` 은 종전 그대로, ``"agents"`` 는 일하는 에이전트
         모두의 런(`AgentRegistry.stop_all_runs` — main 은 계속), ``"all"`` 은 둘 다. 본문이 없으면 ``"main"``.
         ``agents`` 는 멈춘 에이전트 키.
+
+        병렬 방(F8): ``"main"`` 은 부른 사람(본문의 ``conn_id``·``viewer`` — `WebServer.presser`, 없으면 400)의 턴만
+        멈춘다. 방 전체의 정지는 ``"all"`` 하나다 — 모두의 턴과 에이전트 모두의 지금 런을 멈춘다(상주 에이전트는 살아
+        있고 백그라운드 작업은 계속 돈다). 멈춘 것이 있으면 누가 눌렀는지 대화에 한 줄로 남긴다 — 누구인지 대지 않아도
+        받는다(비상 정지다).
         """
-        raw = await request.body()
-        scope = (await _json_object(request)).get("scope", "main") if raw else "main"
+        body = await _json_object(request) if await request.body() else {}
+        scope = body.get("scope", "main")
         if scope not in ("main", "agents", "all"):
             raise HTTPException(
                 status_code=400, detail='scope must be "main", "agents" or "all"'
             )
+        by = ""
+        if server.parallel_turns:
+            person, by = server.presser(body, required=scope == "main")
+            if scope == "main":
+                return JSONResponse(
+                    {"stopped": server.stop_own_turn(person, by), "agents": []}
+                )
         agents: list[str] = []
         registry = server.agent_registry
         # main 을 먼저 — "all"(Stop everything)의 정지 회신은 깨우지 않는다(사용자 결정): 쌓였다가 그 사람의 다음
         # 말과 함께 배달된다. main 이 갚는 정지 회신도 그렇다(`trigger_stop(quiet=True)`). "agents" 의 회신은 계속
         # 도는 main 을 깨운다.
         stopped = (
-            server.trigger_stop(quiet=scope == "all") if scope != "agents" else False
+            server.trigger_stop(quiet=scope == "all", by=by)
+            if scope != "agents"
+            else False
         )
         if scope != "main" and registry is not None:
             loop = asyncio.get_running_loop()
@@ -2016,6 +2119,13 @@ def create_app(server: WebServer) -> FastAPI:
                 functools.partial(
                     registry.stop_all_runs, wakes_requesters=scope != "all"
                 ),
+            )
+        if server.parallel_turns and scope == "all" and (stopped or agents):
+            server.renderer.error(
+                f"\u2068{by}\u2069 pressed Stop everything — stopping everyone's turns and all "
+                "agents' current runs",
+                0,
+                failed=False,
             )
         return JSONResponse({"stopped": stopped, "agents": agents})
 
@@ -2029,13 +2139,15 @@ def create_app(server: WebServer) -> FastAPI:
         return JSONResponse(view)
 
     @app.post("/api/turn/{turn_id}/stop")
-    async def stop_one_turn(turn_id: str):
-        """열린 턴 하나만 멈춘다 (F8) — 다른 턴·에이전트는 계속 돈다(`WebServer.stop_turn`). 방 전체의 정지는
-        ``/api/stop``. 보는 이는 모두 같다 — 누구의 턴이든 멈출 수 있다(``/api/stop`` 과 같다). 열린 턴이 아니면 404,
-        직렬 세션은 409."""
+    async def stop_one_turn(turn_id: str, request: Request):
+        """열린 턴 하나만 멈춘다 (F8) — 다른 턴·에이전트는 계속 돈다(`WebServer.stop_turn`). 보는 이는 모두 같다 — 누구의
+        턴이든 멈추고, 누른 사람(본문의 ``conn_id``·``viewer`` — `WebServer.presser`, 없으면 400)의 이름이 그 턴의 카드에
+        남는다. 방 전체의 정지는 ``/api/stop`` 의 ``"all"``. 열린 턴이 아니면 404, 직렬 세션은 409."""
         if not server.parallel_turns:
             raise HTTPException(status_code=409, detail=SERIAL_HAS_NO_TURNS)
-        if not server.stop_turn(turn_id):
+        body = await _json_object(request) if await request.body() else {}
+        _person, by = server.presser(body)
+        if not server.stop_turn(turn_id, by):
             raise HTTPException(status_code=404, detail="no such open turn")
         return JSONResponse({"stopped": True, "turn": turn_id})
 

@@ -4,7 +4,8 @@
 //
 // 띠는 스티키 `stuck` {turns, since_turn, asking} 를 그린다. turns 0 이면 숨는다
 // (새 결과가 나왔거나 런이 끝났다). Stop 은 언제나 /api/stop(Stop 버튼과 같은 길) — 런이 멈춰 확인을
-// 기다리는 중(asking)이어도 그 정지가 기다림을 깨운다(6d).
+// 기다리는 중(asking)이어도 그 정지가 기다림을 깨운다(6d). 병렬 턴의 띠(`turn_id` 를 실은 것)는 그 턴 카드의
+// 발치에 선다(turns.js) — 거기 Stop 은 그 턴의 정지다.
 
 import { el } from "./dom.js";
 import { es } from "./sse.js";
@@ -36,16 +37,20 @@ function stStop() {
 
 let lastStuck = null;
 
+export function stuckText(n) {
+  return (
+    "🔁 No new results for " + n + (n === 1 ? " turn" : " turns") +
+    " — the model may be going in circles."
+  );
+}
+
 function render(d) {
   if (!$stuck) return;
   $stuck.innerHTML = "";
   const n = d && d.turns ? d.turns : 0;
   $stuck.hidden = n === 0;
   if (!n) return;
-  const msg =
-    "🔁 No new results for " + n + (n === 1 ? " turn" : " turns") +
-    " — the model may be going in circles.";
-  $stuck.appendChild(el("span", ["stuck-msg"], msg));
+  $stuck.appendChild(el("span", ["stuck-msg"], stuckText(n)));
   if (d.asking) {
     $stuck.appendChild(el("span", ["stuck-asking"], "The run is paused — answer above."));
   }
@@ -59,6 +64,7 @@ function render(d) {
 
 es.addEventListener("stuck", function (e) {
   const d = JSON.parse(e.data);
+  if (d && d.turn_id) return; // 병렬 턴의 것 — turns.js
   if (!d || !d.turns) stStopping = false; // 띠가 내려갔다 — 다음 띠는 새로 누를 수 있다
   lastStuck = d;
   render(d);

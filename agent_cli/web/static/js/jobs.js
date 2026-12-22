@@ -2,7 +2,7 @@
 // 순환 밖 잎이다 — dom·state·sse 만 import 한다.
 // (v10.121.0, docs/complete-while-running/REVIEW-fable.md 후속 리뷰)
 //
-// 칩은 스티키 `jobs` {count, list: [{id, pid, owner, command, started_at, stopping}]} 를
+// 칩은 스티키 `jobs` {count, list: [{id, pid, owner, owner_label?, command, started_at, stopping}]} 를
 // 그린다. 경과는 started_at(epoch 초)에서 브라우저가 1초마다 계산한다 — 서버는 시각만
 // 보낸다. ■ 는 칩 안에서 한 번 더 묻고(브라우저가 confirm() 대화상자를 막는다) Stop 을
 // 누르면 POST api/jobs/stop {id, conn_id}. 멈춘 사람의 닉네임이 소유자에게 가는 작업
@@ -63,7 +63,9 @@ function jbChip(j) {
   const cmd = el("code", ["job-cmd"], j.command || "");
   cmd.title = (j.command || "") + " · pid " + j.pid;
   chip.appendChild(cmd);
-  if (j.owner && j.owner !== "main") chip.appendChild(el("span", ["job-owner"], j.owner));
+  // 사람의 일(병렬 턴)이면 그 사람의 이름 — 주인 `main:<id>` 는 사람이 읽을 것이 아니다
+  const owner = j.owner_label || j.owner;
+  if (owner && owner !== "main") chip.appendChild(el("span", ["job-owner"], owner));
   chip.appendChild(el("span", ["job-elapsed"], jbElapsed(j.started_at)));
   if (j.stopping) {
     chip.classList.add("job-stopping");

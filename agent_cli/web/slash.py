@@ -154,9 +154,10 @@ class WebDispatchOutput:
         # No-op. The run agent (``_dispatch_agent`` → ``launch_run``) works in
         # its own channel and its reply is shown there; the main thread already
         # carries its one-line card — re-emitting here would surface the same
-        # body twice. ``ok``·``stopped`` are the console adapter's --result-file /
-        # exit-code signal; the web has neither.
-        del result, ok, stopped
+        # body twice. ``ok`` is the console adapter's --result-file / exit-code
+        # signal; the web has neither.
+        del result, ok
+        self.renderer.turn_work_ended(cut=stopped)
 
     def skill_not_found(self, name: str) -> None:
         self.renderer.observation(
@@ -175,7 +176,8 @@ class WebDispatchOutput:
         # duplicate. The ``None`` (stopped without final) case is
         # already visible via the unsuccessful group_end — and so is a failed
         # skill (``ok`` is the console adapter's exit-code/--result-file signal).
-        del name, result, ok, stopped
+        del name, result, ok
+        self.renderer.turn_work_ended(cut=stopped)
 
 
 def _handle_sh(message: str, renderer: WebRenderer) -> bool:

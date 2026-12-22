@@ -4,11 +4,85 @@
 
 import { showSetupHelp } from "./boot.js";
 import { $status } from "./dom.js";
+import { viewerId } from "./viewer.js";
 
 // ── SSE connection ─────────────────────────
 export const es = new EventSource(
-  "api/stream"
+  "api/stream?viewer=" + viewerId
 );
+
+// ── 끊겼다 다시 붙은 스트림 (병렬 방) ──────────
+// EventSource 는 페이지를 둔 채 스스로 다시 붙고, 서버는 새 접속에 스냅샷 전체(재생 버퍼 + 스티키)를 다시 보낸다.
+// 이미 그린 이벤트를 또 돌리면 말풍선·턴 카드가 겹쳐 선다. 그래서 받은 이벤트를 적어 두고, 다시 붙은 뒤의
+// 스냅샷(`identity` … `snapshot_end`)에서 아는 것은 어느 리스너에도 넘기지 않는다 — 끊긴 사이의 것만 이어
+// 그려진다(그 사이 닫힌 턴의 `scope_end` 도).
+// - 아는 이벤트 = 이름·서버 시각(`ts`)·길이가 같은 것: 서버는 버퍼의 이벤트를 처음 보낸 글자 그대로 재생한다.
+//   스냅샷의 스티키에는 `ts` 가 없다 — 지금 상태라 늘 넘긴다. 진행 틱(`*_tick`)은 버퍼에 남지 않아 적지 않는다.
+// - 이어 붙일 수 없으면 페이지를 새로 연다. 그 앞에 `agentcli:reopen` 을 document 로 보낸다(input.js 가 쓰던 글을 건넨다):
+//   - 서버가 다시 떴다 — `identity` 의 `epoch`(프로세스의 표식)이 다르다. 이벤트로는 알 수 없다: 재개한 방은 앞
+//     프로세스들의 턴을 같은 글자로 재생하고, 마지막 프로세스의 턴은 다른 글자로 재생한다.
+//   - 끊긴 사이 버퍼가 다 밀려났다 — 받아 둔 것이 있는데 재생된 것 중 아는 이벤트가 하나도 없다.
+// - 사라진 스티키는 스냅샷이 말해 주지 않는다 — 턴의 띠·대기 줄은 그 모듈이 `identity` 에 걷고, 뒤이은 스냅샷이
+//   지금 것을 다시 세운다.
+// 직렬 방은 적지도 거르지도 않는다(`epoch` 도 없다): 병렬 방만 `worker_state` 에 턴의 수를 싣고, 그것은 첫 스냅샷부터 있다.
+let received = new Set(); // 직렬 방으로 밝혀지면 null
+let attached = false; // 한 번 붙은 적이 있나
+let epoch; // 붙어 있던 서버의 표식
+let replay = null; // 다시 붙은 뒤의 스냅샷을 받는 중이면 {before, known, fresh} — 그 전에 받은 것, 그 안의 아는 것·새 것의 수
+function gate(e) {
+  if (e.type === "identity") {
+    const now = JSON.parse(e.data).epoch;
+    if (attached && now !== epoch) {
+      reopen();
+      return;
+    }
+    epoch = now;
+    replay = attached && received ? { before: received.size, known: 0, fresh: 0 } : null;
+    attached = true;
+    return;
+  }
+  if (!received) return;
+  if (e.type === "snapshot_end") {
+    if (replay && replay.before && replay.fresh && !replay.known) reopen();
+    replay = null;
+    return;
+  }
+  if (e.type === "transcript_truncated") {
+    if (replay) e.stopImmediatePropagation(); // 앞부분은 이 페이지가 이미 그렸다
+    return;
+  }
+  const d = JSON.parse(e.data);
+  if (e.type === "worker_state" && !("active_turns" in d)) {
+    received = replay = null;
+    return;
+  }
+  if (d.ts === undefined || e.type.endsWith("_tick")) return;
+  const mark = e.type + " " + d.ts + " " + e.data.length;
+  if (replay) {
+    if (received.has(mark)) {
+      replay.known += 1;
+      e.stopImmediatePropagation();
+      return;
+    }
+    replay.fresh += 1;
+  }
+  received.add(mark);
+}
+function reopen() {
+  es.close(); // 남은 스냅샷을 옛 화면에 그리지 않는다
+  document.dispatchEvent(new CustomEvent("agentcli:reopen"));
+  window.location.reload();
+}
+// 문지기는 그 이름의 첫 리스너여야 한다 — 모듈들이 거는 자리(`es.addEventListener`)에서 이름마다 한 번 먼저 건다.
+const listen = es.addEventListener;
+const gated = new Set();
+es.addEventListener = function (name, fn) {
+  if (!gated.has(name)) {
+    gated.add(name);
+    listen.call(es, name, gate);
+  }
+  listen.call(es, name, fn);
+};
 
 let sseConnected = false;
 es.onopen = function () {

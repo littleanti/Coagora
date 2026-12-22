@@ -48,6 +48,9 @@
   /* 중첩 블록 레일 — 보라=skill(🪄). 팔레트 테마가
      덮지 않는 의미색이라 여기 한 번만 둔다(docs/chat-ui §3). */
   --scope-skill: #a78bfa;
+  /* 병렬 방의 레인 — 사람마다 하나(js/turns.js laneColor) */
+  --lane-0: #4d9de0; --lane-1: #e8871e; --lane-2: #3bb273;
+  --lane-3: #d1549b; --lane-4: #8b7ae6; --lane-5: #b59a2c;
   /* 코너 시각 배지가 차지하는 폭 — 고정폭 포맷 `260918 22:53:21` 기준.
      행이 없어 시각을 그리드로 들일 수 없는 산문 블록이 이만큼 자리를 비운다. */
   --time-w: 104px;
@@ -1036,6 +1039,45 @@ footer {
 .stuck-stop { flex: none; padding: 2px 10px; font-size: 12px; }
 @media (max-width: 560px) { .stuck-asking { display: none; } }
 
+/* ── 병렬 방의 턴 화면 (js/turns.js) ──────────────────────────────
+   레인: 사람마다 색 하나 — 턴 카드의 왼쪽 레일과 목록 행의 레일이 같은 색이라, 함께 도는
+   턴을 색으로 잇는다. 색은 테마가 덮지 않는 의미색이다(--scope-skill 과 같은 규칙). 시스템
+   턴은 data-lane 이 비어 중립색. */
+[data-lane="0"] { --lane: var(--lane-0); }
+[data-lane="1"] { --lane: var(--lane-1); }
+[data-lane="2"] { --lane: var(--lane-2); }
+[data-lane="3"] { --lane: var(--lane-3); }
+[data-lane="4"] { --lane: var(--lane-4); }
+[data-lane="5"] { --lane: var(--lane-5); }
+/* 끝난 뒤에도 레인 색이다(task-ok 의 초록을 이긴다) — 성공·실패는 머리의 ✓/✗ 가 말한다 */
+.card-task-group[data-kind="turn"][data-lane] { border-left-color: var(--lane, var(--muted)); }
+.turn-foot { padding: 0 12px 8px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.turn-wait { color: var(--muted); font-style: italic; overflow-wrap: anywhere; }
+.turn-stuck {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  border: 1px solid var(--warn-soft-border); border-radius: 6px;
+  background: var(--warn-soft-bg); color: var(--warn-soft-fg); padding: 4px 8px;
+}
+#turn-list {
+  display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px;
+  max-height: 30vh; overflow-y: auto;
+}
+.turn-row {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  border-left: 3px solid var(--lane, var(--muted)); border-radius: 4px;
+  background: var(--surface-2); padding: 3px 4px 3px 8px; font-size: 12px;
+}
+.turn-id { flex: none; color: var(--muted); font-family: "Jetendard", ui-monospace, monospace; }
+.turn-who {
+  flex: 0 1 auto; min-width: 0; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.turn-note {
+  flex: 1 1 0; min-width: 0; color: var(--text-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.turn-stop { flex: none; padding: 0 10px; font-size: 12px; line-height: 20px; }
+
 /* 🧵 백그라운드 작업 칩 (v10.121.0) — 🔁 띠 아래, 입력창 바로 위. 칩은 줄바꿈으로 흐른다.
    중립 표면(surface-2) — 경고가 아니라 "이 방에 돌고 있는 것" 의 목록이다. */
 #job-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
@@ -1317,6 +1359,13 @@ footer {
 }
 .card-task-group.task-ok .task-meta { color: var(--ok); }
 .card-task-group.task-fail .task-meta { color: var(--fail); }
+/* 누가 멈춘 턴은 성공도 실패도 아니다 — ■ 는 중립색. 누가 멈췄는지가 요청보다 먼저다: 제목은 이름이 남긴 자리만
+   쓰고, 이름은 제목이 더 줄 수 없을 때만 준다. */
+.card-task-group.task-stopped > .task-header > .task-title { flex-basis: 0; min-width: 48px; }
+.card-task-group.task-stopped > .task-header > .task-meta {
+  color: var(--muted); flex-shrink: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
 .card-task-group .task-body {
   padding: 8px 12px 12px 12px;
@@ -1886,6 +1935,9 @@ footer {
 .card-copy.done { color: var(--ok); border-color: var(--ok-soft-border); }
 .card-user > .card-copy { right: auto; left: 8px; }
 .card-task-group > .card-copy { top: 6px; right: 36px; }
+/* 턴 카드의 머리 끝에는 Stop 이 있다 — ⧉ 는 그 옆에 비워 둔 자리에 선다(겹치면 Stop 을 가로챈다) */
+.card-task-group[data-kind="turn"] > .task-header { padding-right: 42px; }
+.card-task-group[data-kind="turn"] > .card-copy { right: 8px; }
 #copy-all-btn.done { color: var(--ok); }
 
 /* 열 때 스냅샷 재생 중 — 타임라인은 숨긴 채 쌓고, snapshot_end 에서 맨 아래로 점프한 뒤 보인다 (v10.8.1) */

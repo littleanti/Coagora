@@ -68,6 +68,7 @@
     <!-- 헤더 자리 노브(ui.placement="header", ⚡ 자동 승인) — 렌더러가 토글 버튼을 넣는다 -->
     <span id="knobs-header"></span>
     <button id="share-btn" class="btn-icon" type="button" title="Copy access link (includes the token — anyone with this link can connect)">🔗</button>
+    <span id="turn-chip" class="hd-chip" hidden></span>
     <span id="viewers" title="connected viewers"></span>
     <button id="rename-btn" class="btn-icon" type="button" title="Change nickname" hidden>✎</button>
     <span id="conn-status" title="connection status">●</span>
@@ -245,6 +246,9 @@
     <!-- 📋 장부 (v10.119.0, docs/ledger/DESIGN.md §15): 모델이 갚아야 하는 열린 항목.
          띠 순서 ❓ 트레이 → 📋 장부 → ⏳ 대기열 — 방향과 할 수 있는 행동이 다르다. -->
     <div id="open-items" hidden></div>
+    <!-- 병렬 방의 턴 목록 (js/turns.js): 열린 턴마다 누구의 것인지와 Stop.
+         자리를 기다리는 사람은 아래에 — 그 말은 바로 밑 대기열에서 그 말을 보낸 탭이 취소한다. -->
+    <div id="turn-list" role="list" aria-label="Open turns" hidden></div>
     <div id="queue-list" hidden></div>
     <!-- 🔁 제자리 고리 (v10.120.0, docs/stale-guard/DESIGN.md §5): 새 결과 없는 턴이
          이어진다 — 입력창 바로 위, Stop 하나. 웹 main 은 두 번째 발화에 ❓ 트레이로 묻는다. -->

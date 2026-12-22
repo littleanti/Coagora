@@ -1848,7 +1848,9 @@ class TestConfirmRoutes:
         assert 'id="abort"' not in html and "api/abort" not in js
         assert "input_required" not in js and "mainAsk" not in js
         # 확인 중에도 Stop 이 보인다 — 그 정지가 기다리는 호출을 깨운다
-        assert "return session.workerBusy;" in js_fn_body(js, "isBusyChat")
+        # (병렬 방에서는 내 턴이 열려 있는 동안 — 직렬은 worker 가 일하는 동안 그대로)
+        assert "return busyForMe();" in js_fn_body(js, "isBusyChat")
+        assert "myTurn() !== null : session.workerBusy;" in js_fn_body(js, "busyForMe")
         # 기본값이 없다 — 말 칸의 Enter 도, 기본 버튼 강조도 없다
         assert "default_key" not in js
 
@@ -2110,6 +2112,18 @@ class TestStreamGenerator:
             assert data["turn"] == 1
         finally:
             await gen.aclose()
+
+    async def test_leaving_during_the_snapshot_leaves_the_room(self):
+        """스냅숏 도중에 떠난 접속도 명단에서 빠진다 — 재시작한 서버에 다시 여는 페이지가 첫 이벤트에서 떠난다."""
+        renderer = WebRenderer()
+        server = WebServer(renderer, token="t")
+        renderer.final("history", turn=1)
+
+        gen = server.stream_events(WebConnection(id="c1"))
+        assert (await gen.__anext__())["event"] == "identity"
+        assert renderer.hub.viewer_count() == 1
+        await gen.aclose()
+        assert renderer.hub.viewer_count() == 0
 
     async def test_replay_preserves_order(self):
         renderer = WebRenderer()

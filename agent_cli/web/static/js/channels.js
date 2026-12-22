@@ -20,6 +20,7 @@ import {
   noteOnAnswer,
 } from "./input.js";
 import { sendOnce } from "./send.js";
+import { viewerId } from "./viewer.js";
 import {
   ovApplyChannelInput,
   ovCloseDoneMenu,
@@ -388,7 +389,7 @@ export function syncChannelView() {
 // (사용자 보고). 대화를 열면 최신부터 보는 게 채팅의 규칙이고, 자동 따라가기도
 // 함께 되살려 그 채널에 새 줄이 오면 이어서 따라간다.
 // (점프는 이 뒤에 앵커로 다시 스크롤하므로 영향받지 않는다 — ovJump 참조.)
-function ovSetChannel(key) {
+export function ovSetChannel(key) {
   ovActiveChannel = key || "main";
   ovSyncChannels();
   syncChannelView();
@@ -508,7 +509,7 @@ export function ovJump(key) {
 // 정지 요청 하나 (v10.142.0) — ``/api/stop`` 의 범위: "main" · "agents" · "all". 결과는 SSE(worker_state·
 // 명단)가 그린다. 상한이 없다 — 막힌 연결에서도 늦게라도 닿으면 멈춘다(사용자 결정 v10.155.0). 닿지 못했거나 서버가
 // 거절하면 ``failed(사유)`` 를 한 번 부르고 입력창 아래에 ``Not stopped — <사유>`` 를 세운다. ``stopped: false``
-// ("돌던 턴 없음")는 실패가 아니다.
+// ("돌던 턴 없음")는 실패가 아니다. 누가 눌렀는지(``conn_id``·``viewer``)를 싣는다 — 병렬 방이 읽는다.
 export function postStop(scope, failed) {
   sendOnce(
     { sending: false },
@@ -516,7 +517,7 @@ export function postStop(scope, failed) {
       return fetch("api/stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scope: scope }),
+        body: JSON.stringify({ scope: scope, conn_id: session.connId, viewer: viewerId }),
         signal: signal,
       });
     },
@@ -584,6 +585,14 @@ function flashOnce(card) {
   card.__flashTimer = setTimeout(clear, 2500);
 }
 
+/** 접힌 스코프 카드를 요소로 편다 — 끝난 스코프는 `taskGroups` 항목이 이미 풀렸다. */
+function expandCard(card) {
+  const b = card.querySelector(":scope > .task-body");
+  if (!b || !b.hidden) return;
+  b.hidden = false;
+  const ch = card.querySelector(":scope > .task-header > .task-chevron");
+  if (ch) ch.textContent = "▼";
+}
 /** Expand a scope card's collapsed ancestor chain, OUTERMOST first (jumping
  * before expanding would move the target away from the jump). */
 function expandAncestors(tid) {
@@ -601,12 +610,7 @@ function expandAncestors(tid) {
             (window.CSS && CSS.escape ? CSS.escape(a) : a.replace(/"/g, '\\"')) +
             '"]',
         );
-        const b = anc && anc.querySelector(":scope > .task-body");
-        if (b && b.hidden) {
-          b.hidden = false;
-          const ch = anc.querySelector(":scope > .task-header > .task-chevron");
-          if (ch) ch.textContent = "▼";
-        }
+        if (anc) expandCard(anc);
       }
     });
 }
@@ -615,15 +619,17 @@ function expandAncestors(tid) {
 // 📋 띠(ledger.js — 순환 밖 잎이라 이 모듈을 import 하지 않는다)가 행 클릭에
 // `agentcli:jump` {hidx} 를 보낸다. 장부는 main 의 것이므로 main 채널의 카드만
 // 찾는다 — 에이전트 채널·delegate 그룹 안 카드는 자기 history 의 서수라 같은 숫자가
-// 다른 레코드다. 다른 채널에 있었으면 main 으로 옮기고 돌아가기 한 단계를 남긴다
-// (ovJump 와 같은 엿보기).
+// 다른 레코드다. 병렬 턴의 카드 안은 main 의 대화다 — 접혀 있으면 편다. 다른 채널에
+// 있었으면 main 으로 옮기고 돌아가기 한 단계를 남긴다 (ovJump 와 같은 엿보기).
 function ovRecordCard(hidx) {
   var hits = $messages.querySelectorAll('[data-hidx="' + cssEsc(hidx) + '"]');
   for (var i = 0; i < hits.length; i++) {
     var top = hits[i];
     while (top.parentNode && top.parentNode !== $messages) top = top.parentNode;
     var ch = top.dataset ? top.dataset.ch : null;
-    if ((!ch || ch === "main") && !hits[i].closest(".task-body")) return hits[i];
+    var body = hits[i].closest(".task-body");
+    var inMain = !body || body.parentNode.dataset.kind === "turn";
+    if ((!ch || ch === "main") && inMain) return hits[i];
   }
   return null;
 }
@@ -637,6 +643,8 @@ document.addEventListener("agentcli:jump", function (e) {
     ovSetChannel("main");
     ovRenderBack();
   }
+  var turn = card.closest('.card-task-group[data-kind="turn"]');
+  if (turn && turn !== card) expandCard(turn);
   scrollTimelineTo(card);
 });
 

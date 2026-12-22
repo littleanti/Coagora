@@ -5,6 +5,7 @@ import { $messages, el } from "./dom.js";
 import { scheduleScroll } from "./scroll.js";
 import { es } from "./sse.js";
 import { attachCopy } from "./copy.js";
+import { laneColor, turnFoot, turnStop } from "./turns.js";
 import { applyChannelFilter } from "./channels.js";
 import { ctxApplyToCard, frameForCard, frameOfScope, frames, frameTouch } from "./frames.js";
 import {
@@ -167,7 +168,7 @@ function noteScopeChannel(taskId, parent, ctxDir, channel) {
  * `skill` → 🪄 보라 레일, `harness` → 🔎 하니스 작업. 에이전트(run·상주)는 여기
  * 오지 않는다 (``noteScopeChannel`` 참조) — 채널의 런 블록이다. 그 밖의 종류
  * (채널이 생기기 전 세션의 run 기록)는 레일 없는 카드 `agent: task` 로 재생한다. */
-function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx, cardKey) {
+function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx, cardKey, lane) {
   if (taskGroups[taskId]) return taskGroups[taskId];
 
   const card = el("div", ["card", "card-task-group"]);
@@ -180,8 +181,10 @@ function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx, cardKey) {
   else if (kind === "harness") card.classList.add("scope-harness");
 
   const header = el("div", ["task-header"]);
-  // main 의 병렬 턴(F7, kind "turn")은 main 의 대화라 펼친 채로 연다 — 그 밖의 스코프는 접힌 채로
+  // main 의 병렬 턴(F7, kind "turn")은 main 의 대화라 펼친 채로 연다 — 그 밖의 스코프는 접힌 채로.
+  // 레인: 같은 사람의 턴은 같은 색.
   const open = kind === "turn";
+  if (open) card.dataset.lane = laneColor(lane);
   const chevron = el("span", ["task-chevron"], open ? "▼" : "▶");
   const title = el("span", ["task-title"]);
   // Scope card title adapts to kind: a skill subloop (🪄 label), a harness
@@ -192,10 +195,14 @@ function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx, cardKey) {
     // 하니스 작업(감사, v10.53.0) — main 이 한 일이 아니다. 접힌 채로 한 줄,
     // 펼치면 그 런이 실제로 한 일. 종전엔 스코프가 없어 main 타임라인에 섞였다.
     title.textContent = "🔎 " + (agent || "harness") + " · seq " + taskText;
+  } else if (open) {
+    // `main · <턴> · <이름>` — 이름의 글 방향이 뒤의 말을 뒤집지 않게 그것만 가둔다
+    const [room, turn, ...name] = agent.split(" · ");
+    title.append(room + " · " + turn + " · ", el("bdi", [], name.join(" · ")), ": " + taskText);
   } else {
     title.textContent = agent ? agent + ": " + taskText : taskText;
   }
-  const statusEl = el("span", ["task-status"], "starting…");
+  const statusEl = el("span", ["task-status"], open ? "running…" : "starting…");
   const subEl = el("span", ["task-sub"]);
   const meta = el("span", ["task-meta"]);
   header.appendChild(chevron);
@@ -203,6 +210,7 @@ function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx, cardKey) {
   header.appendChild(subEl);
   header.appendChild(statusEl);
   header.appendChild(meta);
+  if (open) header.appendChild(turnStop(taskId)); // 누구나 누른다 — 접어도, 긴 카드를 내려도 보인다
 
   const body = el("div", ["task-body"]);
   body.hidden = !open; // default collapsed
@@ -238,6 +246,7 @@ function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx, cardKey) {
   // 모델 시점 틀: 머리 아래 "맨 처음 받는 것", 몸통 아래 "매 턴 끝에 붙는 것".
   // 몸통이 접혀 있으면 CSS 가 둘 다 감춘다.
   frameForCard(taskId, header, body);
+  if (open) card.appendChild(turnFoot(taskId)); // 그 턴의 ⏳/🔁 — 몸통을 접어도 보인다
   // 중첩 위치는 **부모**가 정하고(`task_id: parent`), 채널 귀속은 **자기
   // 것**이다(세 번째 인자) — 부모가 카드 없는 상주 스코프면 루트로 떨어지는데
   // 그때 부모 채널로 찍히면 출처가 어긋난다. 종전엔 append 뒤에 `data-ch` 를
@@ -271,7 +280,7 @@ function updateTaskStatus(taskId, status) {
   g.statusEl.textContent = status;
 }
 
-function closeTaskGroup(taskId, success, durationS, error) {
+function closeTaskGroup(taskId, success, durationS, error, stoppedBy) {
   const g = taskGroups[taskId];
   if (!g) return;
   g.closed = true;
@@ -279,9 +288,15 @@ function closeTaskGroup(taskId, success, durationS, error) {
   g.subEl.textContent = ""; // nor a nested-child hint
   delete liveKids[taskId];
   g.card.classList.add(success ? "task-ok" : "task-fail");
-  const icon = success ? "✓" : "✗";
+  // 누가 멈춘 병렬 턴 — 다시 그려도 그 이름이 남는다(이벤트가 싣는다)
+  g.card.classList.toggle("task-stopped", !!stoppedBy);
   const dur = durationS != null ? " (" + durationS.toFixed(1) + "s)" : "";
-  g.meta.textContent = icon + dur;
+  if (stoppedBy) {
+    g.meta.replaceChildren("■ stopped by ", el("bdi", [], stoppedBy), dur);
+    g.meta.title = g.meta.textContent; // 긴 이름은 줄여 보인다
+  } else {
+    g.meta.textContent = (success ? "✓" : "✗") + dur;
+  }
   if (!success && error) {
     const errEl = el("div", ["task-error"], error);
     g.body.appendChild(errEl);
@@ -406,6 +421,7 @@ es.addEventListener("scope_start", function (e) {
         d.parent || "",
         d.hidx,
         d.card,
+        d.lane,
       );
   // Register the parent link + light up the ancestors' "child running" hint.
   // AFTER ensureTaskGroup so the new card is already nested inside its parent.
@@ -445,7 +461,7 @@ es.addEventListener("scope_end", function (e) {
       g.body.appendChild(note);
     }
   }
-  closeTaskGroup(d.task_id, !!d.success, d.duration_s, d.error || "");
+  closeTaskGroup(d.task_id, !!d.success, d.duration_s, d.error || "", d.stopped_by || "");
   frameTouch(frames[d.task_id]); // 종료 시점 상태로 고정된다
 });
 

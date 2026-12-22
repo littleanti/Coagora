@@ -16,7 +16,8 @@
 // 기다리는 회신(v10.141.0, docs/agent-engine/DESIGN.md §5 시안 A·B): main 이 보낸 요청(run 의
 // 과제·`message`)의 회신이 아직 안 온 것 — source "awaiting". 머리가 "Waiting for N reply ·
 // r-21 from agt-3" 로 말하고, main 이 제자리에서 기다리는 동안(스티키 `waiting_in_place`)엔
-// 띠 끝에 "main is waiting for agt-3 — type to steer it or give new work" 한 줄.
+// 띠 끝에 "main is waiting for agt-3 — type to steer it or give new work" 한 줄. 병렬 턴의 대기(`turn_id` 를
+// 실은 것)는 그 턴 카드의 발치에 선다(turns.js).
 
 import { el } from "./dom.js";
 import { es } from "./sse.js";
@@ -165,19 +166,24 @@ function oiRender() {
   }
 }
 
-// 대기 줄 — main 이 제자리에서 기다리는 동안. 회신을 보낸 상대(중복 없이), 그다음 작업·모니터·예약의 짧은
-// 이름("job #1" — 5c-1 결정 C). 기다리는 것이 없으면 null
-function oiWaitLine() {
-  if (!oiWaiting) return null;
-  const who = (oiWaiting.awaited || []).map(function (r) { return r.from; });
-  const names = who
+// `waiting_in_place` 가 기다리는 것들 — 회신을 보낸 상대(중복 없이), 그다음 작업·모니터·예약의 짧은 이름
+// ("job #1" — 5c-1 결정 C). 없으면 ""
+export function waitingFor(d) {
+  const who = (d.awaited || []).map(function (r) { return r.from; });
+  return who
     .filter(function (w, i) { return who.indexOf(w) === i; })
-    .concat(oiWaiting.others || []);
-  if (!names.length) return null;
+    .concat(d.others || [])
+    .join(", ");
+}
+
+// 대기 줄 — main 이 제자리에서 기다리는 동안. 기다리는 것이 없으면 null
+function oiWaitLine() {
+  const names = oiWaiting ? waitingFor(oiWaiting) : "";
+  if (!names) return null;
   return el(
     "div",
     ["oi-wait"],
-    "main is waiting for " + names.join(", ") + " — type to steer it or give new work"
+    "main is waiting for " + names + " — type to steer it or give new work"
   );
 }
 
@@ -195,6 +201,7 @@ function oiTitle() {
 
 es.addEventListener("waiting_in_place", function (e) {
   const d = JSON.parse(e.data);
+  if (d && d.turn_id) return; // 병렬 턴의 것 — turns.js
   oiWaiting = d && d.waiting ? d : null;
   oiRender();
 });

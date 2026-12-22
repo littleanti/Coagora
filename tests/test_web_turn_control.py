@@ -1,11 +1,15 @@
-"""병렬 턴을 다루는 서버 쪽 (F8 ``+pt.16``) — 턴 목록·턴 하나의 정지·"Stop everything" 의 조용함·사람의 정체·
+"""병렬 턴을 다루는 서버 쪽 (F8) — 턴 목록·턴 하나의 정지와 멈춘 사람·"Stop everything" 의 조용함·사람의 정체·
 📋 띠의 기다리는 회신·레코드보다 먼저 그린 카드의 서수·연 턴 수·이벤트의 턴·턴의 띠·잡 칩의 이름표.
 
 고정하는 것:
 
 - ``GET /api/turns`` 는 열린 턴 ``{id, owner, label, opened_by}`` 와 턴을 기다리는 소유자 ``{owner, label}`` — 글은
   싣지 않는다. ``POST /api/turn/{id}/stop`` 은 그 턴의 플래그만 세운다(방·다른 턴·에이전트는 그대로). 모르는·닫힌
-  턴은 404, 직렬 세션은 둘 다 409, 토큰이 없으면 401. 보는 이는 모두 같다 — 누구의 턴이든 멈춘다(``/api/stop`` 처럼).
+  턴은 404, 직렬 세션은 둘 다 409, 토큰이 없으면 401. 보는 이는 모두 같다 — 누구의 턴이든 멈추되 누구인지 대야 한다
+  (없으면 400).
+- 먼저 누른 사람의 이름이 멈춘 턴의 ``scope_end`` 에 남는다(``stopped_by`` — 재접속 버퍼와 재개의 사이드카에 함께).
+  정지가 닿기 전에 스스로 끝난 턴에는 없다. ``/api/stop`` 의 ``main`` 은 병렬 방에서 누른 사람의 턴만, ``all`` 은 모두를
+  멈추고 누가 눌렀는지 방에 알린다.
 - "Stop everything" 의 조용함은 그것이 세운 플래그(`AgentRegistry.quiet_stops`)의 것이다 — 그때 멈춘 턴은 늦게 정리해도
   조용하고, 그 뒤에 열린 다른 사람의 턴은 그것을 되살리지 않는다. 턴 하나의 정지는 조용하지 않다.
 - 사람은 브라우저의 viewer id 다(없으면 접속 id) — 다시 붙어도 같은 사람이고 그 사람 앞의 일(보고)이 그 사람의 턴에
@@ -25,6 +29,7 @@ import random
 import threading
 import weakref
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -49,6 +54,7 @@ from agent_cli.subagent.agents_live import AgentRegistry
 from agent_cli.tools.result import ToolResult
 from agent_cli.turns import Turn, TurnRegistry
 from agent_cli.web.server import SERIAL_HAS_NO_TURNS, WebServer, create_app
+from agent_cli.web.slash import WebDispatchOutput
 from agent_cli.web.surface import WebSurface
 from tests.pump_support import FakeSurface
 from tests.test_agents_live import make_registry
@@ -121,11 +127,20 @@ class TestTurnEndpoints:
         assert r.status_code == 200
         body = r.json()
         assert body["turns"] == [
-            {"id": a.id, "owner": "conn-a", "label": "ann", "opened_by": said_a["id"]},
-            {"id": b.id, "owner": "conn-b", "label": "bob", "opened_by": said_b["id"]},
+            {
+                "id": turn.id,
+                "owner": owner,
+                "label": label,
+                "lane": lane,
+                "opened_by": said["id"],
+            }
+            for turn, owner, label, lane, said in (
+                (a, "conn-a", "ann", 0, said_a),
+                (b, "conn-b", "bob", 1, said_b),
+            )
         ]
         assert body["waiting"] == [
-            {"owner": "conn-c", "label": "cat"},
+            {"owner": "conn-c", "label": "cat", "lane": 2},
             {"owner": SYSTEM, "label": "system"},
         ]
         assert "SECRET" not in r.text and "tick" not in r.text
@@ -164,7 +179,7 @@ class TestTurnEndpoints:
         server.enqueue("conn-b", "B")
         a, a_stop = _open(server, turns, room)
         b, b_stop = _open(server, turns, room)
-        r = _client(server).post(f"/api/turn/{a.id}/stop?token={TOKEN}")
+        r = _stop(server, a.id, conn_id="conn-b")  # 남의 턴도 멈춘다
         assert r.status_code == 200 and r.json() == {"stopped": True, "turn": a.id}
         assert a_stop.is_set() and not b_stop.is_set() and not room.is_set()
         assert registry.method_calls == []  # 에이전트를 멈추지 않았다
@@ -181,10 +196,27 @@ class TestTurnEndpoints:
             server.remove_turn(turn.id)
             server.remove_turn(turn.id)  # 멱등
             tid = turn.id
-        r = _client(server).post(f"/api/turn/{tid}/stop?token={TOKEN}")
+        r = _stop(server, tid, conn_id="conn-a")
         assert r.status_code == 404 and r.json()["detail"] == "no such open turn"
         if closed:
             assert not stop.is_set()
+
+    @pytest.mark.parametrize(
+        ("who", "detail"),
+        [
+            ({}, "say who is stopping it"),
+            ({"conn_id": "", "viewer": ""}, "say who is stopping it"),
+            ({"conn_id": "system"}, "conn_id "),
+            ({"viewer": "t-1"}, "viewer "),
+        ],
+    )
+    def test_a_stop_names_who_pressed_it(self, who, detail):
+        server, turns = _parallel()
+        server.enqueue("conn-a", "A")
+        turn, stop = _open(server, turns)
+        r = _stop(server, turn.id, **who)
+        assert r.status_code == 400 and r.json()["detail"].startswith(detail)
+        assert not stop.is_set()
 
     def test_requires_the_token(self):
         server, _turns = _parallel()
@@ -193,10 +225,374 @@ class TestTurnEndpoints:
         assert client.post("/api/turn/t-1/stop?token=wrong").status_code == 401
 
 
+def _stop(server: WebServer, turn_id: str, **who):
+    """``who``(``conn_id``·``viewer``)가 턴 하나의 정지를 누른다."""
+    return _client(server).post(f"/api/turn/{turn_id}/stop?token={TOKEN}", json=who)
+
+
+def _stop_room(server: WebServer, scope: str, **who):
+    return _client(server).post(
+        f"/api/stop?token={TOKEN}", json={"scope": scope, **who}
+    )
+
+
+class TestWhoStoppedATurn:
+    """멈춘 사람 — 먼저 누른 사람이 남고, 정지가 일을 끊은 턴에만 적힌다."""
+
+    @staticmethod
+    def _named(server: WebServer, conn_id: str, name: str, viewer: str = "") -> None:
+        server.renderer.hub.register(WebConnection(id=conn_id, viewer=viewer))
+        server.renderer.hub.set_nickname(conn_id, name)
+
+    def _room(self, *people: str):
+        """이름 붙은 사람들이 턴을 하나씩 연 방 — ``(server, turns, 방의 정지, {사람: (턴, 정지)})``."""
+        server, turns = _parallel(max_concurrent=len(people))
+        room = threading.Event()
+        server.set_stop_handle(room)
+        opened = {}
+        for name in people:
+            self._named(server, f"conn-{name}", name)
+            server.enqueue(f"conn-{name}", f"{name} asks")
+            opened[name] = _open(server, turns, room)
+        return server, turns, room, opened
+
+    @staticmethod
+    def _stopped_by(server: WebServer) -> dict:
+        return {t["label"]: t.get("stopped_by") for t in server.turns_view()["turns"]}
+
+    def test_the_first_presser_counts(self):
+        server, _turns, _room, opened = self._room("ann", "bob")
+        watcher = WebConnection(id="w")
+        server.renderer.hub.register(watcher)
+        _drain(watcher)
+        a, a_stop = opened["ann"]
+        for name in ("bob", "ann"):
+            assert _stop(server, a.id, conn_id=f"conn-{name}").status_code == 200
+        assert a_stop.is_set()
+        assert self._stopped_by(server) == {"ann": "bob", "bob": None}
+        told = [d for e, d in _drain(watcher) if e == "turn_stopping"]
+        assert [(d["turn_id"], d["by"]) for d in told] == [(a.id, "bob")]
+        assert server.remove_turn(a.id) == "bob"
+        assert server.remove_turn(a.id) == ""  # 멱등
+
+    def test_a_turn_that_was_already_stopping_is_not_the_later_pressers(self):
+        """누르지 않은 정지(🔁 확인의 Stop — 엔진이 플래그를 세운다) 뒤에 누른 사람은 멈춘 사람이 아니다."""
+        server, _turns, _room, opened = self._room("ann")
+        a, a_stop = opened["ann"]
+        a_stop.set()
+        assert _stop(server, a.id, conn_id="conn-ann").status_code == 200
+        assert self._stopped_by(server) == {"ann": None}
+
+    @pytest.mark.parametrize(
+        ("who", "shown"),
+        [
+            ({"conn_id": "conn-gone"}, "someone"),  # 끊긴 접속 — 이름을 모른다
+            ({"viewer": "bench-1"}, "bench-1"),  # 이름 없이 id 로만 아는 호출자
+        ],
+    )
+    def test_a_presser_without_a_name(self, who, shown):
+        server, _turns, _room, opened = self._room("ann")
+        assert _stop(server, opened["ann"][0].id, **who).status_code == 200
+        assert self._stopped_by(server) == {"ann": shown}
+
+    def test_the_main_stop_is_the_callers_own_turn(self):
+        server, turns, room, opened = self._room("ann", "bob")
+        self._named(server, "tab-1", "cat", viewer="v1")
+        self._named(server, "tab-2", "cat", viewer="v1")
+        r = _stop_room(server, "main", conn_id="conn-ann")
+        assert r.json() == {"stopped": True, "agents": []}
+        assert opened["ann"][1].is_set() and not opened["bob"][1].is_set()
+        assert not room.is_set()
+        assert self._stopped_by(server) == {"ann": "ann", "bob": None}
+        # 열린 턴이 없는 사람 — 남의 턴을 대신 멈추지 않는다
+        r = _stop_room(server, "main", conn_id="tab-2", viewer="v1")
+        assert r.json() == {"stopped": False, "agents": []}
+        # 같은 사람의 다른 탭은 그 사람이다
+        turns.close(opened["bob"][0].id)
+        server.remove_turn(opened["bob"][0].id)
+        server.enqueue("tab-1", "cat asks")
+        _cat, cat_stop = _open(server, turns, room)
+        assert _stop_room(server, "main", conn_id="tab-2").json()["stopped"] is True
+        assert cat_stop.is_set()
+        # 누구인지 모르면 누구의 턴인지도 모른다
+        r = _stop_room(server, "main")
+        assert r.status_code == 400
+        assert r.json()["detail"].startswith("say who is stopping it")
+
+    def test_stop_everything_marks_every_running_turn_and_tells_the_room(self):
+        server, turns, room, opened = self._room("ann", "bob")
+        server.agent_registry = SimpleNamespace(
+            quiet_stops=weakref.WeakSet(), stop_all_runs=lambda **kw: []
+        )
+        _stop(server, opened["ann"][0].id, conn_id="conn-ann")  # 먼저 스스로 멈췄다
+        watcher = WebConnection(id="w")
+        server.renderer.hub.register(watcher)
+        _drain(watcher)
+        r = _stop_room(server, "all", conn_id="conn-bob")
+        assert r.json() == {"stopped": True, "agents": []}
+        assert room.is_set() and room in server.agent_registry.quiet_stops
+        assert self._stopped_by(server) == {"ann": "ann", "bob": "bob"}
+        sent = _drain(watcher)
+        assert [d["turn_id"] for e, d in sent if e == "turn_stopping"] == [
+            opened["bob"][0].id
+        ]
+        # 순간의 알림이다 — 늦게 온 화면은 목록의 ``stopped_by`` 로 안다
+        late = server.renderer.hub.register(WebConnection(id="late"))
+        assert "turn_stopping" not in [e for e, _ in late]
+        (line,) = [d for e, d in sent if e == "turn_error"]
+        assert line["failed"] is False  # 오류가 아니라 중립 줄이다
+        assert line["content"] == (
+            "\u2068bob\u2069 pressed Stop everything — stopping everyone's turns and all agents' "
+            "current runs"
+        )
+        # 누르기 전에 열렸지만 아직 걸리지 않았던 턴도 그 사람이 멈춘 것이다
+        for turn, _s in opened.values():
+            turns.close(turn.id)
+            server.remove_turn(turn.id)
+        server.enqueue("conn-ann", "ann again")
+        _open(server, turns, room)
+        assert self._stopped_by(server) == {"ann": "bob"}
+        # 다시 눌러도 먼저 누른 사람이다
+        _stop_room(server, "all", conn_id="conn-ann")
+        server.enqueue("conn-bob", "bob again")
+        _open(server, turns, room)
+        assert self._stopped_by(server) == {"ann": "bob", "bob": "bob"}
+
+    def test_a_new_room_flag_forgets_who_set_the_old_one(self):
+        server, turns, _room, opened = self._room("ann")
+        server.trigger_stop(by="ann")
+        fresh = threading.Event()
+        server.set_stop_handle(fresh)
+        fresh.set()  # 사람이 누르지 않은 정지 (Ctrl+C)
+        turns.close(opened["ann"][0].id)
+        server.remove_turn(opened["ann"][0].id)
+        server.enqueue("conn-ann", "ann again")
+        _open(server, turns, fresh)
+        assert self._stopped_by(server) == {"ann": None}
+
+    def test_a_turn_that_registers_late_still_knows_who_stopped_it(self):
+        """턴의 스레드가 떴지만 아직 걸리지 않은 사이 "Stop everything" 이 서고, 방이 다음 턴에게 새 플래그까지 건 뒤에야
+        걸려도 — 그 턴을 멈춘 것은 옛 플래그이고, 누른 사람의 이름이 남는다."""
+        server, turns, room, bob = self._room("bob", "cat")
+        turns.close(bob["cat"][0].id)
+        server.remove_turn(bob["cat"][0].id)
+        self._named(server, "conn-ann", "ann")
+        server.enqueue("conn-ann", "ann asks")
+        late, opened = server.main_input.wait_to_open_turn(turns, timeout=0)
+        server.trigger_stop(by="bob")
+        server.set_stop_handle(threading.Event())
+        server.add_turn(
+            late, opened_by=opened["message"]["id"], stop=LinkedStop(room, bool)
+        )
+        assert self._stopped_by(server) == {"bob": "bob", "ann": "bob"}
+
+    def test_stop_everything_needs_no_name_and_says_nothing_when_idle(self):
+        server, _turns, _room, _opened = self._room("ann")
+        seen = []
+        server.renderer.error = lambda text, turn, **kw: seen.append(text)
+        assert _stop_room(server, "all").json()["stopped"] is True
+        assert seen[0].startswith("\u2068someone\u2069 pressed Stop everything")
+        server.set_stop_handle(None)
+        assert _stop_room(server, "all").json() == {"stopped": False, "agents": []}
+        assert len(seen) == 1
+        # 도는 턴 없이 에이전트만 멈췄어도 방은 누가 눌렀는지 본다 — 에이전트만의 정지는 이름을 묻지 않고 적지도 않는다
+        server.agent_registry = SimpleNamespace(
+            quiet_stops=weakref.WeakSet(), stop_all_runs=lambda **kw: ["agt-1"]
+        )
+        stopped = {"stopped": False, "agents": ["agt-1"]}
+        assert _stop_room(server, "agents").json() == stopped and len(seen) == 1
+        assert _stop_room(server, "all", conn_id="conn-ann").json() == stopped
+        assert seen[1].startswith("\u2068ann\u2069 pressed Stop everything")
+
+    def test_a_serial_room_is_as_before(self):
+        """직렬 방의 정지는 누구인지 묻지 않고, 아무것도 더 알리지 않는다."""
+        server = WebServer(WebRenderer(), token=TOKEN)
+        watcher = WebConnection(id="w")
+        server.renderer.hub.register(watcher)
+        _drain(watcher)
+        for scope in ("main", "all"):
+            handle = threading.Event()
+            server.set_stop_handle(handle)
+            r = _stop_room(server, scope, conn_id="w", viewer="v1")
+            assert r.json() == {"stopped": True, "agents": []} and handle.is_set()
+        assert _drain(watcher) == []
+
+
+class TestTheRoomsEpoch:
+    """``identity`` 의 ``epoch`` — 서버 프로세스의 표식. 다시 붙은 페이지가 재시작을 이것으로 안다(`sse.js`)."""
+
+    @staticmethod
+    def _identity(server: WebServer, conn: str) -> dict:
+        event, payload = server.renderer.hub.register(WebConnection(id=conn))[0]
+        assert event == "identity"
+        return payload
+
+    def test_every_parallel_server_has_its_own(self):
+        here, there = (
+            WebServer(WebRenderer(), token=TOKEN, parallel=True) for _ in range(2)
+        )
+        first, again = self._identity(here, "a"), self._identity(here, "b")
+        assert first["epoch"] and first["epoch"] == again["epoch"]
+        assert self._identity(there, "a")["epoch"] != first["epoch"]
+
+    def test_a_serial_room_has_none(self):
+        server = WebServer(WebRenderer(), token=TOKEN)
+        assert self._identity(server, "a") == {"conn_id": "a"}
+
+
+class TestAPersonsLane:
+    """``lane`` — 사람마다 번호 하나. 화면은 그것으로 같은 사람의 턴을 같은 색으로 묶는다."""
+
+    def test_the_list_gives_each_person_a_number_that_a_rename_keeps(self):
+        server, turns = _parallel(1)
+        hub = server.renderer.hub
+        for conn in ("conn-a", "conn-b"):
+            hub.register(WebConnection(id=conn))
+            hub.set_nickname(conn, "kim")  # 두 사람의 이름이 같다
+            server.enqueue(conn, "hi")
+        _open(server, turns)
+
+        def lanes():
+            view = server.turns_view()
+            return [(r["label"], r["lane"]) for r in view["turns"] + view["waiting"]]
+
+        assert lanes() == [("kim", 0), ("kim", 1)]
+        hub.set_nickname("conn-a", "system")  # 이름이 무엇이든 사람이다
+        assert lanes() == [("system", 0), ("kim", 1)]
+
+    def test_the_system_turn_has_none(self):
+        server, _turns = _parallel()
+        assert server.renderer.lane_of(SYSTEM) is None
+        server.add_turn(
+            Turn("t-1", SYSTEM), opened_by="mail", stop=LinkedStop(None, bool)
+        )
+        assert "lane" not in server.turns_view()["turns"][0]
+
+    def test_a_resumed_room_goes_on_counting(self, tmp_path):
+        """재시작 앞의 카드는 그 번호를 지니고, 뒤에 온 사람은 그 번호를 물려받지 않는다."""
+        before = WebRenderer(session_dir=str(tmp_path))
+        for i, person in enumerate(("v-a", "v-b"), 1):
+            before.begin_scope(
+                task_id=f"t-{i}", kind="turn", agent="main", lane=before.lane_of(person)
+            )
+            before.end_scope(task_id=f"t-{i}", kind="turn")
+        resumed = WebRenderer(session_dir=str(tmp_path))
+        resumed.replay_session(SimpleNamespace(get_raw_messages=list))
+        snapshot = resumed.hub.register(WebConnection(id="v"))
+        assert [d["lane"] for e, d in snapshot if e == "scope_start"] == [0, 1]
+        assert resumed.lane_of("v-c") == 2
+
+
+class TestTheStoppedTurnsCard:
+    """``scope_end`` 의 ``stopped_by`` — 정지가 그 턴의 일을 끊었을 때만, 그 이름으로."""
+
+    @staticmethod
+    def _end(work, *, by: str = "bob", session_dir=None) -> dict:
+        """턴 ``t-1`` 안에서 ``work(surface)`` 를 하고 끝낸다 — 그 턴의 ``scope_end``. ``by`` 가 도중에 눌렀다."""
+        server = WebServer(WebRenderer(session_dir=session_dir), token=TOKEN)
+        surface = WebSurface(
+            renderer=server.renderer,
+            server=server,
+            ctx=None,
+            binding=None,
+            dispatch=lambda *a: False,
+        )
+        turn = Turn(id="t-1", owner="conn-a")
+        surface.turn_began(turn, {"mail": {}}, threading.Event())
+        if by:
+            assert server.stop_turn("t-1", by)
+        work(surface)
+        surface.turn_ended(turn)
+        snapshot = server.renderer.hub.register(WebConnection(id="late"))
+        (end,) = [d for e, d in snapshot if e == "scope_end"]  # 늦게 온 화면도 받는다
+        return end
+
+    @staticmethod
+    def _run(**result):
+        return lambda surface: surface.run_ended(ToolResult(**result))
+
+    def test_a_cut_run_says_who(self):
+        end = self._end(self._run(success=False, stopped=True))
+        assert end["stopped_by"] == "bob" and end["success"] is True
+
+    @pytest.mark.parametrize(
+        ("work", "by"),
+        [
+            ({"success": True}, "bob"),  # 정지가 닿기 전에 답했다
+            ({"success": False, "error": "LLM call failed"}, "bob"),  # 실패로 끝났다
+            ({"success": False, "stopped": True}, ""),  # 누가 누른 정지가 아니다
+        ],
+    )
+    def test_otherwise_nothing_is_said(self, work, by):
+        assert "stopped_by" not in self._end(self._run(**work), by=by)
+
+    @pytest.mark.parametrize("kind", ["agent", "skill"])
+    @pytest.mark.parametrize("stopped", [True, False])
+    def test_a_command_turn_too(self, kind, stopped):
+        """명령(``@agent``·``/skill``)만 한 턴 — 런이 없어 명령의 끝이 말한다."""
+
+        def work(surface):
+            output = WebDispatchOutput(surface._renderer)
+            if kind == "agent":
+                output.agent_result("text", ok=False, stopped=stopped)
+            else:
+                output.skill_result("demo", "text", ok=False, stopped=stopped)
+
+        assert ("stopped_by" in self._end(work)) is stopped
+
+    def test_the_runs_own_end_is_the_last_word(self):
+        """런 도중의 명령이 끊겼어도(그 에이전트의 ■) 런이 스스로 끝났으면 멈춘 턴이 아니다."""
+
+        def work(surface):
+            WebDispatchOutput(surface._renderer).agent_result("x", stopped=True)
+            surface.run_ended(ToolResult(True))
+
+        assert "stopped_by" not in self._end(work)
+
+    def test_the_mark_is_that_turns_only(self):
+        r = WebRenderer()
+        r.turn_work_ended(cut=True)  # 턴 밖(직렬) — 아무 일도 없다
+        assert r._turns_cut == set()
+        for tid, cut in (("t-1", True), ("t-2", False)):
+            _in_turn(r, tid, lambda c=cut: r.turn_work_ended(cut=c))
+        assert r._turns_cut == set()  # 닫힌 턴의 것은 남지 않는다
+
+    def test_resume_draws_the_name_again(self, tmp_path):
+        """재개 — 새 프로세스가 사이드카(scopes.jsonl)로 다시 그린 카드에도 그 이름이 있다."""
+        self._end(self._run(success=False, stopped=True), session_dir=str(tmp_path))
+        resumed = WebRenderer(session_dir=str(tmp_path))
+        resumed.replay_session(SimpleNamespace(get_raw_messages=list))
+        snapshot = resumed.hub.register(WebConnection(id="v"))
+        (end,) = [d for e, d in snapshot if e == "scope_end"]
+        assert (end["task_id"], end["stopped_by"]) == ("t-1", "bob")
+
+    def test_resume_puts_the_words_back_in_their_turns_card(self, tmp_path):
+        """재개한 화면에서도 말풍선은 그 턴의 카드 안에 선다 — 살아 있을 때와 같은 ``turn_id``. 턴 밖의 말에는 없다."""
+        said = {"role": "user", "author": "ann", "author_is_user": True}
+
+        def work(surface):  # 말은 턴이 열린 뒤, 닫히기 전에 기록된다
+            said["ts"] = datetime.now().astimezone().isoformat()
+            surface.run_ended(ToolResult(True))
+
+        self._end(work, session_dir=str(tmp_path))
+        records = [
+            {**said, "content": "in the turn", "task_id": "t-1"},
+            {**said, "content": "outside"},
+        ]
+        resumed = WebRenderer(session_dir=str(tmp_path))
+        resumed.replay_session(SimpleNamespace(get_raw_messages=lambda: records))
+        snapshot = resumed.hub.register(WebConnection(id="v"))
+        words = {
+            d["content"]: d.get("turn_id") for e, d in snapshot if e == "user_message"
+        }
+        assert words == {"in the turn": "t-1", "outside": None}
+
+
 class TestStoppingOneTurnInARunningRoom:
     """부팅한 ``web --concurrency-contract parallel`` 에서 — A 의 턴만 멈추고 B 의 턴은 계속 돈다(연구 브랜치
     ``TestInterrupt.test_interrupts_only_the_named_turn`` 의 이식). 멈춘 턴은 그 사람의 자리를 놓는다 — A 의 다음 말이 새
-    턴을 연다(연구 브랜치 ``TestPerUserFairness.test_interrupted_turn_releases_the_gate``)."""
+    턴을 연다(연구 브랜치 ``TestPerUserFairness.test_interrupted_turn_releases_the_gate``). 누른 사람(B)은 끊긴 A 의 턴에만
+    적힌다."""
 
     def test_the_named_turn_stops_and_the_other_runs_on(self, tmp_path, monkeypatch):
         started = {k: threading.Event() for k in ("conn-a", "conn-b")}
@@ -222,21 +618,27 @@ class TestStoppingOneTurnInARunningRoom:
                 said,
             )
             a_id, b_id = by_owner["conn-a"]["id"], by_owner["conn-b"]["id"]
-            r = client.post(f"/api/turn/{a_id}/stop?token={web.server.token}")
+            url, bob = (
+                f"/api/turn/{a_id}/stop?token={web.server.token}",
+                {"viewer": "bob-1"},
+            )
+            r = client.post(url, json=bob)
             seen["response"] = (r.status_code, r.json(), a_id)
             _until(
                 lambda: [t.id for t in web.server.main_input.post.turns()] == [b_id],
                 "A's turn closes while B's stays open",
             )
             seen["after"] = client.get(f"/api/turns?token={web.server.token}").json()
-            seen["again"] = client.post(
-                f"/api/turn/{a_id}/stop?token={web.server.token}"
-            ).status_code
+            seen["again"] = client.post(url, json=bob).status_code
             web.say("conn-a", "TASK-A2", "ann")  # B 는 아직 돈다
             _until(lambda: len(a_turns(web)) == 2, "A's next words run")
             seen["a_turns"] = (a_turns(web), a_id)
             release_b.set()
             _until(lambda: web.server.main_input.post.turns() == (), "B finishes")
+            seen["ends"] = {
+                d["task_id"]: d.get("stopped_by") for d in web.events("scope_end")
+            }
+            seen["b_id"] = b_id
 
         _boot(
             tmp_path,
@@ -256,6 +658,9 @@ class TestStoppingOneTurnInARunningRoom:
         assert opened_by == said  # 그 턴을 연 말의 u-N — 표면이 건다
         assert [t["owner"] for t in seen["after"]["turns"]] == ["conn-b"]
         assert seen["again"] == 404  # 닫힌 턴
+        ends = seen["ends"]
+        assert ends.pop(a_id) == "bob-1"
+        assert seen["b_id"] in ends and set(ends.values()) == {None}
         (first, second), a_id = seen["a_turns"]
         assert first == f"main-{a_id}" and second != first  # 새 턴
 
@@ -1407,7 +1812,7 @@ class TestATurnsScreenGoesWithIt:
             server.enqueue("conn-a", "A")
             assert drawn.wait(_BOUND)
             if ending == "stop":
-                assert server.stop_turn(seen["tid"])
+                assert server.stop_turn(seen["tid"], "ann")
             _until(lambda: mi.post.turns() == (), "the turn closes")
         assert errors == []
         tid = seen["tid"]
@@ -1679,6 +2084,56 @@ class TestTurnBands:
             "asking": False,
         }
         assert read_status_file(tmp_path)["stuck"]["turns"] == 2
+
+
+class TestStalledStreamsOfTurns:
+    """무진전 대기 줄 — 병렬 턴 안의 호출은 스코프마다 슬롯 하나라 함께 기다리는 호출이 서로의 줄을 거두지 않는다."""
+
+    @staticmethod
+    def _slots(r) -> dict:
+        return dict(r.hub.sticky_items("stream_stall"))
+
+    def test_each_waiting_call_has_its_own_line(self):
+        r = WebRenderer()
+
+        def work():
+            r.stream_stall(kind="wait", elapsed_s=60, limit_s=600)
+            r.begin_scope(task_id="sk-1", kind="skill")
+            r.stream_stall(kind="wait", elapsed_s=30, limit_s=600)
+            both = self._slots(r)
+            r.stream_stall(kind="clear")
+            r.end_scope(task_id="sk-1", kind="skill")
+            return both, self._slots(r)
+
+        r.stream_stall(kind="wait", elapsed_s=90, limit_s=600)  # 턴 밖의 호출
+        both, after = _in_turn(r, "t-1", work)
+        assert {k: (d["elapsed_s"], d.get("turn_id")) for k, d in both.items()} == {
+            "stream_stall": (90, None),
+            "stream_stall:t-1": (60, "t-1"),
+            "stream_stall:sk-1": (30, "t-1"),
+        }
+        assert set(after) == {"stream_stall", "stream_stall:t-1"}
+        assert "task_id" not in both["stream_stall"]  # 직렬의 모양 그대로다
+
+    def test_a_closed_turn_takes_its_lines_with_it(self):
+        """거두지 못하고 닫힌 턴 — 그 턴의 줄만 거둔다."""
+        r = WebRenderer()
+        for tid in ("t-1", "t-2"):
+            _in_turn(
+                r, tid, lambda: r.stream_stall(kind="wait", elapsed_s=60, limit_s=600)
+            )
+        conn = WebConnection(id="v")
+        r.hub.register(conn)
+        _drain(conn)
+        r.turn_closed("t-1")
+        assert set(self._slots(r)) == {"stream_stall:t-2"}
+        ((name, cleared),) = _drain(conn)
+        assert name == "stream_stall"
+        assert (cleared["kind"], cleared["turn_id"], cleared["task_id"]) == (
+            "clear",
+            "t-1",
+            "t-1",
+        )
 
 
 class TestJobChipLabels:

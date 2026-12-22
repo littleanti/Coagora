@@ -12,8 +12,10 @@ import {
   attachRefreshSupport,
   attachRemove,
 } from "./attach.js";
-import { ovActiveChannel, postStop } from "./channels.js";
+import { ovActiveChannel, ovSetChannel, postStop } from "./channels.js";
 import { sendOnce } from "./send.js";
+import { busyForMe, isStopping, myTurn, roomIsParallel, stopTurn } from "./turns.js";
+import { viewerId } from "./viewer.js";
 import { ovSyncChannels } from "./runs.js";
 
 // True when the Send button is acting as a Stop button: chat mode +
@@ -27,14 +29,16 @@ import { ovSyncChannels } from "./runs.js";
 // (injected at the next turn boundary), so Stop is a separate button.
 function isBusyChat() {
   // 확인을 기다리는 동안에도 Stop 이 보인다(6d) — 그 정지가 기다리는 호출을 깨운다.
-  return session.workerBusy;
+  // 병렬 방에서는 내 턴이 열려 있을 때만 — 이 단추는 내 턴의 것이다(남의 턴은 턴 목록에서).
+  return busyForMe();
 }
 
 function updateSendEnabled() {
   // Send is always enabled (chat idle → starts a run; chat busy → queues).
   // Stop is a SEPARATE button shown only while a chat run is in flight.
   const busy = isBusyChat();
-  const stopping = busy && session.stopRequested;
+  const mine = roomIsParallel() ? myTurn() : null;
+  const stopping = busy && (session.stopRequested || !!(mine && isStopping(mine)));
   $send.disabled = false;
   $send.textContent = "Send";
   if ($chatStop) {
@@ -42,9 +46,27 @@ function updateSendEnabled() {
     $chatStop.disabled = stopping;
     $chatStop.textContent = stopping ? "Stopping…" : "Stop";
   }
+  if (roomIsParallel()) nameParallelStops(!!mine);
   // placeholder 는 채널(+busy) 인지형 — ovApplyChannelInput 단일 소유. 채널 줄 끝 ■ all·Stop ▾ 도
   // main 의 바쁨을 본다(v10.142.0) — 채널 동기화가 셋을 함께 다시 그린다.
   ovSyncChannels();
+}
+
+/** 병렬 방의 정지는 범위가 다르다 — 단추와 ▾ 메뉴가 그대로 말하게 한다: Stop 은 내 턴만, 방 전체는
+ * "Stop everything" 하나다. */
+function nameParallelStops(mine) {
+  if ($chatStop) $chatStop.title = "Stop your turn — other people's turns keep going";
+  if (!$stopMenu) return;
+  const say = function (scope, name, what) {
+    const item = $stopMenu.querySelector('[data-scope="' + scope + '"]');
+    if (!item) return null;
+    item.textContent = name;
+    item.appendChild(el("small", [], what));
+    return item;
+  };
+  const own = say("main", "Stop my turn", "Ends your turn only. Other people's turns and agents keep working.");
+  if (own) own.hidden = !mine;
+  say("all", "Stop everything", "Everyone's turns and all agents' current runs. Resident agents stay alive; background jobs keep running.");
 }
 
 // ── Input mode switching ───────────────────
@@ -110,6 +132,7 @@ export function highlightDangerHtml(command, spans) {
 // ── POST helpers ───────────────────────────
 function postInput(body, signal) {
   body.conn_id = session.connId; // identifies the sender (queued-message ownership)
+  body.viewer = viewerId; // the person — takes effect in a parallel room only
   return fetch(
     "api/input",
     {
@@ -198,6 +221,11 @@ function requestStop(scope) {
   // ``scope`` (v10.142.0): "main"(본체) · "agents"(▾ Stop all agents — main 은 계속이라 Stopping… 없음) ·
   // "all"(▾ Stop everything).
   closeStopMenu();
+  if (scope === "main" && roomIsParallel()) {
+    const mine = myTurn();
+    if (mine) stopTurn(mine.id); // "Stopping…" 은 그 턴의 것 — 닫힐 때 풀린다
+    return;
+  }
   if (scope !== "agents") {
     session.stopRequested = true;
     updateSendEnabled();
@@ -244,6 +272,40 @@ $send.addEventListener("click", function () {
   // 입력창은 항상 chat(idle→런 시작·busy→큐). main ask 답변은 트레이가 담당.
   submitChatOrPrompt();
 });
+// 페이지가 스스로 새로 열린다(sse.js) — 쓰던 글을 받을 창과 함께 새 페이지로 건넨다. 닫히기까지 더 친 글·보낸 글도(pagehide).
+const DRAFT_KEY = "agentcli_draft";
+function keepDraft() {
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ text: $input.value, channel: ovActiveChannel }));
+  } catch (e) {
+    // 막힌 저장소 — 글을 건넬 곳이 없다
+  }
+}
+document.addEventListener("agentcli:reopen", function () {
+  keepDraft();
+  window.addEventListener("pagehide", keepDraft);
+});
+function takeDraft() {
+  try {
+    const kept = sessionStorage.getItem(DRAFT_KEY);
+    sessionStorage.removeItem(DRAFT_KEY);
+    return JSON.parse(kept);
+  } catch (e) {
+    return null; // 막힌 저장소 — 건네받은 글이 없는 것과 같다
+  }
+}
+const draft = takeDraft();
+if (draft && draft.text) {
+  // 이 페이지에 먼저 친 글은 그 뒤에 잇는다
+  if (!$input.value.startsWith(draft.text)) $input.value = draft.text + $input.value;
+  $input.focus();
+  // 에이전트에게 쓰던 글이면 첫 스냅샷이 끝나는 대로 그 창에서 — 그 에이전트가 이제 없으면 main 이다(`ovSyncChannels`)
+  let channel = draft.channel;
+  es.addEventListener("snapshot_end", function () {
+    if (channel !== "main") ovSetChannel(channel);
+    channel = "main";
+  });
+}
 $input.addEventListener("keydown", function (e) {
   // ``e.isComposing`` / ``keyCode === 229`` guard the IME commit
   // step: when typing Korean / Japanese / Chinese, the Enter that
@@ -265,9 +327,10 @@ $input.addEventListener("keydown", function (e) {
   }
 });
 
-// Open turns in the last worker_state (parallel turns, +pt.15; 0 when the
-// event carries no counts).
-let activeTurns = 0;
+document.addEventListener("agentcli:turns", updateSendEnabled); // 내 턴이 열렸다·닫혔다·멈추는 중이다
+// Turns ever opened, as of the last worker_state (parallel turns — it only
+// goes up; 0 when the event carries no counts).
+let openedTurns = 0;
 es.addEventListener("worker_state", function (e) {
   // Server-side flip: worker_busy fires right after popping a
   // user message, worker_idle right before the next dequeue
@@ -277,18 +340,18 @@ es.addEventListener("worker_state", function (e) {
   // state on the very first event, without having to wait for
   // the worker to actually transition.
   const d = JSON.parse(e.data);
-  const wasActive = activeTurns;
   session.workerBusy = !!d.busy;
-  activeTurns = d.active_turns || 0;
   // A real transition ends a pending stop: idle = the turns we were
-  // stopping have finished; one more open turn (idle has none) = a fresh
-  // turn started (Stop applies to it anew). Parallel turns (+pt.15) also
-  // send count-only updates while busy — a person queued, a stopped turn
-  // closed — those keep it, so "Stopping…" does not flip back to "Stop".
-  // Serial events carry no counts and end it on every event, as before.
-  if (!("active_turns" in d) || !session.workerBusy || activeTurns > wasActive) {
+  // stopping have finished; a turn opened since = a fresh turn (Stop applies
+  // to it anew) — also when the open count stays 1 → 1 because a stopped turn
+  // closed just before it. Parallel turns also send count-only updates while
+  // busy — a person queued, a stopped turn closed — those keep it, so
+  // "Stopping…" does not flip back to "Stop". Serial events carry no counts
+  // and end it on every event, as before.
+  if (!("opened_turns" in d) || !session.workerBusy || d.opened_turns > openedTurns) {
     session.stopRequested = false;
   }
+  openedTurns = d.opened_turns || 0;
   updateSendEnabled();
   // 런이 끝났다 — 첫 이미지 런이 모델의 vision 여부를 정했을 수 있다 (v10.60.0).
   if (!session.workerBusy) attachRefreshSupport();

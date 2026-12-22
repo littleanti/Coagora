@@ -36,6 +36,7 @@ import { miniThumbs, thumbStrip } from "./thumbs.js";
 import { makeRow, peerLabel } from "./cards.js";
 import { attachMessage } from "./attach.js";
 import { sendOnce } from "./send.js";
+import { busyForMe, roomIsParallel } from "./turns.js";
 
 // ── 런 블록 (v9.23.0, docs/chat-ui §12) ─────────────────────
 // 에이전트 채널의 단위는 **런**이다: 런이 시작될 때 블록이 열리고
@@ -499,7 +500,14 @@ export function ovSyncChannels() {
 // 붙어 범위를 고른다. Stop 의 보임·Stopping… 은 input.js 의 updateSendEnabled 가 정하고 여기는 ▾ 만 본다.
 function ovSyncStopMore() {
   if (!$chatStopMore) return;
-  var show = !$chatStop.hidden && !$chatStop.disabled && ovRoster.some(ovAgentWorking);
+  var agents = ovRoster.some(ovAgentWorking);
+  var show = !$chatStop.hidden && !$chatStop.disabled && agents;
+  if (roomIsParallel()) {
+    // 병렬 방: 방 전체의 정지(Stop everything)는 여기뿐이라, 내 턴이 없어도 누구의 턴이든 도는 동안 선다
+    show = session.workerBusy && !session.stopRequested;
+    var item = $stopMenu && $stopMenu.querySelector('[data-scope="agents"]');
+    if (item) item.hidden = !agents;
+  }
   $chatStopMore.hidden = !show;
   if (!show && $stopMenu && $stopMenu.hidden === false) {
     $stopMenu.hidden = true; // ▾ 가 사라지면 열린 메뉴도 닫는다
@@ -615,7 +623,7 @@ export function ovApplyChannelInput() {
   } else if (ovActiveChannel !== "main") {
     $input.placeholder = "To " + ovAgentLabel(ovActiveChannel) + "… (Enter to send)";
   } else {
-    $input.placeholder = session.workerBusy
+    $input.placeholder = busyForMe()
       ? "Worker is processing… your message will be queued (injected next turn)"
       : "Type a message — Enter to send, Shift+Enter for newline";
   }

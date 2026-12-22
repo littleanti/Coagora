@@ -168,6 +168,8 @@ v10.116.0 의 `test_app_markdown` 은 `js_text("main")` 을 `(function(){ … })
 | `markdown.js` | [4] + `imageUrl`(v10.183.0 부터 `mediaUrl`) | 309 | 이스케이프·마크다운·diff 색칠·그림 주소. 순수 모듈 |
 | `scroll.js` | [7] | 156 | 따라가기 |
 | `sse.js` | [24] | 108 | `export const es`·연결 표시·`copyToClipboard` |
+| `viewer.js` | — (v10.189.0+pt.17 신규) | — | 이 브라우저의 사람 id `viewerId`(localStorage)와 안전한 `storedItem`·`storeItem`. 순환 밖 잎, import 없음 — 스트림 주소가 읽어 `sse` 앞 |
+| `turns.js` | — (v10.189.0+pt.17 신규) | — | 병렬 방의 턴 화면(칩·목록·Stop·카드 발치의 ⏳/🔁·레인). 순환 밖 잎 — `ledger`·`stuck` 의 글을 쓴다. 순환 쪽에는 `agentcli:turns` 이벤트로 알린다 |
 | `copy.js` | [9] | 76 | 복사, 훅 `__cardMarkdown`·`__timelineMarkdown` |
 | `attach.js` | [23] | 147 | 이미지 첨부 |
 | `send.js` | — (v10.155.0 신규) | 54 | 보내기 한 번(`sendOnce`) — 입력창·트레이 답·확인·글 없는 버튼이 같이 쓴다. 순환 밖 잎, import 없음 |
@@ -299,8 +301,10 @@ boot dom state markdown scroll sse copy attach ledger stuck | progress thumbs ca
 
 순서가 옮겨 간 나머지 top-level 부작용은 서로 무관함을 확인했다.
 
-- 같은 대상·같은 이벤트에 여러 모듈이 리스너를 거는 곳이 없다. SSE 이벤트 종류마다 등록은
-  한 모듈 한 번이다. (v10.119.0 의 `open_items` 는 ledger, `document` 의 `agentcli:jump` 는 channels,
+- 분할 당시 같은 대상·같은 이벤트에 여러 모듈이 리스너를 거는 곳이 없었다. SSE 이벤트 종류마다 등록은
+  한 모듈 한 번이었다. 지금은 같은 이벤트를 여러 모듈이 듣는다(`turns`·`progress`·`changes` 의 `scope_end` 등) — 저마다 자기
+  화면만 고쳐 차례에 기대지 않는다. 예외는 `sse.js` 의 문지기(다시 붙은 스트림의 아는 이벤트를 거른다)로, `es.addEventListener` 가
+  이름마다 맨 앞에 건다. (v10.119.0 의 `open_items` 는 ledger, `document` 의 `agentcli:jump` 는 channels,
   v10.120.0 의 `stuck` 은 stuck 하나씩이다. 잎이 순환 안 함수를 부를 일은 이벤트로 넘긴다 — 잎이 순환 모듈을 import 하면 잎이
   순환에 들어가고, app.js 순서상 channels 보다 앞이라 진입점이 바뀐다.)
 - `scroll.js` 의 `MutationObserver`(#messages)는 잎이라 channels 의 IIFE 가 #messages 를

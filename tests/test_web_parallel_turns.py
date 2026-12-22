@@ -5,7 +5,7 @@
 - 옵션: ``web --concurrency-contract serial|parallel``(기본 serial)·``--max-concurrent-turns N``(기본 4, 1 이상 — 병렬일
   때만 본다, 직렬은 무시). 병렬이면 주지 않은 ``--lock-scope`` 가 conflict 다(준 값이 이긴다). run 에는 둘 다 없다.
 - 부트 배선(실제 ``web()`` 을 uvicorn 직전까지): 직렬은 `MainActor` 그대로, 병렬은 그 상한의 `TurnsActor`. 사람의 말이
-  그 사람의 턴이 되어 ``main-<턴>`` 스레드에서 돈다. ``/api/stop`` 은 모든 턴을 멈춘다. 끄면 턴이 모두 닫힌다.
+  그 사람의 턴이 되어 ``main-<턴>`` 스레드에서 돈다. "Stop everything" 은 모든 턴을 멈춘다. 끄면 턴이 모두 닫힌다.
 - 화면: ``worker_state`` 는 직렬이면 ``{busy}`` 그대로, 병렬이면 ``{busy, active_turns, pending_turns, opened_turns}``
   (``opened_turns`` 는 F8 ``+pt.16``). status.json 의
   ``active_turns`` 는 0 이면 없다. 턴마다 렌더러 스코프 하나(``kind="turn"``), 확인 카드는 그 턴의 이름표, 📋 띠는 주인마다의
@@ -424,7 +424,7 @@ class TestQueuedMessageBecomesATurn:
         (bubble,) = [b for b in seen["bubbles"] if "TASK-A" in str(b)]
         assert bubble["task_id"] == turn.id
 
-    def test_the_stop_button_stops_every_turn(self, tmp_path, monkeypatch):
+    def test_stop_everything_stops_every_turn(self, tmp_path, monkeypatch):
         started = {k: threading.Event() for k in ("conn-a", "conn-b")}
         seen: dict = {}
 
@@ -433,10 +433,12 @@ class TestQueuedMessageBecomesATurn:
             web.say("conn-b", "TASK-B", "bob")
             assert started["conn-a"].wait(_BOUND) and started["conn-b"].wait(_BOUND)
             r = web.client().post(
-                f"/api/stop?token={web.server.token}", json={"scope": "main"}
+                f"/api/stop?token={web.server.token}",
+                json={"scope": "all", "viewer": "cat-1"},
             )
             seen["response"] = r.json()
             _until(lambda: web.server.main_input.post.turns() == (), "both turns stop")
+            seen["by"] = [d["stopped_by"] for d in web.events("scope_end")]
 
         _boot(
             tmp_path,
@@ -450,6 +452,7 @@ class TestQueuedMessageBecomesATurn:
             },
         )
         assert seen["response"] == {"stopped": True, "agents": []}
+        assert seen["by"] == ["cat-1", "cat-1"]
 
     def test_a_person_past_the_limit_waits_and_is_counted(self, tmp_path, monkeypatch):
         """상한 1 — B 의 명령은 A 의 턴이 닫히기를 기다리고 ``pending_turns`` 로 보인다."""
@@ -1068,7 +1071,7 @@ class TestTurnScopesAndConfirmLabels:
     @pytest.mark.parametrize(
         ("owner", "item", "label"),
         [
-            (SYSTEM, None, "system"),
+            (SYSTEM, None, "⚙ system"),
             ("user:alice", None, "alice"),
             ("user", None, "user"),
             # 사람의 지금 별명 — 말에 적힌(보낼 때의) 별명이 아니라

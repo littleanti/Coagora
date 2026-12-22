@@ -14,6 +14,7 @@ playwright+chromium 필요).
 from __future__ import annotations
 
 import os
+import queue
 import socket
 import threading
 import time
@@ -63,7 +64,7 @@ class WebStack:
     — 시나리오마다 필요한 대기 상대가 다르므로 픽스처는 전송층만 소유.
     """
 
-    def __init__(self):
+    def __init__(self, *, parallel: bool = False):
         import pathlib
         import tempfile
 
@@ -92,7 +93,11 @@ class WebStack:
         caps = ModelCapabilities(32768, 4096, True, supports_grammar=True)
         self.binding = make_binding(capabilities=caps, model="Test-Model-8bit")
         self.server = WebServer(
-            self.renderer, token=self.token, ctx=self.ctx, binding=self.binding
+            self.renderer,
+            token=self.token,
+            ctx=self.ctx,
+            binding=self.binding,
+            parallel=parallel,
         )
         self.server.agent_registry = AgentRegistry(pathlib.Path(self._ctxdir))
         # 확인(6d)은 세션의 레지스트리에 걸고 렌더러로 그린다 — 실 부트와 같은 두 전역
@@ -203,9 +208,110 @@ class WebStack:
         t.start()
 
 
+class LiveTurn:
+    """열린 병렬 턴 하나 — 펌프의 턴 스레드(`pump.TurnsActor._turn`)처럼 자기 스레드에서 표면과 렌더러를 부른다.
+
+    ``do(fn)`` 은 ``fn(renderer)`` 를 그 스레드에서 돌리고 끝날 때까지 기다린다 — 테스트가 여러 턴의 사건 순서를
+    쥔다. ``close()`` 는 턴의 끝(`run_ended` → `turn_ended` → `close_turn`) — 정지가 섰으면 그것으로 끊긴 런이고,
+    ``finished`` 면 정지가 닿기 전에 스스로 끝난 런이다."""
+
+    def __init__(self, room: ParallelStack, turn, opened: dict):
+        from agent_cli.context.manager import origin_turn_scope
+        from agent_cli.subagent.agent_stop import LinkedStop
+        from agent_cli.tools.result import ToolResult
+
+        self.id = turn.id
+        self.stop = LinkedStop(room.room_stop, lambda: False)
+        self._finished = False
+        self._calls: queue.SimpleQueue = queue.SimpleQueue()
+
+        def run():
+            surface = room.surface
+            with origin_turn_scope(room.ctx, turn.id):
+                surface.turn_began(turn, opened, self.stop)
+                if opened.get("message") is not None:
+                    surface.echo(opened["message"])
+                while (call := self._calls.get()) is not None:
+                    fn, done = call
+                    fn(room.renderer)
+                    done.set()
+                cut = self.stop.is_set() and not self._finished
+                surface.run_ended(ToolResult(not cut, stopped=cut))
+                surface.turn_ended(turn)
+            room.server.main_input.close_turn(room.turns, turn.id)
+
+        self._thread = threading.Thread(target=run, daemon=True)
+        self._thread.start()
+        self.do(lambda r: None)  # 카드와 말풍선이 나갔다
+
+    def do(self, fn):
+        done = threading.Event()
+        self._calls.put((fn, done))
+        assert done.wait(10), "the turn thread did not run the call"
+
+    def close(self, *, finished: bool = False):
+        self._finished = finished
+        self._calls.put(None)
+        self._thread.join(timeout=10)
+        assert not self._thread.is_alive()
+
+
+class ParallelStack(WebStack):
+    """병렬 방 — 실 서버·표면·턴 레지스트리, 턴의 일만 테스트가 한다(`LiveTurn`)."""
+
+    def __init__(self, *, max_concurrent: int = 2):
+        from agent_cli.main_input import MAIN
+        from agent_cli.turns import TurnRegistry
+        from agent_cli.web.surface import WebSurface
+
+        super().__init__(parallel=True)
+        self.turns = TurnRegistry(
+            self.server.main_input.post, MAIN, max_concurrent=max_concurrent
+        )
+        self.surface = WebSurface(
+            renderer=self.renderer,
+            server=self.server,
+            ctx=self.ctx,
+            binding=self.binding,
+            dispatch=lambda *a: False,
+        )
+        self.room_stop = threading.Event()
+        self.server.set_stop_handle(self.room_stop)
+        self.server.broadcast_queue()  # 실 부트와 같다 — 턴의 수가 첫 스냅샷부터 있다
+        self._live: list[LiveTurn] = []
+
+    def open_turn(self) -> LiveTurn:
+        """줄 선 것(사람의 말·우편) 가운데 다음 하나로 턴을 연다."""
+        got = self.server.main_input.wait_to_open_turn(self.turns, timeout=5)
+        assert got is not None, "nothing is waiting for a turn"
+        self.renderer.worker_busy()
+        live = LiveTurn(self, *got)
+        self._live.append(live)
+        return live
+
+    def close_turn(self, live: LiveTurn, *, finished: bool = False) -> None:
+        self._live.remove(live)
+        live.close(finished=finished)
+        if not self._live:
+            self.renderer.worker_idle()
+
+    def stop(self):
+        for live in list(self._live):
+            self.close_turn(live)
+        super().stop()
+
+
 @pytest.fixture
 def stack():
     s = WebStack()
+    s.start()
+    yield s
+    s.stop()
+
+
+@pytest.fixture
+def room():
+    s = ParallelStack()
     s.start()
     yield s
     s.stop()

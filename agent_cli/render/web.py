@@ -224,6 +224,9 @@ class WebRenderer(Renderer):
         # ``begin_scope`` so the inspector chip row can name each
         # sub-agent ("code-analyst·1") without re-deriving it from the timeline.
         self._prompt_scope_labels: dict[str, dict[str, Any]] = {}
+        # 병렬 턴의 사람 → 번호, 다음 사람이 받을 번호 (`lane_of`)
+        self._lanes: dict[str, int] = {}
+        self._next_lane = 0
         # 스레드 → 다음 카드에 붙일 표시 전용 주석 (``note_next``)
         self._pending_notes: dict[int, str] = {}
         # 다음 카드 이벤트가 가리킬 history 레코드 서수 (v10.6.0, 모델 시점) —
@@ -247,6 +250,8 @@ class WebRenderer(Renderer):
         self._card_container: dict[int, str] = {}
         #: 열쇠 → 그 카드에서 열린 스코프들 — 묶일 때 재개 사이드카에 그 서수를 적는다(``scope_hidx``)
         self._scopes_awaiting: dict[int, list[str]] = {}
+        #: 일이 정지로 끊긴 열린 병렬 턴 (`turn_work_ended`) — 그 턴의 `end_scope` 가 읽고 지운다. ``_lock`` 아래.
+        self._turns_cut: set[str] = set()
         # 스코프(task_id) → 스트리밍 누적 {stream_chars, thinking_chars, last_*}.
         # 인스턴스 하나로 두면 동시에 도는 에이전트들의 토큰이 더해진다 (v9.9.0).
         self._tick_state: dict[str, dict[str, float]] = {}
@@ -578,6 +583,7 @@ class WebRenderer(Renderer):
         parent: str | None = None,
         ts: float | None = None,
         ctx_dir: str | None = None,
+        lane: int | None = None,
     ) -> None:
         """Enter a nested scope (``kind`` = "skill" | "run") — the SINGLE path
         for skill subloops AND harness jobs. Registers the current
@@ -596,6 +602,8 @@ class WebRenderer(Renderer):
         dir. Logged into the resume sidecar with the rest of the payload; the
         resume replay uses it to re-emit the scope's INNER turns into its card
         (they live in that directory's ``history.jsonl``, not in main's).
+
+        ``lane`` — a parallel turn's person (`lane_of`); absent for the system turn.
 
         The event also carries ``hidx`` — the history ordinal of the record
         that opened this scope, in the PARENT's context (the parent's latest
@@ -640,6 +648,8 @@ class WebRenderer(Renderer):
             payload["ts"] = ts
         if ctx_dir:
             payload["ctx_dir"] = ctx_dir
+        if lane is not None:
+            payload["lane"] = lane
         if caller_hidx is not None:
             payload["hidx"] = caller_hidx
         elif caller_card is not None:
@@ -654,11 +664,17 @@ class WebRenderer(Renderer):
         success: bool = True,
         duration_s: float = 0.0,
         error: str = "",
+        stopped_by: str = "",
     ) -> None:
         """Leave a scope opened by :meth:`begin_scope`; emit persistent
         ``scope_end`` (✓/✗ + duration caps the card). Routing is restored to
         the ENCLOSING scope (nested same-thread scopes are safe — a skill that
-        runs another skill in the same thread resumes the outer card on exit)."""
+        runs another skill in the same thread resumes the outer card on exit).
+
+        ``stopped_by`` — who pressed Stop on this turn (F8). The event carries it
+        only when the stop cut the turn's work (:meth:`turn_work_ended`): a turn that
+        finished before the stop reached it was not stopped. The event is in the
+        replay buffer and the resume sidecar, so the name stays on the card."""
         tid = threading.get_ident()
         with self._lock:
             stack = self._thread_prompt_scopes.get(tid, [])
@@ -672,6 +688,8 @@ class WebRenderer(Renderer):
                 # 스코프를 다 닫은 스레드의 잔여 pending thought 정리 —
                 # thought() 후 action/final 없이 죽은 워커의 슬롯 누수 방지 (P0-5).
                 self._pending_thoughts.pop(tid, None)
+            cut = task_id in self._turns_cut
+            self._turns_cut.discard(task_id)
         self._finalize_prompt_scope(task_id)  # 동적 컨텍스트 live→고정
         self.set_thread_agent("")  # worker's prompt label no longer applies
         payload = {
@@ -682,7 +700,23 @@ class WebRenderer(Renderer):
         }
         if error:
             payload["error"] = error
+        if cut and stopped_by:
+            payload["stopped_by"] = stopped_by
         self._emit("scope_end", payload, persistent=True)
+
+    def turn_work_ended(self, *, cut: bool) -> None:
+        """이 스레드의 병렬 턴의 일(런이나 명령)이 끝났다 — ``cut`` 이면 정지로 끊겼고, 그 턴의 끝(`end_scope`)이 멈춘
+        사람을 적는다. 마지막 일이 정한다: 런 도중의 명령이 끊겼어도 런이 스스로 끝났으면 멈춘 턴이 아니다. 턴 밖
+        (직렬)이면 아무것도 하지 않는다."""
+        turn_id = self._turn_of_scope(self._current_task_id() or "")
+        if not turn_id:
+            return
+        with self._lock:
+            (self._turns_cut.add if cut else self._turns_cut.discard)(turn_id)
+
+    def turn_stopping(self, turn_id: str, by: str) -> None:
+        """누가 열린 병렬 턴의 정지를 눌렀다 — 턴 목록을 보는 화면들이 다시 가져온다(``/api/turns`` 의 ``stopped_by``)."""
+        self._emit("turn_stopping", {"turn_id": turn_id, "by": by}, persistent=False)
 
     # ── teammate 요청별 표시 (P1) ────────────────────
     # 스코프(상시, worker 의 begin_prompt_scope(key) 소유)와 분리된 요청별
@@ -1305,6 +1339,14 @@ class WebRenderer(Renderer):
 
     def _emit_scope_replay(self, item: tuple[float, str, dict[str, Any]]) -> None:
         _ts, event, data = item
+        if event == "scope_start" and data.get("kind") == "turn":
+            # 살아 있을 때처럼(`begin_scope`) 그 스코프를 턴으로 안다 — 그 턴의 말풍선에 ``turn_id`` 가 붙어 카드 안에 선다
+            with self._lock:
+                self._prompt_scope_labels.setdefault(
+                    data["task_id"], {"agent": data.get("agent", ""), "kind": "turn"}
+                )
+                # 재시작 앞 사람의 번호는 그 카드의 것이다 — 이제부터의 사람은 그 뒤의 번호를 받는다
+                self._next_lane = max(self._next_lane, data.get("lane", -1) + 1)
         self._replay_ts = data.get("ts")
         self._emit(event, data, persistent=True)
 
@@ -1556,7 +1598,11 @@ class WebRenderer(Renderer):
         ``persistent=False``: 대기는 "지금 몇 초째"라는 순간 상태라 replay
         에 실으면 지난 대기가 되살아난다(compaction 마커와 동형). 대신 긴
         대기 중 접속한 뷰어도 현재 상태를 봐야 하므로 **sticky 슬롯**에
-        실어 재접속 snapshot 으로 복원하고, 대기가 끝나면 슬롯을 비운다."""
+        실어 재접속 snapshot 으로 복원하고, 대기가 끝나면 슬롯을 비운다.
+
+        슬롯은 방에 하나다. 병렬 턴 안의 호출(그 턴에서 연 스킬·에이전트의 것도)만 스코프마다 하나
+        ``stream_stall:<스코프>`` 이고 ``turn_id``·``task_id`` 를 싣는다 (F8) — 함께 도는 두 호출이 한 슬롯을 나누면
+        한쪽의 끝이 아직 기다리는 다른 쪽의 줄을 거둔다. 거두지 못하고 닫힌 턴의 것은 `turn_closed` 가 거둔다."""
         payload = {
             "kind": kind,
             "elapsed_s": int(elapsed_s),
@@ -1564,14 +1610,20 @@ class WebRenderer(Renderer):
             "attempt": int(attempt),
             "attempts": int(attempts),
         }
+        slot = "stream_stall"
+        scope = self._current_task_id() or ""
+        turn_id = self._turn_of_scope(scope)
+        if turn_id:
+            slot = f"stream_stall:{scope}"
+            payload |= {"task_id": scope, "turn_id": turn_id}
         if kind == "wait":
             # set_sticky 가 라이브 브로드캐스트까지 겸한다 — _emit 을 따로
             # 부르면 같은 프레임이 두 번 간다.
-            self.set_sticky("stream_stall", "stream_stall", payload)
+            self.set_sticky(slot, "stream_stall", payload)
         else:
             # 재전송은 기록으로 남지만(라이브 이벤트), 제자리 대기 줄은
             # 새 시도의 첫 wait 이 다시 채운다 — 낡은 경과 시간을 남기지 않는다.
-            self.clear_sticky("stream_stall")
+            self.clear_sticky(slot)
             self._emit("stream_stall", payload, persistent=False)
 
     def note_next(self, text: str) -> None:
@@ -1725,7 +1777,7 @@ class WebRenderer(Renderer):
 
         main 의 병렬 턴 자신의 루프(`_own_turn`)이면 그 턴의 띠다 (F8): 슬롯 ``stuck:<턴>``, 이벤트는 같은 ``stuck`` 에
         ``turn_id`` 를 싣는다(화면이 그 턴의 카드에 그린다). status.json 의 ``stuck`` 은 방의 것만이다. 턴이 닫히면
-        `clear_turn_bands` 가 거둔다."""
+        `turn_closed` 가 거둔다."""
         turn_id = self._own_turn()
         if not turn_id and self.in_nested_render():
             return
@@ -1789,9 +1841,9 @@ class WebRenderer(Renderer):
 
     def turn_closed(self, turn_id: str) -> None:
         """main 의 병렬 턴이 닫혔다(그 턴의 스레드가 부른다 — `WebSurface.turn_ended`). 그 턴의 🔁·⏳ 띠(`stale_loop`·
-        `wait_in_place` 의 ``<이름>:<턴>`` 슬롯)가 남았으면 거두고 숨기라는 휘발 이벤트를 보낸다(런이 거두지 못하고 끝난
-        턴 — 예외 등). 그 턴의 레코드를 기다리던 카드는 더 묶이지 않는다 — 열쇠를 잊는다(그 카드와 거기서 연 스코프는 서수
-        없이 남는다)."""
+        `wait_in_place` 의 ``<이름>:<턴>`` 슬롯)와 무진전 대기 줄(`stream_stall` 의 ``stream_stall:<스코프>`` 중 그 턴의
+        것)이 남았으면 거두고 숨기라는 휘발 이벤트를 보낸다(런이 거두지 못하고 끝난 턴 — 예외 등). 그 턴의 레코드를
+        기다리던 카드는 더 묶이지 않는다 — 열쇠를 잊는다(그 카드와 거기서 연 스코프는 서수 없이 남는다)."""
         with self._lock:  # `turn_record_added`·`begin_scope` 와 같은 락
             for key in self._cards_awaiting.pop(turn_id, None) or ():
                 # 그 카드가 놓인 컨테이너의 몫(``_container_card``)은 그 컨테이너가 닫힐 때(``scope_end``) 걷힌다
@@ -1808,6 +1860,10 @@ class WebRenderer(Renderer):
             if self.hub.sticky_payload(slot) is not None:
                 self.clear_sticky(slot)
                 self._emit(name, {**cleared, "turn_id": turn_id}, persistent=False)
+        for slot, left in self.hub.sticky_items("stream_stall:"):
+            if left["turn_id"] == turn_id:
+                self.clear_sticky(slot)
+                self._emit("stream_stall", {**left, "kind": "clear"}, persistent=False)
 
     def stuck_summary(self) -> dict | None:
         """제자리 고리 요약 ``{turns, since_turn, asking}`` — status.json 과 ``/api/health``
@@ -1846,6 +1902,17 @@ class WebRenderer(Renderer):
         if person:
             job["owner_label"] = self.person_label(person)
         return job
+
+    def lane_of(self, person: str) -> int | None:
+        """그 사람의 번호 — 처음 물은 차례로 0 부터이고 이름이 바뀌어도 그대로다. 화면이 같은 사람의 턴을 같은 색으로 묶는
+        데만 쓴다(사람의 id 를 카드에 싣지 않는다). 시스템 턴은 사람이 아니라 None."""
+        if person == SYSTEM:
+            return None
+        with self._lock:
+            if person not in self._lanes:
+                self._lanes[person] = self._next_lane
+                self._next_lane += 1
+            return self._lanes[person]
 
     def person_label(self, owner: str) -> str:
         """턴의 소유자(사람)의 이름표 — 사람이 보는 곳(턴 카드 제목·턴 목록·🧵 잡 칩)만 쓴다. 시스템 턴은 ``system``,

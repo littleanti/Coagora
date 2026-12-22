@@ -1,6 +1,6 @@
 """웹 프런트 모듈 사이 계약의 정적 가드 (v10.117.0, docs/web-modules/DESIGN.md §8).
 
-메인 화면은 모듈 18개로 나뉘었다. 모듈 경계에서 지켜야 할 것을 소스 글자로 본다.
+메인 화면은 여러 모듈로 나뉘었다. 모듈 경계에서 지켜야 할 것을 소스 글자로 본다.
 
 - (a) export 는 쓰이는 것만: 모듈이 export 한 이름은 다른 모듈이 import 하거나
   node 하니스(``tests/test_app_markdown.py`` 의 ``HARNESS_IMPORTS``)가 import 한다.
@@ -223,8 +223,44 @@ def _strip_all(js: str) -> str:
     return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", js, flags=re.DOTALL))
 
 
+def _listener(module: str, event: str) -> str:
+    """``module`` 이 ``event`` 에 건 리스너의 소스(주석 빼고)."""
+    js = _strip_all(js_text(module))
+    start = js.index(f'es.addEventListener("{event}"')
+    return js[start : js.index("\n});", start)]
+
+
+def test_parallel_turns_stay_in_their_own_cards():
+    """병렬 턴의 것은 그 턴의 자리에 — 방에 하나뿐인 자리(📋·🔁 띠, 생성 중 줄, 무진전 줄)를 함께 도는 턴들이 나누면
+    한 턴의 끝이 다른 턴의 것을 거둔다. 방의 띠는 ``turn_id`` 를 실은 이벤트를 그리지 않고, 턴의 띠는 그것만 그린다."""
+    for module, event in (("ledger", "waiting_in_place"), ("stuck", "stuck")):
+        assert "d.turn_id) return;" in _listener(module, event), module
+        assert "d.turn_id" in _listener("turns", event), event
+    progress = _strip_all(js_text("progress"))
+    assert 'd.turn_id ? d.task_id : ""' in progress  # 무진전 줄
+    assert 'channel === "main" ? d.turn_id' in progress  # 생성 중 줄
+    share = _strip_all(js_text("share"))
+    for call in re.findall(r"(?:show|hide)Generating\(([^)]*)\)", share):
+        assert "task_id" not in call  # 이벤트째 — 채널만 넘기면 턴을 잃는다
+    assert "d.turn_id)" in _listener("share", "user_message")
+
+
+def test_people_write_names_as_text():
+    """이름표·별명은 사람이 쓴 글이다 — 턴 화면은 HTML 로 넣지 않는다(비우는 것만)."""
+    for m in ("turns", "jobs"):
+        js = _strip_all(js_text(m))
+        assert "elHtml" not in js and "insertAdjacentHTML" not in js, m
+        assert set(re.findall(r"innerHTML = ([^;]+);", js)) <= {'""'}, m
+
+
+def test_client_waits_are_measured_on_the_steady_clock():
+    """이 턴 화면의 어떤 것도 벽시계로 기다림을 재지 않는다(벽시계는 뒤로 갈 수 있다)."""
+    for m in ("turns", "viewer", "sse"):
+        assert "Date.now" not in js_text(m), m
+
+
 def test_state_and_markdown_are_import_free_leaves():
-    """state.js·markdown.js 엔 import 줄이 없다. state 는 순수 데이터 잎이고,
+    """state.js·markdown.js·viewer.js 엔 import 줄이 없다. state 는 순수 데이터 잎이고,
     markdown 은 node 가 DOM 대역 없이 import 하는 순수 모듈이다(DESIGN §8.1·§8.6)."""
-    for m in ("state", "markdown"):
+    for m in ("state", "markdown", "viewer"):
         assert not re.search(r"^import\b", js_text(m), re.MULTILINE), m
