@@ -170,7 +170,9 @@ class ScheduleRegistry:
         if self._dir is None:
             return []
         try:
-            lines = (self._dir / _LOG).read_text(encoding="utf-8").splitlines()
+            # splitlines() 는 이름표 속의 U+2028·U+0085 에서도 자른다
+            text = (self._dir / _LOG).read_text(encoding="utf-8")
+            lines = text.removesuffix("\n").split("\n")
         except (FileNotFoundError, OSError):
             return []
         out = []

@@ -56,6 +56,16 @@ def _log(tmp_path) -> list[dict]:
     return [json.loads(line) for line in p.read_text().splitlines()]
 
 
+@pytest.mark.parametrize("sep", ["\u2028", "\x85"])
+def test_a_line_break_inside_a_label_keeps_the_row(reg, clock, sep):
+    """JSON 이 그대로 싣는 줄 가름 문자 — 기록의 한 줄은 줄바꿈에서만 끝난다."""
+    assert reg.recent_log() == []
+    reg.add("0 9 * * *", "do it", label=f"a{sep}b")
+    clock.advance(hours=1)
+    reg.settle()
+    assert [(r["label"], r["event"]) for r in reg.recent_log()] == [(f"a{sep}b", "fired")]  # fmt: skip
+
+
 class TestAdd:
     def test_rejects_bad_cron_and_empty_prompt(self, reg):
         with pytest.raises(ScheduleError, match="invalid cron"):

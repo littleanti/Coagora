@@ -305,6 +305,7 @@ agent_cli/
 │   ├── __init__.py          활성 렌더러 전역과 `render_*` 함수 표면
 │   ├── base.py              `Renderer` 기본 인터페이스
 │   ├── minimal.py           `MinimalRenderer` — 상자 없는 들여쓰기 터미널 렌더러
+│   ├── replay_order.py      `--resume` 재생의 순서 — 히스토리 레코드와 `scopes.jsonl` 을 한 흐름으로(뒤로 간 시계 포함)
 │   ├── web.py               `WebRenderer` — 렌더러 이벤트를 SSE 로
 │   └── web_hub.py           `EventHub` — SSE 구독자·이벤트 번호·재생 버퍼와 이어받기 기록·스티키·뷰어 별명·접속 뒤의 사람(viewer id)
 └── web/                     `agent-cli web` 서버와 정적 UI (선택 의존성)
@@ -1372,6 +1373,10 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
 - 서버: FastAPI 앱 `web/server.py::create_app` 이 `WebServer`(렌더러·워커 스레드·API 상태)를 감싼다. 엔드포인트 목록은 그 파일 머리에 있다.
 - 렌더러와 허브: 이벤트 모양·스코프·재생·status.json 은 `WebRenderer`(`render/web.py`), 연결·재생 버퍼·스티키·뷰어 별명은 `EventHub`(`render/web_hub.py`).
   렌더러의 `_emit` 이 이벤트 하나를 한 번 직렬화해 `hub.publish` 에 넘기면, 허브가 재생 버퍼와 열린 연결 전부의 큐에 넣는다.
+- `--resume` 재생(`replay_session`)은 히스토리와 `scopes.jsonl` 을 시각 순서로 잇는다(`render/replay_order.py`). 시계가 뒤로 간 흔적이 있으면
+  (한 파일 안에서 시각이 줄었거나 레코드가 제 스코프의 시작·끝 밖이다) 두 파일의 적힌 순서를 지키고 레코드의 `task_id` 와 스코프의 `hidx` 로
+  맞춘다. 상주 에이전트의 이어진 기록은 런을 연 레코드(그 항목의 id, 알림이면 `label` 의 글)에서 나누고, 하나라도 찾지 못하면 그 에이전트의
+  것은 시각으로 자른다. 보이는 시각은 기록의 것이다.
 - 이어받기: 허브는 이벤트에 번호(`seq`)를 팬아웃과 같은 락 안에서 준다 — 여러 턴이 동시에 내도 보낸 순서·기록의 순서·번호의 순서가 하나다.
   서버가 SSE `id` 로 `<stream_epoch>:<seq>` 를 싣고(`stream_epoch` 는 허브마다 새로 만든다), 끊긴 클라이언트가 돌려준 것(`Last-Event-ID`,
   없으면 `?after=`)을 `EventHub.parse_cursor` 가 읽어 `register(conn, after=)` 가 그 뒤의 것만 보낸다. 번호 받는 이벤트는 두 기록에 나뉘어

@@ -84,7 +84,8 @@ def load(session_dir) -> list[dict]:
     if not p.is_file():
         return []
     out: list[dict] = []
-    for line in p.read_text(encoding="utf-8").splitlines():
+    # splitlines() 는 말 속의 U+2028·U+0085 에서도 자른다 — 그 항목은 다음 쓰기에서 지워진다
+    for line in p.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue

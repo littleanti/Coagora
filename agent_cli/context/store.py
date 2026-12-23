@@ -41,7 +41,7 @@ def rewrite_records(path: Path, change: Callable[[dict], dict | None]) -> None:
     resume 의 ``dynamic_start_index``)이 그대로 맞는다. 원자 교체라 읽는 쪽은 옛 파일이나
     새 파일 하나만 본다. 덧붙이는 쪽과 같은 스레드(루프)에서만 부른다."""
     with open(path, "r", encoding="utf-8") as f:
-        lines = f.read().splitlines(keepends=True)
+        lines = list(f)  # splitlines() 는 말 속의 U+2028·U+0085 에서도 자른다
     out: list[str] = []
     changed = False
     for line in lines:

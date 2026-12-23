@@ -309,7 +309,8 @@ class TestDoneRunsResume:
         recorder = WebRenderer()
         recorder._scope_log_path = sdir / "scopes.jsonl"
         room = Room(recorder).build()
-        # 지난 세션의 시각으로 — 끝난 run 마다 6분씩 거슬러 (가장 최근 것이 6분 전)
+        # 지난 세션의 시각으로 — 끝난 run 마다 6분씩 거슬러 (가장 최근 것이 6분 10초 전: 시계가 1초쯤 뒤로 가도 화면은
+        # 6분 전이다)
         lines = [
             json.loads(x) for x in recorder._scope_log_path.read_text().splitlines()
         ]
@@ -318,7 +319,7 @@ class TestDoneRunsResume:
         for rec in lines:
             key = rec["task_id"].split("#", 1)[0]
             if key in order:
-                back = (len(room.done) - order[key]) * 360
+                back = (len(room.done) - order[key]) * 360 + 10
                 rec["ts"] = now - back - (5 if rec["event"] == "scope_start" else 0)
         recorder._scope_log_path.write_text(
             "".join(json.dumps(r) + "\n" for r in lines), encoding="utf-8"

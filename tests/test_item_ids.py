@@ -105,6 +105,14 @@ class TestConfirmPrefix:
         assert item_ids.next_id(item_ids.CONFIRM) == "c-2"
         assert item_ids.closer_of("c-2") == ""  # 모델이 닫는 항목이 아니다
 
+    @pytest.mark.parametrize("sep", ["\u2028", "\x85"])
+    def test_a_turn_is_seen_past_a_line_break_in_the_words(self, tmp_path, sep):
+        """JSON 이 그대로 싣는 줄 가름 문자는 레코드의 끝이 아니다."""
+        text = f'{{"content": "a{sep}b", "origin_turn": "t-41"}}\n'
+        (tmp_path / "history.jsonl").write_text(text, encoding="utf-8")
+        item_ids.observe_records(tmp_path)
+        assert item_ids.next_id(item_ids.USER) == "u-42"
+
     def test_a_c_id_in_the_records_raises_the_numbers(self, tmp_path):
         (tmp_path / "history.jsonl").write_text('{"content": "waiting [c-90]"}\n')
         item_ids.observe_records(tmp_path)

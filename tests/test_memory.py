@@ -36,6 +36,15 @@ class TestStore:
         assert len(loaded) == 1
         assert loaded[0]["detail"] == "d" and loaded[0]["tags"] == ["x", "y"]
 
+    @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
+    def test_a_line_break_inside_the_words_loses_nothing(self, tmp_path, sep):
+        """JSON 이 그대로 싣는 줄 가름 문자 — 읽다 건너뛰면 다음 쓰기가 그 항목을 지운다."""
+        memory.add(tmp_path, type="note", summary=f"a{sep}b", detail=f"c{sep}d")
+        memory.add(tmp_path, type="note", summary="second")
+        loaded = memory.load(tmp_path)
+        assert [(e["id"], e["summary"]) for e in loaded] == [(1, f"a{sep}b"), (2, "second")]  # fmt: skip
+        assert loaded[0]["detail"] == f"c{sep}d"
+
     def test_add_rejects_unknown_type(self, tmp_path):
         with pytest.raises(memory.MemoryError):
             memory.add(tmp_path, type="bogus", summary="s")

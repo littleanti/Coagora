@@ -103,7 +103,8 @@ def observe_records(folder: Path) -> None:
             except OSError:
                 continue
             top = max([top, *(int(m) for m in _ID_IN_TEXT.findall(text))])
-            for line in text.splitlines():
+            # splitlines() 는 말 속의 U+2028·U+0085 에서도 자른다
+            for line in text.split("\n"):
                 if '"origin_turn"' not in line:
                     continue
                 try:

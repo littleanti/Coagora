@@ -328,7 +328,8 @@ def _session_title(meta) -> str:
     if not hp.exists():
         return "(no history)"
     try:
-        for line in hp.read_text().splitlines():
+        # splitlines() 는 말 속의 U+2028·U+0085 에서도 자른다
+        for line in hp.read_text(encoding="utf-8").split("\n"):
             line = line.strip()
             if not line:
                 continue

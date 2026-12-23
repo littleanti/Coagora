@@ -476,14 +476,14 @@ def test_a_page_that_is_cut_again_and_again_does_not_spin(open_page, monkeypatch
         page = open_page(room, "ann")
         opened = []
         page.on("framenavigated", lambda _f: opened.append(time.monotonic()))
-        end = start + 15
+        end, age = start + 15, 0
         while time.monotonic() < end:
             for conn in list(room.hub._connections):
                 conn.queue.put(_CLOSE_SENTINEL)
             page.wait_for_timeout(200)
-            if not opened:
+            # 새로 열 때가 가까우면 건드리지 않는다 — 읽는 순간에 열리면 읽기가 깨진다
+            if age < 8500:
                 page.fill("#input", "typed while waiting")
-                # 나이와 상태를 한 번에 읽는다 — 그 사이에 새로 열리면 새 페이지의 것을 보게 된다
                 age, down = page.evaluate(
                     "[performance.now(), !!document.querySelector('#conn-status.down')]"
                 )

@@ -51,6 +51,7 @@ from typing import Any, ClassVar
 from agent_cli.constants import is_turn_owner, person_of_work
 from agent_cli.fsio import append_line, atomic_write_json
 from agent_cli.instance_file import write_status_file
+from agent_cli.render import replay_order
 from agent_cli.render.base import Renderer
 from agent_cli.render.web_hub import EventHub, _JsonReady
 from agent_cli.session.records import is_final_record
@@ -972,34 +973,9 @@ class WebRenderer(Renderer):
         ``scope_events`` — optional ``(ts, event, data)`` list from
         :meth:`_scope_replay_events`, flushed **in time order with the turns**
         so each scope's card is open when its own turns arrive (see
-        :meth:`replay_session`). Omit it to replay turns only.
+        :meth:`replay_session`; `render.replay_order` decides the order). Omit it
+        to replay turns only.
         """
-        pending = list(scope_events or [])
-        pending_i = 0
-
-        def _flush_scopes_until(ts_iso: str | None) -> None:
-            """Emit scope events that happened at or before this record."""
-            nonlocal pending_i
-            limit = _iso_to_epoch(ts_iso)
-            while pending_i < len(pending) and (
-                limit is None or pending[pending_i][0] <= limit
-            ):
-                _emit_scope(pending[pending_i])
-                pending_i += 1
-
-        # end-ts per scope — the slice bound for a resident agent's continuous
-        # history (see ``_replay_scope_inner``).
-        scope_ends = {d.get("task_id"): t for t, e, d in pending if e == "scope_end"}
-
-        def _emit_scope(item) -> None:
-            self._emit_scope_replay(item)
-            _ts, event, data = item
-            # A scope whose own turns live in its OWN context dir gets them
-            # replayed INTO the just-opened card, so the card comes back full
-            # instead of as an empty shell with an apology note.
-            if event == "scope_start" and data.get("ctx_dir"):
-                self._replay_scope_inner(data, scope_ends.get(data.get("task_id")))
-
         # 캐시 레코드의 history 서수를 같이 돈다 — 재생 카드의 ``hidx`` (모델 시점).
         # 서수를 모르는 ctx(테스트 더미)는 None → 카드에 hidx 없음(흐려지지 않음).
         msgs = ctx.get_raw_messages()
@@ -1013,21 +989,36 @@ class WebRenderer(Renderer):
         # 세션에는 접을 카드가 없어 그 묶음이 통째로 사라졌다. 서수가 경계
         # (``ctx_view.gone.hidx``)보다 작으므로 프런트가 같은 규칙으로 접는다.
         evicted = ctx.evicted_records() if hasattr(ctx, "evicted_records") else []
-        for hidx, msg in [*evicted, *zip(ordinals, msgs)]:
+        rows = [*evicted, *zip(ordinals, msgs)]
+        pending, cuts, step = replay_order.merge(
+            list(scope_events or []), rows, _iso_to_epoch
+        )
+        # resident agents' files, read and divided once (see ``_replay_scope_inner``)
+        agents: dict[str, list] = {}
+
+        def _emit_scopes(items) -> None:
+            for item in items:
+                self._emit_scope_replay(item)
+                _ts, event, data = item
+                # A scope whose own turns live in its OWN context dir gets them
+                # replayed INTO the just-opened card, so the card comes back full
+                # instead of as an empty shell with an apology note.
+                if event == "scope_start" and data.get("ctx_dir"):
+                    self._replay_scope_inner(data, pending, step, agents)
+
+        done = 0
+        for (hidx, msg), cut in zip(rows, cuts):
             # Resumed cards show the step's original time (from the enriched
             # history record), not the resume moment. ``_restore_cache`` loads
             # full records, so ``ts`` survives in the cache; legacy pre-ts
             # sessions yield None → ``_emit`` falls back to wall-clock.
-            record_ts = msg.get("ts")
-            if pending and record_ts:
-                _flush_scopes_until(record_ts)
+            _emit_scopes(pending[done:cut])
+            done = cut
             self._replay_record(msg, hidx=hidx)
         # Any scope that outlived the last replayed turn (or a session with no
         # turns at all) still needs its bar + closing card.
         self._replay_task_id = None
-        while pending_i < len(pending):
-            _emit_scope(pending[pending_i])
-            pending_i += 1
+        _emit_scopes(pending[done:])
         # Back to live: subsequent events get a fresh wall-clock stamp.
         self._replay_ts = None
 
@@ -1213,7 +1204,9 @@ class WebRenderer(Renderer):
                 if content:
                     self.final(content, turn=rturn)
 
-    def _replay_scope_inner(self, data: dict, end_ts: float | None) -> None:
+    def _replay_scope_inner(
+        self, data: dict, scopes: list, step: float, agents: dict[str, list]
+    ) -> None:
         """Replay a scope's OWN turns (from its ``ctx_dir`` history) into its
         just-opened card during resume.
 
@@ -1223,49 +1216,57 @@ class WebRenderer(Renderer):
         directory leaves the card empty and the frontend's note explains why.
 
         A resident agent's file is ONE continuous history across requests, so
-        its records are sliced to this scope's ``[start, end]`` window (the
-        sidecar's timestamps); skill/run directories belong to exactly one
-        scope and replay whole."""
-        if self._scope_log_path is None:
-            return
+        it is divided among the scopes that name it (``scopes``, ``step`` —
+        `replay_order.records_by_run`), once per replay: ``agents`` keeps the
+        result. Skill/run directories belong to exactly one scope and replay
+        whole."""
         ctx_dir = str(data.get("ctx_dir") or "")
+        if ctx_dir.startswith("agents/"):
+            if ctx_dir not in agents:
+                agents[ctx_dir] = replay_order.records_by_run(
+                    ctx_dir, self._scope_history(ctx_dir), scopes, step, _iso_to_epoch
+                )
+            records = next(own for run, own in agents[ctx_dir] if run is data)
+        else:
+            records = self._scope_history(ctx_dir)
+        for line_no, msg in records:
+            self._replay_record(
+                msg, force_task_id=data.get("task_id"), sub=True, hidx=line_no
+            )
+        # Restore the scope's original stamp so the following scope_end (same
+        # pending stream) carries its own ts, not the last inner record's.
+        self._replay_task_id = None
+
+    def _scope_history(self, ctx_dir: str) -> list[tuple[int, dict]]:
+        """The records of ``<session>/<ctx_dir>/history.jsonl`` with their line
+        numbers — empty when the file cannot be read."""
+        if self._scope_log_path is None:
+            return []
         session_dir = self._scope_log_path.parent
         target = (session_dir / ctx_dir).resolve()
         # The sidecar is ours, but never let a corrupt line walk outside the
         # session directory.
         if not str(target).startswith(str(session_dir.resolve())):
-            return
+            return []
         history = target / "history.jsonl"
         if not history.exists():
-            return
-        start_ts = data.get("ts")
-        slice_window = ctx_dir.startswith("agents/")
+            return []
         try:
-            lines = history.read_text(encoding="utf-8").splitlines()
+            # splitlines() 는 말 속의 U+2028·U+0085 에서도 자른다 — 그 레코드가 사라지고 뒤의 줄 번호가 밀린다
+            lines = history.read_text(encoding="utf-8").split("\n")
         except OSError:
-            return
-        task_id = data.get("task_id")
+            return []
         # 줄 번호 = 그 컨텍스트의 history 서수 (빈 줄도 센다 — add 가 쓴 줄만 있다)
+        records = []
         for line_no, raw in enumerate(lines):
             raw = raw.strip()
             if not raw:
                 continue
             try:
-                msg = json.loads(raw)
+                records.append((line_no, json.loads(raw)))
             except ValueError:
                 continue
-            if slice_window:
-                rec_ts = _iso_to_epoch(msg.get("ts"))
-                if rec_ts is None:
-                    continue  # unsliceable record — safer out than misfiled
-                if start_ts is not None and rec_ts < float(start_ts) - 0.001:
-                    continue
-                if end_ts is not None and rec_ts > float(end_ts) + 0.001:
-                    continue
-            self._replay_record(msg, force_task_id=task_id, sub=True, hidx=line_no)
-        # Restore the scope's original stamp so the following scope_end (same
-        # pending stream) carries its own ts, not the last inner record's.
-        self._replay_task_id = None
+        return records
 
     def _log_scope(self, event: str, data: dict[str, Any]) -> None:
         """Append one scope event as a JSON line to the resume sidecar. Best
@@ -1281,7 +1282,7 @@ class WebRenderer(Renderer):
             pass
 
     def _scope_replay_events(self) -> list[tuple[float, str, dict[str, Any]]]:
-        """The sidecar's scope lifecycle as ``(ts, event, data)``, ts-sorted.
+        """The sidecar's scope lifecycle as ``(ts, event, data)``, as written.
 
         Includes a synthesized ``scope_end`` for any scope whose process died
         before it closed (start with no matching end) so a dead run's bar does
@@ -1341,7 +1342,6 @@ class WebRenderer(Renderer):
                     },
                 )
             )
-        out.sort(key=lambda x: x[0])
         return out
 
     def _emit_scope_replay(self, item: tuple[float, str, dict[str, Any]]) -> None:
@@ -1359,7 +1359,8 @@ class WebRenderer(Renderer):
 
     def replay_session(self, ctx) -> None:
         """Full resume replay: history turns AND scope lifecycle, **interleaved
-        by timestamp**, so the frontend rebuilds the same nesting the live run
+        by timestamp** (`render.replay_order` — by the order they were written in
+        when the clock went back), so the frontend rebuilds the same nesting the live run
         had — each scope's collapsible card opens, its own turns land inside it,
         then it closes.
 

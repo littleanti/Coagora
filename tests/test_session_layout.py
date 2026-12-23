@@ -13,7 +13,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from agent_cli.context.manager import ContextManager
+from agent_cli.context.store import append_record, load_records, rewrite_records
 from agent_cli.session.store import (
     AGENTS_DIR,
     HARNESS_DIR,
@@ -22,7 +25,32 @@ from agent_cli.session.store import (
     conversation_history_files,
     harness_run_dir,
 )
+from agent_cli.tools import history
 from agent_cli.tools.registry import extract_file_paths
+
+
+def test_the_title_of_a_session_with_a_line_break_in_its_words(tmp_path, monkeypatch):
+    """첫 말 속의 U+2028 은 줄의 끝이 아니다 — 안 그러면 "(no query)" 가 된다."""
+    rec = {"role": "user", "content": "one\u2028two"}
+    text = json.dumps(rec, ensure_ascii=False) + "\n"
+    (tmp_path / HISTORY_NAME).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(history, "get_session_dir", lambda _meta: tmp_path)
+    assert history._session_title(None) == "one\u2028two"
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\x85"])
+def test_a_record_with_a_line_break_in_its_words_is_rewritten(tmp_path, sep):
+    """고칠 레코드의 말에 있어도 고치고, 그 앞뒤 줄은 바이트 그대로 둔다."""
+    recs = [{"n": n, "content": f"a{sep}b"} for n in range(3)]
+    path = tmp_path / HISTORY_NAME
+    for rec in recs:
+        append_record(path, rec)
+    before = path.read_bytes().split(b"\n")
+    rewrite_records(path, lambda r: {**r, "seen": True} if r["n"] == 1 else None)
+    after = path.read_bytes().split(b"\n")
+    assert load_records(path) == [recs[0], {**recs[1], "seen": True}, recs[2]]
+    assert len(after) == len(before) == 4
+    assert (after[0], after[2]) == (before[0], before[2])
 
 
 def _history(path: Path, text: str) -> Path:
