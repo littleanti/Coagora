@@ -321,7 +321,7 @@ agent_cli/
         ├── app.js           진입 모듈 — 모듈 적재 순서만
         ├── fonts/           Jetendard 웹폰트(woff2)와 `OFL.txt`
         └── js/
-            ├── boot.js          주소창 `?token=` 걷기, 인증 없을 때 안내
+            ├── boot.js          주소창 `?token=` 걷기, 관전자의 페이지(`watching`)에서 거절될 요청 막기, 인증 없을 때 안내
             ├── dom.js           공유 DOM 참조와 `el`·`elHtml`, 접히는 요소의 클릭 규칙 `foldOnClick`
             ├── state.js         여러 모듈이 대입하는 세션 전역 상태 `session`
             ├── markdown.js      HTML 이스케이프·최소 마크다운·diff 색칠·`mediaUrl`·`humanSize` (순수 모듈)
@@ -1389,7 +1389,16 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
 - 읽은 값을 내는 일은 읽기와 내기가 한 걸음이다: 다른 곳의 상태를 떠서 스티키·status.json 으로 내는 함수 — 명단(`AgentRegistry._notify_roster`), 대기열(`WebServer.broadcast_queue`), 작업(`JobRegistry._changed`), 노브(`WebServer.broadcast_knobs`), status.json(`WebRenderer._publish_status`), 입력창 상태(`WebRenderer.worker_busy`·`worker_idle`·
 `turn_counts` — `_worker_state_step`), 📋 띠(`WebRenderer.open_items`·`close_open_items` — `_open_items_step`) — 는 여러 스레드가 부르므로 각자 그 일만 하는 락 하나로 뜨기와 내기를 묶는다. 묶지 않으면 먼저 뜬 값이 나중에 나가 새 값을 덮는다. 그 락은 그 걸음에만 쓴다(레지스트리의 `_cv`·작업 표의 락·렌더러의 `_lock` 을 쥔 채 렌더러를 부르지 않는다).
 - 관문: 순수 ASGI `_AuthMiddleware` 하나가 요청 출처(`_origin_refusal` — `Host` 이름·`Origin`, 403)를 먼저, 인증(401)을 그다음에 본다. 엔드포인트에는 둘 다 없다.
-- 다중 뷰어 — 모두 동등하게 입력·대기열을 쓸 수 있다. 접속(`WebConnection.id`, 스트림마다의 전송 id — 대기열 취소·명단)과 사람은 따로다:
+- 관전자(`--spectators`): 토큰의 역할은 `WebServer.token_role` 이 정한다 — `full`·`view`·없음. 관문이 쿠키와 `?token=` 가운데 높은 쪽을 요청의
+  역할(`request.state.role`)로 삼고, 루프백을 믿는 방(`--trust-local`)의 루프백 요청은 늘 `full` 이다. `view` 는 `_VIEW_ROUTES`(메서드와 길의 짝)에
+  든 것만 지나가고 나머지 `/api` 는 403 이라, 새 길은 적지 않는 한 저절로 닫혀 있다. 쿠키는 그 링크의 역할이 더 높을 때만 그 링크의 토큰으로
+  심고, 쿠키에서 다르게 읽힐 토큰(``;``·따옴표·빈칸)은 심지 않는다. 스트림은 `WebConnection.readonly` 로 열린다: 사람이 아니라(대는 viewer id 를 보지 않고 별명 풀도 쓰지 않는다) 유휴 판정
+  (`EventHub.has_live_connections`)에 들지 않고, 나가는 이벤트마다 `_for_spectator` 를 거쳐 노브·압축 요약·사람과 접속의 id 가 빠진다. 큐를 기다리는
+  스레드는 관전자만의 풀이다 — 몇이 보든 참가자의 스트림과 정지가 쓰는 기본 풀이 마르지 않는다. 이미 온 것은 스레드 없이 꺼내, 풀보다 많은
+  관전자도 뒤처지지 않는다. 유휴로 끝나는 방은 스트림을 스스로 닫는다(`EventHub.shutdown_all` — uvicorn 은 열린 응답을 기다린다): 관전자의
+  스트림은 `room_ended` 로 끝나고, 읽지 않아 닫히지 않는 것은 5초 뒤 끊긴다. 화면은 `index.html` 의 `<body class="watching">`
+  하나로 안다: 조작은 `style.css` 의 목록이 숨기고, 거절될 요청은 `boot.js` 가 `fetch` 에서 막는다.
+- 다중 뷰어 — 관전자가 아니면 모두 동등하게 입력·대기열을 쓸 수 있다. 접속(`WebConnection.id`, 스트림마다의 전송 id — 대기열 취소·명단)과 사람은 따로다:
   사람은 스트림을 연 브라우저의 viewer id(`/api/stream?viewer=`, `WebConnection.viewer`), 없으면 접속 id 다(`EventHub.person_of`). 말은
   `/api/input` 본문의 `viewer` 로 사람을 댈 수 있고 그것이 앞선다(`WebServer.sender` — 스트림이 먼저 닫힌 말·스트림 없는 호출자). viewer id 는
   병렬 방에서만 효력이 있다 — 두 문 모두 `WebServer.viewer_in_effect` 하나가 검사하고(틀리면 400) 직렬 방이면 버린다(""; 그 아래 허브·대기열은

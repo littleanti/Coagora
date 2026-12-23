@@ -883,6 +883,7 @@ class TestStaticUI:
         }  # register_connection 이 스냅샷 끝에 넣는다 (v10.8.1)
         # snapshot 삽입
         emitted |= {"transcript_truncated", "identity", "replay_reset", "viewers"}
+        emitted |= {"room_ended"}  # 끝난 방의 `stream_events` 가 관전자에게 (F11)
 
         # `(?<![A-Za-z$_])` 필수 — 없으면 `$messages.addEventListener("scroll")`
         # 의 "es." 까지 물어 SSE 리스너로 오인한다.

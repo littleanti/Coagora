@@ -23,6 +23,7 @@ let identified = false;
 // 맴돌지 않는다.
 const REOPEN_AFTER_MS = 10000;
 const ASK_AGAIN_MS = 1000;
+const ANSWER_WITHIN_MS = 5000;
 es.addEventListener("identity", function (e) {
   if (identified && !JSON.parse(e.data).resumed) reopen(e);
   identified = true;
@@ -37,8 +38,12 @@ function reopen(e) {
 }
 
 // 서버가 답할 때만 새로 연다 — 내려가 있을 때 열면 탭이 브라우저의 오류 화면으로 가서 스스로 돌아오지 않는다.
+// 연결만 받고 말이 없는 것(서버, 사이의 중계)도 답하지 않은 것이다.
 async function openAgain() {
-  const up = await fetch("api/health", { cache: "no-store" }).then((r) => r.ok, () => false);
+  const up = await fetch("api/health", {
+    cache: "no-store",
+    signal: AbortSignal.timeout(ANSWER_WITHIN_MS),
+  }).then((r) => r.ok, () => false);
   if (!up) {
     setTimeout(openAgain, ASK_AGAIN_MS);
     return;
@@ -61,6 +66,14 @@ es.onerror = function () {
   // auth cookie — show the setup help instead of a silently dead UI.
   if (!sseConnected && es.readyState === EventSource.CLOSED) showSetupHelp();
 };
+
+// 방이 끝났다 — 참가자가 없어 스스로 끝난 방(`--idle-timeout`)이 관전자의 스트림에만 보낸다. 다시 붙을 곳이 없다.
+es.addEventListener("room_ended", function () {
+  es.close();
+  $status.classList.remove("up");
+  $status.classList.add("down");
+  document.getElementById("watching-note").textContent = "The room has ended — nobody was taking part";
+});
 
 // Release the SSE when the page is hidden — navigation, tab close, or
 // bfcache (back/forward cache). Browsers keep a bfcached page's connections

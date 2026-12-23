@@ -620,6 +620,17 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 - **이식할 연구 테스트**: Spectator 5개 클래스, `browser/test_spectator_mode`(7), `TestTrustLocalWithSpectating`(3).
 - **문서**: REFERENCE web 옵션과 보안 절. ARCHITECTURE web.
 - **완료**: 브라우저 테스트가 통과한다.
+- **`+pt.30` 에서 정한 것**:
+  - **적힌 것만 열린다**: 관전자가 부를 수 있는 길과 받을 수 있는 이벤트를 목록으로 두고 미들웨어 한 곳에서 가른다. 새 길을 더하면서 잊어도 닫혀 있다. 페이지도 스스로 보내는 요청을 막되, 새로 열기 전에 묻는 `api/health` 는 보낸다.
+  - **사람의 id 는 나가지 않는다**: 관전자의 스트림과, 보기 토큰이 있는 방의 `/api/health` 에서는 `main:<id>` 가 `main` 으로 보인다. 모델 설정과 요약도 보내지 않고, 파일과 그림은 이름만 보인다.
+  - **보기 토큰의 글자**는 영문·숫자와 `. _ ~ -` 뿐이고 아니면 exit 2 다. 그 밖의 글자는 쿠키에서 잘려 다른 토큰이 될 수 있다(`방토큰;보기` 가 방 토큰이 된다). 빈 값은 안 준 것과 같다. 토큰 둘은 늘 둘 다, 같은 시간에 비교한다.
+  - **쿠키**: 보기 링크는 참가자의 쿠키를 바꾸지 않는다. 참가자 링크는 관전자의 쿠키를 바꾼다.
+  - **`--trust-local`** 이면 같은 컴퓨터를 거쳐 온 보기 링크는 아무것도 막지 못한다. 터널이 그런 경우라 시작 줄에서 말한다.
+  - **`--idle-timeout`** 은 관전자를 사람으로 세지 않는다. 방이 그렇게 끝나면 관전자의 스트림을 닫고 `room_ended` 를 보내, 페이지가 끝났다고 말하고 다시 붙지 않는다.
+  - **관전자의 스트림은 스레드 풀이 따로다**(64개). 기다릴 때만 스레드를 쓰고, 밀린 것은 하나마다 방에 차례를 내주며 꺼낸다. 관전자가 많아도 참가자의 스레드가 모자라지 않는다. 관전자의 수에는 제한이 없다. 200명이 한꺼번에 붙으면 방은 0.4초 안에 답하지만, 관전자의 화면은 잠깐(약 7초) 늦는다.
+  - **기존 틈(정리 목록)**: 아무도 읽지 않는데 보낼 것이 몇 MB 쌓인 스트림이 있으면 Ctrl+C 와 SIGTERM 이 그것을 기다린다(60초 넘게. 한 번 더 누르면 끝난다). F11 이 만든 것이 아니다.
+  - 명단에는 이름 없이 수만 선다(`viewers` 의 `readonly`). 연구 분기의 `identity.readonly` 는 옮기지 않았다.
+  - 연구 테스트를 참고해 이 코드에 맞게 새로 썼다. 옛 테스트와 하나씩 짝지은 표는 만들지 않았다.
 
 ### F12 — 거부 계약과 벤치 하네스 (선택, 논문 재현용)
 
@@ -742,4 +753,4 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 | `--turn-local-context/--shared-inflight-context` | off | — | 보류 |
 | `--lock-scope {conflict\|workspace\|off}` | None → parallel 이면 conflict, 아니면 off | 잘못된 값이면 exit 2 | F2(run·web, 기본 off), F3.1 에서 기본 conflict |
 | `--turn-metrics/--no-turn-metrics` | off | — | F3(`--concurrency-metrics`, D8) |
-| `--spectators` / `--view-token` | off / None | 보기 토큰이 `--token` 과 같으면 exit 2 | F11 |
+| `--spectators` / `--view-token` | off / None | 보기 토큰이 `--token` 과 같거나 영문·숫자·`. _ ~ -` 밖의 글자가 있으면 exit 2. `--view-token` 은 `--spectators` 를 겸한다 | F11 |

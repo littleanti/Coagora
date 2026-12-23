@@ -951,6 +951,19 @@ footer {
 #stop-menu button:hover { background: var(--fail-soft-bg); color: var(--fail); }
 #stop-menu small { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
 
+/* ── 관전자 (F11) ─────
+   보기 링크로 연 페이지는 서버가 <body class="watching"> 로 표시한다. 방을 바꾸는 조작과, 관전자가 받을 수 없는 것
+   (파일·프롬프트·설정)으로 가는 입구를 모두 여기서 숨긴다 — 새 조작을 더하면 이 목록에도 더한다. 숨겨도 막는 것은
+   서버다(`_VIEW_ROUTES`). */
+#watching-note { display: none; padding: 8px 12px; border: 1px solid var(--border-2); border-radius: 8px; color: var(--muted); font-size: 13px; text-align: center; }
+body.watching #watching-note { display: block; }
+body.watching :is(
+  #knobs, #knobs-header, #mcp-wrap, #directive-btn, #schedule-btn, #websrc-btn, #files-btn, #share-btn, #rename-btn,
+  #name-bar, #sched-missed, #ctx-head, #ctx-tail, .ctx-top, .ctx-tail, .final-changes,
+  .ask-in, .ask-confirm-btns, .queue-cancel, .turn-stop, .stuck-stop, .job-stop, .chh-btn, .ov-ch-ctl, #ov-stop-all,
+  #attach-strip, #input-area, aside
+) { display: none !important; }
+
 /* ── 매체 첨부 (v10.60.0, 영상은 5단계 — docs/vision/DESIGN.md §5·§7·§19) ─────
    입력창 왼쪽 📎, 그 위 대기 칩 줄. 끌어다 놓는 동안 입력줄 테두리가 켜진다. */
 #attach { padding: 8px 10px; font-size: 16px; align-self: flex-end; }

@@ -67,7 +67,7 @@ _DOM_STUB = """\
 function _stubEl() {
   return new Proxy({}, {
     get: function (t, k) {
-      if (k === "classList") return { add: function () {}, remove: function () {}, toggle: function () {} };
+      if (k === "classList") return { add: function () {}, remove: function () {}, toggle: function () {}, contains: function () { return false; } };
       if (k === "addEventListener") return function () {};
       if (k === "appendChild") return function () {};
       if (k === "insertBefore") return function () {};
@@ -565,14 +565,21 @@ class TestReattachedStream:
 
     def _heard(self, *streams: list, answers: tuple = (200,)) -> dict:
         """접속마다 ``(identity 의 값, [(번호, n), …])`` 를 흘린다 — ``probe`` 리스너가 들은 ``n`` 들, 새로고침한 횟수,
-        쓰던 글을 건네라는 신호의 수. ``answers`` 는 새로 열기 전에 묻는 말에 서버가 차례로 하는 답(0 = 답이 없다)."""
+        쓰던 글을 건네라는 신호의 수. ``answers`` 는 새로 열기 전에 묻는 말에 서버가 차례로 하는 답(0 = 닿지 않는다,
+        -1 = 연결만 받고 말이 없다 — 기다림을 끊을 때까지)."""
         body = (
             "globalThis.setTimeout = (fn) => fn();\n"
             f"const answers = {json.dumps(answers)};\n"
-            "globalThis.fetch = async (url) => {\n"
+            "AbortSignal.timeout = (ms) => {\n"
+            "  const limit = new AbortController();\n"
+            "  if (ms <= 5000) queueMicrotask(() => limit.abort());\n"
+            "  return limit.signal;\n"
+            "};\n"
+            "globalThis.fetch = async (url, init) => {\n"
             "  if (url !== 'api/health' || !answers.length) return new Promise(() => {});\n"
             "  const status = answers.shift();\n"
             "  if (!status) throw new TypeError('Failed to fetch');\n"
+            "  if (status < 0) return new Promise((_, no) => init.signal?.addEventListener('abort', no));\n"
             "  return { ok: status === 200 };\n"
             "};\n"
             "const heard = [];\n"
@@ -611,9 +618,9 @@ class TestReattachedStream:
         out = self._heard([{}, [("", 5)]], [{}, [("", 5), ("", 6)]])
         assert out == {"heard": [5], "reloads": 1, "reopens": 1, "joined": 1}
 
-    @pytest.mark.parametrize("down", [(), (0,), (502,), (0, 502, 0)])
+    @pytest.mark.parametrize("down", [(), (0,), (502,), (-1,), (0, 502, -1, 0)])
     def test_the_page_opens_only_when_the_server_answers(self, down):
-        """내려가 있는 동안(답이 없거나, 사이의 프록시가 502 로 답한다)은 다시 묻는다 — 열면 오류 화면으로 가서 돌아오지 못한다."""
+        """내려가 있는 동안(닿지 않거나, 사이의 프록시가 502 로 답하거나, 말이 없다)은 다시 묻는다 — 열면 오류 화면으로 가서 돌아오지 못한다."""
         cut = [[{}, [("a:1", 1)]], [{}, [("b:1", 1)]]]
         out = self._heard(*cut, answers=(*down, 200))
         assert out == {"heard": [1], "reloads": 1, "reopens": 1, "joined": 1}

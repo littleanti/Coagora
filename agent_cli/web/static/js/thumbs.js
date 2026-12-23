@@ -2,11 +2,14 @@
 // (v10.117.0, docs/web-modules/DESIGN.md §8 — 옛 main.js 의 절 [13]·[14])
 
 import { el, elHtml } from "./dom.js";
-import { escapeAndFormat, humanSize, mediaUrl } from "./markdown.js";
+import { watching } from "./boot.js";
+import { escapeAndFormat, humanSize, leaveOutFiles, mediaUrl } from "./markdown.js";
 import { scheduleScroll } from "./scroll.js";
 import { mediaSupport } from "./attach.js";
 import { finishCard, MAIN } from "./timeline.js";
 import { ctxViewKey } from "./frames.js";
+
+if (watching) leaveOutFiles(); // 파일은 관전자에게 열리지 않는다 — 글의 그림도, 아래 매체도 이름만 선다
 
 // ── Card renderers ─────────────────────────
 
@@ -140,9 +143,9 @@ export function thumbStrip(media, scope) {
     item.dataset.sha = ref.sha256 || "";
     item.dataset.kind = kind;
     item.dataset.scope = scope || "";
-    if (kind === "video") {
+    if (!watching && kind === "video") {
       item.appendChild(videoPlayer(ref, url));
-    } else {
+    } else if (!watching) {
       const a = el("a");
       a.href = url;
       a.target = "_blank";
@@ -170,8 +173,8 @@ export function miniThumbs(media) {
   (Array.isArray(media) ? media : []).forEach(function (ref) {
     if (!ref || !ref.path) return;
     const title = ref.path + " (" + refSize(ref) + ")";
-    if (refKind(ref) === "video") {
-      const film = el("span", ["film"], "🎞");
+    if (watching || refKind(ref) === "video") {
+      const film = el("span", ["film"], refKind(ref) === "video" ? "🎞" : "🖼");
       film.title = title;
       strip.appendChild(film);
       return;

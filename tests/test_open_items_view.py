@@ -359,9 +359,10 @@ class TestWebSource:
         assert '"📋 open items · the model owes these"' in js
         assert '"budget " + oiBudget.left + "/" + oiBudget.total' in js
         assert '"oi-budget-out"' in js and '"✓ closed"' in js
-        # 순환 밖 잎 — dom·sse 만
+        # 순환 밖 잎 — boot·dom·sse 만
         imports = [ln for ln in js.splitlines() if ln.startswith("import ")]
         assert imports == [
+            'import { watching } from "./boot.js";',
             'import { el } from "./dom.js";',
             'import { es } from "./sse.js";',
         ]

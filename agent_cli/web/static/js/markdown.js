@@ -237,6 +237,11 @@ function unescapeHtml(s) {
  * (``javascript:`` 등)은 글 그대로. 인라인 코드 안은 건드리지 않는다.
  * 입력은 이미 이스케이프된 글이라 alt·src 를 그대로 속성에 넣어도 따옴표를
  * 깨지 못한다. 강조보다 먼저 — alt 에 ``<strong>`` 이 끼지 않게. */
+// 작업 폴더의 그림을 그리지 않는다 — 받을 수 없는 페이지(관전자, thumbs.js)가 한 번 부른다.
+let filesOpen = true;
+export function leaveOutFiles() {
+  filesOpen = false;
+}
 const MD_IMAGE = /!\[([^\]\n]*)\]\(([^()\s]+)\)/g;
 const MD_DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 function renderImages(html) {
@@ -257,6 +262,7 @@ function renderImages(html) {
           );
         }
         if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.indexOf("//") === 0) return all;
+        if (!filesOpen) return "🖼 " + (alt || src);
         const url = escapeHtml(mediaUrl(unescapeHtml(src), "", drawn));
         return (
           '<a class="md-img-wrap" href="' + url + '" target="_blank" rel="noopener">' +

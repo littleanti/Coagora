@@ -37,9 +37,13 @@ es.addEventListener("viewers", function (e) {
   if (!$viewers) return;
   const d = JSON.parse(e.data);
   $viewers.textContent = "👁 " + d.count;
-  (d.viewers || []).forEach(function (v, i) {
+  // 보기만 하는 사람들은 이름이 없다 — 이름들 뒤에 몇 명인지만 선다.
+  const named = (d.viewers || []).filter(function (v) { return !v.readonly; });
+  named.forEach(function (v, i) {
     $viewers.append(i ? ", " : " · ", el("bdi", [], v.name), v.id === session.connId ? " (you)" : "");
   });
+  const watchers = (d.viewers || []).length - named.length;
+  if (watchers) $viewers.append(" · " + watchers + " watching");
   $viewers.title = $viewers.textContent.split(" · ").slice(1).join(" · ");
   // ✎ rename: visible once we know who we are and we're in the roster.
   const me = (d.viewers || []).find(function (v) {

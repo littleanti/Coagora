@@ -114,19 +114,28 @@ class WebConnection:
     ``viewer`` — the browser's own id (F8, kept in its ``localStorage`` and sent
     with the stream registration), "" when the client sent none. The person
     behind the connection is the viewer when there is one, else the connection
-    itself (`EventHub.person_of`): two tabs of one browser are one person."""
+    itself (`EventHub.person_of`): two tabs of one browser are one person.
+
+    ``readonly`` — a spectator (F11): receives the stream and nothing else."""
 
     id: str
     queue: SimpleQueue = field(default_factory=SimpleQueue)
     closed: threading.Event = field(default_factory=threading.Event)
     viewer: str = ""
+    readonly: bool = False
+
+
+#: Every spectator's name in the viewer list (F11) — not drawn from the pool, so
+#: watching never uses up a name.
+_SPECTATOR = "spectator"
 
 
 class EventHub:
     """연결·재생 버퍼·스티키·별명을 가진 팬아웃 허브.
 
     Every connection is equal: all receive the fan-out AND may send input /
-    queue messages (no controller/observer split). ``_connections`` is
+    queue messages (no controller/observer split) — except a spectator's
+    (``WebConnection.readonly``), which only receives. ``_connections`` is
     append-order = oldest-first (snapshot fan-out).
     """
 
@@ -173,6 +182,8 @@ class EventHub:
         #: it to `stream_epoch` in a parallel room. "" (a serial room): the event
         #: does not carry it. Every room's SSE ids do.
         self.epoch = ""
+        #: The room is over (`shutdown_all`) — no stream opens any more.
+        self.ended = False
         self._on_viewers_changed = on_viewers_changed
 
     # ─── 팬아웃 ───────────────────────────────────────────
@@ -307,6 +318,8 @@ class EventHub:
         """
         with self._lock:
             self._connections.append(conn)
+            if self.ended:
+                conn.closed.set()
 
             resumed = after is not None and self._gone <= after <= self._seq
             if resumed:
@@ -387,12 +400,15 @@ class EventHub:
         breaks out of its loop. Idempotent — second call finds an empty
         connection list and no-ops.
 
-        Called from two places: the FastAPI ``shutdown`` lifespan hook
-        (uvicorn's own SIGINT path) and ``main.py``'s ``finally`` block
-        (belt-and-braces). Either ordering leaves the worker thread free to
-        finalise the session.
+        Called from three places: the FastAPI ``shutdown`` lifespan hook
+        (uvicorn's own SIGINT path), ``main.py``'s ``finally`` block
+        (belt-and-braces) — either ordering leaves the worker thread free to
+        finalise the session — and the idle exit, where uvicorn would wait for
+        the spectators' open streams first. A connection that comes after it
+        gets its snapshot and is closed (`ended`).
         """
         with self._lock:
+            self.ended = True
             for conn in self._connections:
                 if not conn.closed.is_set():
                     conn.closed.set()
@@ -414,7 +430,11 @@ class EventHub:
         holds and no browser of this session is remembered by; else a pool
         name nobody holds (an absent browser's remembered name may go); else
         ``<pool name> #<k>`` with ``k`` counted up past the names held. A name a
-        person chooses (`set_nickname`) is theirs even if it is taken."""
+        person chooses (`set_nickname`) is theirs even if it is taken. A
+        spectator is just that."""
+        if conn.readonly:
+            self._nicknames[conn.id] = _SPECTATOR
+            return
         held = set(self._nicknames.values())
         name = self._viewer_names.get(conn.viewer) if conn.viewer else None
         here = any(c is not conn and c.viewer == conn.viewer for c in self._connections)
@@ -434,10 +454,12 @@ class EventHub:
             self._viewer_names[conn.viewer] = name
 
     def _viewers_payload_locked(self) -> dict:
-        """`{count, viewers:[{id, name}]}` for the open connections. The
-        client matches its own ``conn_id`` to mark "(you)"."""
+        """`{count, viewers:[{id, name, readonly?}]}` for the open connections
+        (``readonly`` on a spectator's only). The client matches its own
+        ``conn_id`` to mark "(you)"."""
         vs = [
             {"id": c.id, "name": self._nicknames.get(c.id, "?")}
+            | ({"readonly": True} if c.readonly else {})
             for c in self._connections
             if not c.closed.is_set()
         ]
@@ -536,18 +558,21 @@ class EventHub:
             return self._nicknames.get(person, "?")
 
     def viewer_count(self) -> int:
-        """Number of live (not-closed) browser subscribers — the same predicate
-        as :meth:`has_live_connections`, as a count. Exposed via /api/health so
+        """Number of live (not-closed) browser subscribers, spectators
+        included. Exposed via /api/health so
         a front controller (e.g. a board) can tell 'someone is watching' from
         'nobody here' before disrupting the session."""
         with self._lock:
             return sum(1 for c in self._connections if not c.closed.is_set())
 
     def has_live_connections(self) -> bool:
-        """Whether at least one browser is still subscribed (not closed).
-        The idle-reaper's primary 'someone is here' signal."""
+        """Whether at least one browser that takes part is still subscribed (not
+        closed). The idle-reaper's primary 'someone is here' signal — a
+        spectator does not keep the room open."""
         with self._lock:
-            return any(not c.closed.is_set() for c in self._connections)
+            return any(
+                not c.closed.is_set() and not c.readonly for c in self._connections
+            )
 
     # ─── 테스트용 읽기 ────────────────────────────────────
 

@@ -71,3 +71,35 @@ class TestTrustLocalEndToEnd:
         async with _client(_app(True), "10.0.0.5") as c:
             r = await c.get("/api/debug/prompt?token=secret")
             assert r.status_code == 200
+
+
+class TestTrustLocalWithSpectating:
+    """``--trust-local`` 은 "이 루프백 앞의 게이트웨이가 사람을 이미 확인했다" 는 뜻이라, 믿는 요청은 참가자다 —
+    보기 링크로 왔다고 관전자로 낮추지 않는다(F11)."""
+
+    def _client(self, trust, host):
+        server = WebServer(
+            WebRenderer(), token="secret", view_token="watch", trust_local=trust
+        )
+        return _client(create_app(server), host)
+
+    @pytest.mark.asyncio
+    async def test_loopback_takes_part_with_the_watch_link_too(self):
+        async with self._client(True, "127.0.0.1") as c:
+            assert (await c.post("/api/stop")).status_code == 200
+            assert (await c.post("/api/stop?token=watch")).status_code == 200
+            page = await c.get("/?token=watch")
+            assert 'class="watching"' not in page.text
+            assert "secret" not in str(page.headers)
+
+    @pytest.mark.asyncio
+    async def test_a_remote_view_token_still_only_watches(self):
+        async with self._client(True, "10.0.0.5") as c:
+            assert (await c.post("/api/stop?token=watch")).status_code == 403
+            assert (await c.get("/api/turns?token=nope")).status_code == 401
+            assert 'class="watching"' in (await c.get("/?token=watch")).text
+
+    @pytest.mark.asyncio
+    async def test_without_trust_loopback_is_a_watcher(self):
+        async with self._client(False, "127.0.0.1") as c:
+            assert (await c.post("/api/stop?token=watch")).status_code == 403

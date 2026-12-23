@@ -483,8 +483,11 @@ def test_a_page_that_is_cut_again_and_again_does_not_spin(open_page, monkeypatch
             page.wait_for_timeout(200)
             if not opened:
                 page.fill("#input", "typed while waiting")
-                if time.monotonic() - start > 7:  # 다시 붙었지만 이어받지 못해 기다린다
-                    assert page.locator("#conn-status.down").count() == 1
+                # 나이와 상태를 한 번에 읽는다 — 그 사이에 새로 열리면 새 페이지의 것을 보게 된다
+                age, down = page.evaluate(
+                    "[performance.now(), !!document.querySelector('#conn-status.down')]"
+                )
+                assert down or age < 7000  # 다시 붙었지만 이어받지 못해 기다린다
         assert len(opened) == 1 and opened[0] - start >= 10
         page.wait_for_selector("body:not(.loading)")
         assert page.input_value("#input") == "typed while waiting"

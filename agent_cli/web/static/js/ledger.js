@@ -19,6 +19,7 @@
 // 띠 끝에 "main is waiting for agt-3 — type to steer it or give new work" 한 줄. 병렬 턴의 대기(`turn_id` 를
 // 실은 것)는 그 턴 카드의 발치에 선다(turns.js).
 
+import { watching } from "./boot.js";
 import { el } from "./dom.js";
 import { es } from "./sse.js";
 
@@ -183,7 +184,7 @@ function oiWaitLine() {
   return el(
     "div",
     ["oi-wait"],
-    "main is waiting for " + names + " — type to steer it or give new work"
+    "main is waiting for " + names + (watching ? "" : " — type to steer it or give new work")
   );
 }
 

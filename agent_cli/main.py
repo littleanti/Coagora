@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import select
 import signal
 import subprocess
@@ -452,6 +453,28 @@ def _parallel_turns(contract: str, max_concurrent_turns: int) -> int:
         )
         raise typer.Exit(2)
     return max_concurrent_turns
+
+
+def _spectators_token(
+    spectators: bool, view_token: str | None, token: str | None
+) -> str | None:
+    """``--spectators``·``--view-token`` → 보기 토큰 (F11), 관전을 켜지 않았으면 None. ``--token`` 과 같으면 보기 링크가
+    전권 링크가 되므로 종료 코드 2. 링크와 쿠키를 그대로 지나는 글자(URL 의 unreserved)만 받는 것도 그래서다 — 쿠키가
+    자르는 글자(``;``·따옴표·빈칸)가 있으면 잘린 값이 ``--token`` 과 같아질 수 있다."""
+    if not view_token:
+        return secrets.token_urlsafe(32) if spectators else None
+    if not re.fullmatch(r"[A-Za-z0-9._~-]+", view_token):
+        refusal = "may contain only letters, digits and . _ ~ - (it travels in a link and in a cookie)"
+    elif view_token == token:
+        refusal = (
+            "must differ from --token — the watch link would let its holders take part"
+        )
+    else:
+        return view_token
+    console.print(
+        f"--view-token {refusal}", style=C["error"], markup=False, highlight=False
+    )
+    raise typer.Exit(2)
 
 
 def _enable_concurrency_metrics(session_dir) -> None:
@@ -2444,6 +2467,18 @@ def web(
         "The UI's relative URLs resolve under it. Default '' = root.",
     ),
     allowed_host: list[str] | None = _ALLOWED_HOST_OPTION,
+    spectators: bool = typer.Option(
+        False,
+        "--spectators",
+        help="Also print a watch link: a second, read-only token. Whoever opens "
+        "it sees the room live and can change nothing.",
+    ),
+    view_token: str | None = typer.Option(
+        None,
+        "--view-token",
+        help="The watch link's token (implies --spectators). Random when omitted. "
+        "Must differ from --token.",
+    ),
     title: str = _TITLE_OPTION,
     endpoint: str | None = _ENDPOINT_OPTION,
     lock_scope: str | None = _WEB_LOCK_SCOPE_OPTION,
@@ -2463,6 +2498,7 @@ def web(
     if lock_scope is None:
         lock_scope = "conflict" if parallel_turns else "off"
     _apply_lock_scope(lock_scope)
+    view_token = _spectators_token(spectators, view_token, token)
     # Lazy imports — optional ``web`` extra. Surface a friendlier error
     # when the dependency is missing rather than a raw ImportError out
     # of the network stack.
@@ -2591,6 +2627,7 @@ def web(
         # 병렬 방은 처음부터 턴의 방 — 뷰어 id 는 거기서만 효력이 있다 (F8)
         parallel=bool(parallel_turns),
         refuse_when_busy=concurrency_contract == "reject",
+        view_token=view_token,
     )
 
     # Prime the session-info ``ready`` so a client opening the page
@@ -2781,6 +2818,17 @@ def web(
         console.print(f"  Server:  {session.endpoint}", markup=False, highlight=False)
     console.print(f"  UI:      [yellow]{escape(ui_url)}[/]", soft_wrap=True)
     console.print(f"  Token:   [yellow]{server.token}[/]")
+    if view_token:
+        watch_url = f"http://{display_host}:{resolved_port}/?token={view_token}"
+        console.print(f"  Watch:   [yellow]{escape(watch_url)}[/]", soft_wrap=True)
+        if trust_local:
+            console.print(
+                "           With --trust-local the watch link limits nobody who arrives "
+                "through this machine (gateway, proxy, tunnel): they can take part.",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
     console.print(f"  Session: [{C['muted']}]{session.session_id}[/]\n")
 
     # Instance file: tell an external orchestrator where this session's web is
@@ -2857,6 +2905,13 @@ def web(
     if idle_timeout and idle_timeout > 0:
         from agent_cli.web.idle import IdleMonitor
 
+        def _end_idle_room() -> None:
+            # uvicorn 은 열린 응답이 끝나기를 기다린다 — 관전자의 스트림은 여기서 닫고, 읽지 않아 닫히지 않는 것은 5초 뒤 끊는다.
+            if view_token:
+                config.timeout_graceful_shutdown = 5
+            server_obj.should_exit = True
+            renderer.hub.shutdown_all()
+
         monitor = IdleMonitor(
             is_active=lambda: web_instance_is_active(
                 renderer,
@@ -2868,7 +2923,7 @@ def web(
                 jobs=stores.jobs,
             ),
             timeout_s=idle_timeout,
-            on_idle=lambda: setattr(server_obj, "should_exit", True),
+            on_idle=_end_idle_room,
         )
 
         def _idle_loop() -> None:

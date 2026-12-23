@@ -46,13 +46,17 @@ and the health probe are public. A request authenticates via ``--trust-local``
 (loopback gateway), a valid ``act`` cookie, or a valid ``?token=`` (the one-time
 bootstrap URL / curl). Unauthenticated requests to a protected path get 401 from
 the middleware — the endpoint never runs — so a newly added ``/api`` route is
-protected BY CONSTRUCTION (endpoints carry no auth code of their own). A
+protected BY CONSTRUCTION (endpoints carry no auth code of their own). A second,
+read-only token exists only with ``--spectators`` (F11, `WebServer.view_token`):
+it opens the routes of ``_VIEW_ROUTES`` — ``GET /api/stream`` and
+``GET /api/turns`` — and every other ``/api`` request with it is a 403, also one
+to a route added later. A
 bootstrap ``?token=`` also Sets the ``act`` cookie, so the browser authenticates
 by cookie thereafter and the token leaves per-request URLs. Every response
 carries ``Referrer-Policy: no-referrer``.
 
-Multi-viewer, all equal: every authenticated SSE connection RECEIVES the
-stream AND may send input (no controller/observer split). Each connection
+Multi-viewer: every SSE connection opened with the full token RECEIVES the
+stream AND may send input, all equal (a spectator's only receives). Each connection
 learns its ``conn_id`` from the ``identity`` event for the viewer-roster
 "(you)" mark and queued-message ownership. The PERSON behind a connection
 (F8 — the owner of their parallel turn and of the work it starts) is the
@@ -77,6 +81,7 @@ import tempfile
 import threading
 import zipfile
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -97,7 +102,7 @@ from starlette.background import BackgroundTask
 from agent_cli import media as _media
 from agent_cli.command_table import IMAGES_NOT_TAKEN, command_kind, web_input_is_command
 from agent_cli.confirm import ACTION_OF, answer_command
-from agent_cli.constants import EMPTY_WORDS, is_blank_words
+from agent_cli.constants import EMPTY_WORDS, is_blank_words, person_of_work
 from agent_cli.fsio import is_swap_temp
 from agent_cli.knobs import web_states
 from agent_cli.main_input import (
@@ -114,7 +119,7 @@ from agent_cli.render.web_hub import WebConnection
 from agent_cli.session_slots import get_job_registry, get_schedule_registry
 from agent_cli.snapshot import get_snapshot, snapshot_off
 from agent_cli.subagent.agent_stop import LinkedStop
-from agent_cli.turns import Turn
+from agent_cli.turns import SYSTEM, Turn
 
 # C3: 도메인 로직은 분리 모듈 소유 — server 는 전송(라우팅·SSE·미들웨어) 전용.
 from agent_cli.web.directives import generate_directive_section
@@ -391,6 +396,7 @@ class WebServer:
         allowed_hosts: tuple[str, ...] = (),
         parallel: bool = False,
         refuse_when_busy: bool = False,
+        view_token: str | None = None,
     ) -> None:
         self.renderer = renderer
         #: ``--concurrency-contract reject`` — ``/api/input`` 은 기다리게 될 말을 줄 세우지 않고 409 로 돌려보낸다
@@ -434,6 +440,15 @@ class WebServer:
         # ``secrets.token_urlsafe`` gives a URL-safe random token —
         # ``--token`` override sticks if provided.
         self.token = token or secrets.token_urlsafe(32)
+        #: ``--spectators`` / ``--view-token`` (F11) — a second token that only
+        #: watches (`token_role`). None: there is no such token.
+        self.view_token = view_token or None
+        #: Waiting on a stream's queue takes a thread. Spectators wait in their
+        #: own, so however many watch, the streams of those who take part, the
+        #: stops and the uploads (the default pool) do not wait for them.
+        self._spectator_threads = ThreadPoolExecutor(
+            _SPECTATOR_THREADS, thread_name_prefix="spectator"
+        )
         # main 앞 사람의 말 — 모든 연결이 넣을 수 있다. 펌프가 하나를 꺼내 런을 열고, 도는 런이 턴 경계마다
         # 나머지를 꺼내 주입한다. 창구(`MainInput.post`)는 세션의 것 — 워커 부트가 레지스트리에 같은 창구를 준다.
         # 서버는 닉네임 해석 + 라이브 대기열 브로드캐스트(on_change)만 얹는다.
@@ -664,14 +679,17 @@ class WebServer:
     def presser(self, body: dict, *, required: bool = True) -> tuple[str, str]:
         """Who pressed a stop in a parallel room — ``(person, name shown)``. The
         name is their nickname; without one it is the ``viewer`` they sent (the
-        room sees who stopped a turn), else "someone". A body that names nobody
+        room sees who stopped a turn), else "someone" — which it is at once in a
+        room with a view token: spectators see no ids. A body that names nobody
         → 400, unless not ``required``."""
         conn_id, viewer = self.caller_ids(body)
         person, _nickname = self.sender(conn_id, viewer)
         if required and not person:
             raise HTTPException(status_code=400, detail=WHO_IS_STOPPING)
         name = self.renderer.hub.person_name(person)
-        return person, name if name != "?" else viewer or "someone"
+        if name == "?":
+            name = "" if self.view_token else viewer
+        return person, name or "someone"
 
     def enqueue(
         self,
@@ -772,11 +790,19 @@ class WebServer:
 
     # ─── Auth helper ──────────────────────────────────────────
 
-    def token_ok(self, candidate: str | None) -> bool:
-        """Constant-time compare against the configured token (avoids a LAN
-        timing side-channel). Used by ``_AuthMiddleware`` for cookie/query
-        token validation."""
-        return candidate is not None and secrets.compare_digest(candidate, self.token)
+    def token_role(self, candidate: str | None) -> str | None:
+        """What a presented token grants: ``"full"`` (`token`), ``"view"``
+        (`view_token` — watching only, F11), None (neither). Constant-time
+        compares (avoids a LAN timing side-channel), and both always run. Used by
+        ``_AuthMiddleware`` for the cookie and the query token."""
+        if candidate is None:
+            return None
+        given = candidate.encode("utf-8", "replace")
+        full = secrets.compare_digest(given, self.token.encode())
+        view = self.view_token is not None and secrets.compare_digest(
+            given, self.view_token.encode()
+        )
+        return "full" if full else "view" if view else None
 
     def is_trusted_client(self, host: str | None) -> bool:
         """Whether a request from ``host`` may skip token auth — only when
@@ -786,14 +812,19 @@ class WebServer:
 
     # ─── Stream lifecycle ────────────────────────────────────
 
-    def _sse_item(self, event: str, data: dict) -> dict:
-        """One SSE frame. ``_emit`` payloads carry a pre-serialized ``json_str``
-        (dumped once at the fan-out point); per-connection synthetics (identity /
-        sticky / viewers) are plain dicts — dumped here (a handful per connect,
-        vs. the whole buffer per reconnect before).
+    def _sse_item(self, event: str, data: dict, conn: WebConnection) -> dict | None:
+        """One SSE frame — None when a spectator does not get it
+        (`_for_spectator`). ``_emit`` payloads carry a pre-serialized
+        ``json_str`` (dumped once at the fan-out point); per-connection
+        synthetics (identity / sticky / viewers) are plain dicts — dumped here
+        (a handful per connect, vs. the whole buffer per reconnect before).
 
         A numbered event goes out with an SSE ``id``: a browser remembers the
         last one and sends it back as ``Last-Event-ID`` when it reconnects."""
+        if conn.readonly:
+            data = _for_spectator(event, data, conn.id)
+            if data is None:
+                return None
         payload = getattr(data, "json_str", None)
         if payload is None:
             payload = json.dumps(data, ensure_ascii=False)
@@ -817,19 +848,34 @@ class WebServer:
         ``EventHub.unregister`` when the renderer side
         drops this connection — ends the loop promptly without waiting
         for the keep-alive timer.
+
+        A spectator's stream ends with ``room_ended`` when the room did: it was
+        idle, and their page would try to reconnect for ever.
         """
         hub = self.renderer.hub
         snapshot = hub.register(conn, after=hub.parse_cursor(cursor))
         try:  # from here on: a client may leave in the middle of the snapshot
             for event, data in snapshot:
-                yield self._sse_item(event, data)
+                if item := self._sse_item(event, data, conn):
+                    yield item
 
             loop = asyncio.get_event_loop()
             while not conn.closed.is_set():
                 try:
-                    event_and_data = await loop.run_in_executor(
-                        None, _queue_get_with_timeout, conn.queue, 15.0
-                    )
+                    if conn.readonly and not conn.queue.empty():
+                        # What is there needs no thread: past the size of the
+                        # pool a stream would wait for one with every event.
+                        # The room gets its turn before each one: hundreds
+                        # of watchers joining at once have long queues.
+                        await asyncio.sleep(0)
+                        event_and_data = conn.queue.get_nowait()
+                    else:
+                        event_and_data = await loop.run_in_executor(
+                            self._spectator_threads if conn.readonly else None,
+                            _queue_get_with_timeout,
+                            conn.queue,
+                            15.0,
+                        )
                 except _QueueEmpty:
                     # Heartbeat — sse-starlette emits ``: keep-alive``
                     # for ``None`` payloads but we yield a comment-style
@@ -842,7 +888,10 @@ class WebServer:
                     # Sentinel from unregister — leave the loop without
                     # serialising to the client.
                     break
-                yield self._sse_item(event, data)
+                if item := self._sse_item(event, data, conn):
+                    yield item
+            if conn.readonly and hub.ended:
+                yield {"event": "room_ended", "data": "{}"}
         finally:
             hub.unregister(conn)
 
@@ -896,6 +945,11 @@ def suppress_incomplete_response_log() -> None:
 
 _AUTH_COOKIE = "act"  # agent-cli token cookie — set once from the bootstrap URL
 
+#: Spectator streams that wait for the next event at the same time
+#: (`WebServer._spectator_threads`). The others wait for a thread; an event goes
+#: to all streams, so it frees the threads and then reaches the rest too.
+_SPECTATOR_THREADS = 64
+
 
 def _is_public_path(path: str) -> bool:
     """Paths served WITHOUT authentication: the UI shell, its static assets, and
@@ -906,6 +960,11 @@ def _is_public_path(path: str) -> bool:
         or path == "/static"
         or path.startswith("/static/")
     )
+
+
+#: What the read-only token opens (F11) — the stream, and the list of open turns that goes with it. Everything else a
+#: spectator asks for is refused, reads too: they show what the page of the room does not (prompts, files, settings).
+_VIEW_ROUTES = frozenset({("GET", "/api/stream"), ("GET", "/api/turns")})
 
 
 def _needs_auth(path: str) -> bool:
@@ -938,6 +997,13 @@ def _cookie_value(scope, name: str) -> str | None:
             m = jar.get(name)
             return m.value if m else None
     return None
+
+
+def _survives_a_cookie(token: str) -> bool:
+    """Whether ``token``, sent as the raw value of the auth cookie, reads back
+    as the same string."""
+    header = f"{_AUTH_COOKIE}={token}".encode("latin-1", "replace")
+    return _cookie_value({"headers": [(b"cookie", header)]}, _AUTH_COOKIE) == token
 
 
 def _build_auth_cookie(token: str, base_path: str, *, secure: bool) -> str:
@@ -1000,6 +1066,47 @@ def _origin_refusal(scope, allowed_hosts: frozenset[str]) -> str | None:
     return None
 
 
+def _without_ids(row: dict) -> dict:
+    """``row`` (a queued message, a job, a turn) without the ids that say to the
+    server who someone is — the page shows people by name."""
+    out = {k: v for k, v in row.items() if k not in ("conn_id", "person")}
+    if out.get("owner_label"):
+        out["owner"] = out["owner_label"]
+    return out
+
+
+def _public_jobs(server: WebServer) -> dict | None:
+    """The jobs as ``/api/health`` gives them to anyone. In a room with a view
+    token without the ids of the people — ``?viewer=<id>`` on a stream is all it
+    takes to be that person."""
+    jobs = server.renderer.jobs_summary()
+    if jobs is None or not server.view_token:
+        return jobs
+    rows = [
+        {**job, "owner": "main"} if person_of_work(job["owner"] or "") else job
+        for job in jobs["list"]
+    ]
+    return {**jobs, "list": rows}
+
+
+def _for_spectator(event: str, data: dict, conn_id: str) -> dict | None:
+    """An event as a spectator's stream carries it (F11): what their page shows,
+    without the ids of the people and connections in the room. The settings
+    (``knob``) and the summary the model reads instead of older turns are not
+    shown there. None: not sent at all."""
+    if event == "knob":
+        return None
+    if event == "ctx_view":
+        return {**data, "summary": None}
+    if event == "viewers":
+        rows = [v if v["id"] == conn_id else {**v, "id": ""} for v in data["viewers"]]
+        return {**data, "viewers": rows}
+    rows_at = {"queue": "pending", "jobs": "list"}.get(event)
+    if rows_at is None:
+        return data
+    return {**data, rows_at: [_without_ids(row) for row in data[rows_at]]}
+
+
 async def _send_error(send, status: int, detail: str) -> None:
     """Emit a JSON error straight from the middleware (the endpoint never runs)."""
     body = json.dumps({"detail": detail}).encode()
@@ -1055,23 +1162,39 @@ class _AuthMiddleware:
         host = client[0] if client else None
         qs = scope.get("query_string", b"")
 
-        valid_cookie = server.token_ok(_cookie_value(scope, _AUTH_COOKIE))
-        valid_client = server.token_ok(_query_token(qs))
-        authed = server.is_trusted_client(host) or valid_cookie or valid_client
+        cookie_role = server.token_role(_cookie_value(scope, _AUTH_COOKIE))
+        query_role = server.token_role(_query_token(qs))
+        trusted = server.is_trusted_client(host)
+        if trusted or "full" in (cookie_role, query_role):
+            role = "full"
+        else:
+            role = cookie_role or query_role
 
         # Default-deny: reject an unauthenticated request to a protected path
-        # before the endpoint runs.
-        if _needs_auth(scope.get("path", "")) and not authed:
-            await _send_error(send, 401, "invalid or missing token")
-            return
+        # before the endpoint runs — and a spectator's to anything but reading.
+        path = scope.get("path", "")
+        if _needs_auth(path):
+            if role is None:
+                await _send_error(send, 401, "invalid or missing token")
+                return
+            if role == "view" and (scope.get("method"), path) not in _VIEW_ROUTES:
+                await _send_error(send, 403, "this link can only watch the room")
+                return
+        scope.setdefault("state", {})["role"] = role
 
         # Bootstrap: a valid ?token= installs the cookie so the browser stops
-        # putting the token in per-request URLs.
-        set_cookie = valid_client and not valid_cookie
+        # putting the token in per-request URLs. A watch link does not replace
+        # the cookie of someone who takes part.
         secure = scope.get("scheme") == "https" or any(
             k == b"x-forwarded-proto" and v == b"https"
             for k, v in scope.get("headers", [])
         )
+        cookie = None
+        if query_role is not None and cookie_role not in (query_role, "full"):
+            token = server.token if query_role == "full" else server.view_token
+            # With two tokens, one cut short by the cookie could be the other.
+            if not server.view_token or _survives_a_cookie(token):
+                cookie = _build_auth_cookie(token, server.base_path, secure=secure)
 
         async def send_wrapper(message):
             if message["type"] == "http.response.start":
@@ -1079,13 +1202,8 @@ class _AuthMiddleware:
 
                 headers = MutableHeaders(raw=message.setdefault("headers", []))
                 headers.append("Referrer-Policy", "no-referrer")
-                if set_cookie:
-                    headers.append(
-                        "Set-Cookie",
-                        _build_auth_cookie(
-                            server.token, server.base_path, secure=secure
-                        ),
-                    )
+                if cookie is not None:
+                    headers.append("Set-Cookie", cookie)
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
@@ -1120,7 +1238,7 @@ def create_app(server: WebServer) -> FastAPI:
     app.add_middleware(_AuthMiddleware, server=server)
 
     @app.get("/")
-    async def index():
+    async def index(request: Request):
         """Serve the static chat UI (no auth gate — the page holds no secrets;
         the API/SSE endpoints are auth-protected).
 
@@ -1129,10 +1247,14 @@ def create_app(server: WebServer) -> FastAPI:
         cookie and strips the token from the address bar.
 
         Injects ``<base href="<prefix>/">`` so the page's RELATIVE asset/API
-        URLs resolve under ``--base-path`` (default ``/`` = root, unchanged)."""
+        URLs resolve under ``--base-path`` (default ``/`` = root, unchanged). A
+        spectator's page is marked as such (``<body class="watching">``) — the
+        page asks nothing it would be refused and shows no controls."""
         html = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
         base_href = f"{server.base_path}/"  # "" → "/", "/s/doom" → "/s/doom/"
         html = html.replace("<head>", f'<head>\n  <base href="{base_href}">', 1)
+        if request.state.role == "view":
+            html = html.replace("<body>", '<body class="watching">', 1)
         return HTMLResponse(html, headers=_NO_CACHE_HEADERS)
 
     if _STATIC_DIR.exists():
@@ -1171,7 +1293,7 @@ def create_app(server: WebServer) -> FastAPI:
             # v10.120.0: 제자리 고리 (없으면 None) — status.json 과 같은 소스
             "stuck": server.renderer.stuck_summary(),
             # v10.121.0: 돌고 있는 백그라운드 작업 (없으면 None) — status.json 과 같은 소스
-            "jobs": server.renderer.jobs_summary(),
+            "jobs": _public_jobs(server),
         }
 
     @app.get("/api/share-url")
@@ -1179,7 +1301,7 @@ def create_app(server: WebServer) -> FastAPI:
         """Return the instance token so the UI can build a token-bearing share
         link (the 🔗 button). Authenticated — only an already-authorised session
         (cookie / trust-local / token) may read it. The token is the instance's
-        shared access credential (all viewers are equal), so handing it out is
+        shared access credential (all who hold it are equal), so handing it out is
         the intended way to invite a teammate; the frontend composes the full
         URL from ``<base href>`` (origin + base-path) + ``?token=``."""
         return {"token": server.token}
@@ -1886,9 +2008,14 @@ def create_app(server: WebServer) -> FastAPI:
         A client that reconnects gets only what it missed (F10): a browser
         sends its last SSE id back in ``Last-Event-ID`` by itself; ``?after=``
         is the same for a client that cannot set the header (the header wins).
-        An id that cannot be continued → ``replay_reset`` and the full replay."""
+        An id that cannot be continued → ``replay_reset`` and the full replay.
+
+        A spectator (F11) is nobody: the ``viewer`` it names is not looked at."""
+        watching = request.state.role == "view"
         conn = WebConnection(
-            id=secrets.token_hex(8), viewer=server.viewer_in_effect(viewer)
+            id=secrets.token_hex(8),
+            viewer="" if watching else server.viewer_in_effect(viewer),
+            readonly=watching,
         )
         cursor = request.headers.get("last-event-id") or after
         return EventSourceResponse(server.stream_events(conn, cursor=cursor))
@@ -2173,12 +2300,20 @@ def create_app(server: WebServer) -> FastAPI:
         return JSONResponse({"stopped": stopped, "agents": agents})
 
     @app.get("/api/turns")
-    async def list_turns():
+    async def list_turns(request: Request):
         """병렬 턴의 목록 (F8) — 열린 턴과 턴을 기다리는 소유자(`WebServer.turns_view`). 직렬 세션에는 턴이 없다 — 빈
         목록("지금 도는 것이 없다")과 가르려고 409."""
         view = server.turns_view()
         if view is None:
             raise HTTPException(status_code=409, detail=SERIAL_HAS_NO_TURNS)
+        if request.state.role == "view":
+            view = {
+                key: [
+                    {**row, "owner": SYSTEM if row["owner"] == SYSTEM else ""}
+                    for row in rows
+                ]
+                for key, rows in view.items()
+            }
         return JSONResponse(view)
 
     @app.post("/api/turn/{turn_id}/stop")

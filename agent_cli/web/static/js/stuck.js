@@ -7,6 +7,7 @@
 // 기다리는 중(asking)이어도 그 정지가 기다림을 깨운다(6d). 병렬 턴의 띠(`turn_id` 를 실은 것)는 그 턴 카드의
 // 발치에 선다(turns.js) — 거기 Stop 은 그 턴의 정지다.
 
+import { watching } from "./boot.js";
 import { el } from "./dom.js";
 import { es } from "./sse.js";
 import { attachMessage } from "./attach.js";
@@ -52,7 +53,7 @@ function render(d) {
   if (!n) return;
   $stuck.appendChild(el("span", ["stuck-msg"], stuckText(n)));
   if (d.asking) {
-    $stuck.appendChild(el("span", ["stuck-asking"], "The run is paused — answer above."));
+    $stuck.appendChild(el("span", ["stuck-asking"], watching ? "The run is paused." : "The run is paused — answer above."));
   }
   const stop = el("button", ["btn-danger", "stuck-stop"], stStopping ? "Stopping…" : "Stop");
   stop.type = "button";
