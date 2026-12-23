@@ -397,7 +397,9 @@ waiting on job #1` 로 받았다(v10.73 벤치 4건). 원인은 one-shot 에 자
   next run" 문구 없음) 같은 런이 이어진다. 기다리던 것이 메일 없이 사라지면(잡을 밖에서 죽임) "nothing you were waiting
   on is running any more" 관찰로 잇는다. 깨울 길이 없는 루프(`cfg.wakeable` 거짓 = 스킬 — 호출자 턴 안의 인라인, 주소를
   **일부러** 물려받아 그 모니터가 호출자에게 보고)는 첫 판정에서 **거부**: "this loop runs inline inside its caller and
-  nothing wakes it … finish with `complete` and the caller waits"(사용자 결정 D2).
+  nothing wakes it … finish with `complete` and the caller waits"(사용자 결정 D2). 스킬 런은 자기 주소의 상자가 있어(사람에게
+  건 질문의 답, docs/agent-ask/DESIGN.md) 열린 질문이 있으면 기다리고, 없으면 같은 글로 거부한다 — "기다릴 것이 없다" 며 런을
+  끝내지 않는다.
 - **예약은 private 소유자를 깨우지 않는다** (`wake.schedule_wakes`): 세션 예약은 main 에게 발화한다 — 빼지 않으면 one-shot 이 잡
   없이도 `wait` 를 수락받아 영원히 막힌다.
 - **끝날 때** (`runtime.release_private_owner`, 사용자 결정 D1): 돌고 있는 잡은 죽이고(`jobs.drop_owner`), 모니터는 폐기

@@ -9,8 +9,15 @@ from __future__ import annotations
 
 from agent_cli.constants import ARRIVAL_NOTICE, ARRIVAL_USER, SCHEDULE_ADDR_PREFIX
 
+#: 호출자 안에서 도는 루프(스킬 런)의 거절 — 띄운 작업·모니터는 호출자의 것이라 이 루프를 깨우지 않는다
+INLINE_WAIT_REFUSAL = (
+    "this loop runs inline inside its caller and nothing wakes it. What you started "
+    "(a job or a monitor) belongs to the caller and reports to it; finish with "
+    "`complete` and the caller waits."
+)
+
 #: 깨울 것도 닫지 않은 것(갚지 않은 회신·답하지 않은 사람의 요청)도 없는 `wait` — 받아들이고 작업 구간을 끝낸다(5d). 기록에 남아 다음 작업 구간의 모델이 읽는다.
-#: 누구에게나 한 문장이다
+#: 누구에게나 한 문장이다(스킬 런은 이 끝이 없다 — `INLINE_WAIT_REFUSAL`)
 NOTHING_TO_WAIT_FOR = (
     "nothing to wait for: no job or monitor of yours is running, no agent owes you "
     "a reply, no question of yours is open, and you owe none. This run has ended."

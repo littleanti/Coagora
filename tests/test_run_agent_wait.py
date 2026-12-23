@@ -2,7 +2,7 @@
 
 하니스 작업은 private 소유자 주소(``harness:<job>``)를 받아 잡·모니터·체크인의 통지가 자기
 메일함으로 오고, `wait` 는 런을 끝내는 대신 그 메일함에 통지가 올 때까지 막은 뒤 런을 잇는다.
-깨울 길이 없는 루프(스킬)는 `wait` 를 명시 거부한다. 끝날 때는 그 주소가 가진 것을 전부
+깨울 길이 없는 루프와, 건 질문이 없는 스킬 런은 `wait` 를 명시 거부한다. 끝날 때는 그 주소가 가진 것을 전부
 거둔다(사용자 결정 D1~D3). run 에이전트는 v10.141.0 부터 ``agent:<key>`` 다(마지막 절).
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -20,7 +21,9 @@ from agent_cli.constants import is_private_owner
 from agent_cli.context.manager import ContextManager
 from agent_cli.dialects import get as get_dialect
 from agent_cli.jobs import JobRegistry
+from agent_cli.loop.dispatch import NO_PROGRESS_LIMIT
 from agent_cli.loop.kind import PrivateLoop
+from agent_cli.loop.wait_sentences import INLINE_WAIT_REFUSAL
 from agent_cli.providers.base import LLMResponse
 from agent_cli.providers.capabilities import ModelCapabilities
 from agent_cli.render.minimal import MinimalRenderer
@@ -30,6 +33,7 @@ from agent_cli.session_slots import (
     set_job_registry,
     set_schedule_registry,
 )
+from agent_cli.skills.executor import SkillLoop
 from agent_cli.tools.result import ToolResult
 from agent_cli.wake import (
     Mailbox,
@@ -41,6 +45,7 @@ from tests.loop_ports import TEST_PORTS
 from tests.loopkit import make_loop
 from tests.mail_support import checkin_ids, is_no_reply
 from tests.test_agents_live import make_registry
+from tests.test_turn_ownership import _next_turn_of
 
 
 @pytest.fixture
@@ -391,6 +396,90 @@ class TestInlineLoopsRefuseWait:
         texts = [r["content"] for r in _records(tmp_path) if r.get("tool") == "wait"]
         assert texts and "runs inline inside its caller" in texts[0]
         assert "finish with `complete` and the caller waits" in texts[0]
+
+    def _skill_loop(self, reg, tmp_path, *replies, owner="main", origin_turn=""):
+        return make_loop(
+            ports=SkillLoop.make_ports(
+                agent_registry=reg, owner=owner, address="skill:s-1", name="s"
+            ),
+            query="Q",
+            query_request_id="",
+            provider=_provider(*replies),
+            capabilities=ModelCapabilities(
+                context_window=32768, max_output_tokens=4096, supports_thinking=False
+            ),
+            model="m",
+            dialect=get_dialect("json_fc"),
+            ctx=ContextManager(tmp_path / "s"),
+            origin_turn=origin_turn,
+        )
+
+    @pytest.mark.parametrize("command", ["sleep 30", "true"])
+    @pytest.mark.parametrize("caller", ["main", "agent:p", "turn"])
+    def test_a_skill_that_waits_on_its_own_job_goes_on(
+        self, reg, jobs, tmp_path, caller, command
+    ):
+        """스킬이 띄운 작업은 호출자의 것이다 — 돌고 있든 벌써 끝났든 스킬의 `wait` 는 거절되고 런이 이어진다. "기다릴
+        작업이 없다" 며 결과 없이 끝나지 않는다."""
+        turn = _next_turn_of(reg, "user:alice", "u-a1") if caller == "turn" else None
+        owner = "main:user:alice" if turn else caller
+        jobs.start(command, owner=owner)
+        if command == "true":
+            end = time.monotonic() + 20
+            while jobs.has_active_work() and time.monotonic() < end:
+                time.sleep(0.02)
+            assert not jobs.has_active_work()
+        loop = self._skill_loop(
+            reg,
+            tmp_path,
+            {"action": "wait"},
+            {"action": "complete", "result": "started it"},
+            owner="main" if turn else caller,
+            origin_turn=turn.id if turn else "",
+        )
+        res = loop.run()
+        assert res.success and res.output == "started it" and loop.turn == 2
+        texts = [r["content"] for r in _records(tmp_path) if r.get("tool") == "wait"]
+        assert texts == [f"Observation: wait refused — {INLINE_WAIT_REFUSAL}"]
+        assert reg.wake_facts().waiting == frozenset()  # 기다림 표시가 남지 않는다
+
+    def test_a_skill_that_only_waits_is_ended(self, reg, jobs, tmp_path):
+        """거절도 진전 없는 응답이다 — 거절만 되풀이하는 스킬이 끝없이 돌지 않는다."""
+        jobs.start("sleep 30", owner="main")
+        waits = [{"action": "wait"}] * NO_PROGRESS_LIMIT
+        loop = self._skill_loop(
+            reg, tmp_path, *waits, {"action": "complete", "result": "too late"}
+        )
+        res = loop.run()
+        assert loop.turn == NO_PROGRESS_LIMIT and res.output != "too late"
+
+    def test_a_skill_still_waits_for_its_own_question(self, reg, jobs, tmp_path):
+        """건 질문이 있으면 받아들인다 — 깨우는 것은 답이고, 그 사이 끝난 작업은 스킬을 깨우지 않고 호출자에게 보고한다."""
+        jobs.start("true", owner="main")
+        loop = self._skill_loop(
+            reg,
+            tmp_path,
+            {"action": "wait"},
+            {"action": "complete", "result": "answered"},
+        )
+        qid, err = reg.question_port("skill:s-1").ask("which?", origin_turn="")
+        order: list[str] = []
+
+        def answer():
+            end = time.monotonic() + 20
+            while not reg._post.queued("main") and time.monotonic() < end:
+                time.sleep(0.02)
+            time.sleep(0.3)  # 보고가 온 뒤에도 스킬은 계속 기다린다
+            order.append(f"turn {loop.turn}")
+            reg.answer_question(qid, "this one", by="user:ann")
+
+        t = threading.Thread(target=answer)
+        t.start()
+        res = loop.run()
+        t.join(30)
+        assert not err and res.success and res.output == "answered"
+        assert order == ["turn 1"]
+        assert [e.payload.get("kind") for e in reg._post.queued("main")] == ["job"]
 
 
 class TestReleaseOwner:

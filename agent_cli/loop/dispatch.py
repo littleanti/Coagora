@@ -8,7 +8,7 @@ import time
 
 from agent_cli import concurrency_metrics, confirm
 from agent_cli import render as render_surface
-from agent_cli.constants import format_duration
+from agent_cli.constants import SKILL_OWNER_PREFIX, format_duration
 from agent_cli.dialects import try_foreign_parse
 from agent_cli.dialects.base import ParsedTurn
 from agent_cli.dialects.recovery.json import describe_json_error
@@ -20,6 +20,7 @@ from agent_cli.loop.skill_invoke import _handle_run_skill
 from agent_cli.loop.state import _CONTINUE, _NOT_HANDLED, LoopConfig, LoopState
 from agent_cli.loop.tool_bridge import ToolBridge, _normalize_input
 from agent_cli.loop.wait_sentences import (
+    INLINE_WAIT_REFUSAL,
     NOTHING_TO_WAIT_FOR,
     RUN_ENDED_NOTHING_TO_WAIT_FOR,
     USER,
@@ -1253,6 +1254,21 @@ class TurnDispatcher:
             self.ctx.add(self._terminal_record(turn, answer, claimed, open_now))
         return ToolResult(True, output=answer)
 
+    def _refuse_inline_wait(self, turn):
+        """호출자 안에서 도는 루프의 `wait` 거부 — 띄운 것은 호출자에게 보고한다(`INLINE_WAIT_REFUSAL`)."""
+        _append_observation(
+            self.state.messages,
+            self.ctx,
+            self.cfg.dialect,
+            turn.record,
+            f"Observation: wait refused — {INLINE_WAIT_REFUSAL}",
+            tool_name="wait",
+            success=False,
+            turn=self.state.turn,
+        )
+        self._refuse(NO_PROGRESS_WAIT_REFUSED)
+        return _CONTINUE
+
     def _op_wait(self, llm_text: str, turn, op, outcome: dict):
         """``wait`` op (v10.65.0, docs/wait/DESIGN.md) — 런을 끝내지 않는다(5c-1).
 
@@ -1266,25 +1282,11 @@ class TurnDispatcher:
         (`complete` 로 끝난 것과 같은 끝 — 새 끝 종류가 없다). 통지 항목(`n-`)은 세지 않는다(작업 구간 끝으로 닫힌다).
         이미 도착한 깨우는 봉투가 있으면 먼저 거부한다(v10.66.2): 다음 관찰에 그것이 온다고 말해 준다.
 
-        v10.84.0 (docs/wait/DESIGN.md §7): 깨울 길이 없는 루프(스킬 — 호출자의 턴 안 인라인, `ports.wakeable`
-        이 거짓)는 첫 판정에서 거부한다."""
+        v10.84.0 (docs/wait/DESIGN.md §7): 깨울 길이 없는 루프(`ports.wakeable` 이 거짓)는 첫 판정에서 거부한다.
+        스킬 런(호출자의 턴 안 인라인)은 자기가 건 질문만 기다리고, 그것이 없으면 같은 글로 거부한다."""
 
         if not self.cfg.kind.ports.wakeable():
-            _append_observation(
-                self.state.messages,
-                self.ctx,
-                self.cfg.dialect,
-                turn.record,
-                "Observation: wait refused — this loop runs inline inside its caller "
-                "and nothing wakes it. What you started (a job or a monitor) belongs "
-                "to the caller and reports to it; finish with `complete` and the "
-                "caller waits.",
-                tool_name="wait",
-                success=False,
-                turn=self.state.turn,
-            )
-            self._refuse(NO_PROGRESS_WAIT_REFUSED)
-            return _CONTINUE
+            return self._refuse_inline_wait(turn)
         mailbox = self.cfg.kind.ports.mailbox
         arrivals = mailbox.arrivals(self.cfg.origin_turn)
         if arrivals:
@@ -1304,6 +1306,10 @@ class TurnDispatcher:
         # 기다림 표시를 먼저 세운다 — 거절이면 내린다
         origin_turn = self.cfg.origin_turn
         on = mailbox.accept_wait(origin_turn)
+        if on is None and mailbox.owner.startswith(SKILL_OWNER_PREFIX):
+            # 스킬 런이 띄운 작업·모니터는 호출자의 것이라 깨울 것에 없다 — "기다릴 것이 없다" 며 런을 끝내면 결과 없는
+            # 스킬이 되고 그 말도 거짓이다
+            return self._refuse_inline_wait(turn)
         if on is None:
             parked = mailbox.parked_debtors(origin_turn)
             ledger = self.state.ledger
