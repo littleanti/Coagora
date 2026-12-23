@@ -249,11 +249,15 @@ SNAPSHOT_MIN_INTERVAL_S = 10.0
 #: 파일 수를 넘으면 시작 스냅샷만 찍고 턴 단위 체크포인트를 끈다.
 SNAPSHOT_FILE_MAX_BYTES = -1
 SNAPSHOT_FILE_COUNT_MAX = -1
+#: `.gitignore` 가 무시하는 폴더가 이보다 크면(MB) 스냅샷에서 뺀다 — 기본 **빼지 않는다**(-1): 되돌리기가 무시된
+#: 파일도 되돌린다. 세션이 시작할 때 한 번 정한다(docs/snapshot/DESIGN.md §10).
+SNAPSHOT_IGNORED_MAX_MB = -1
 
 
 def snapshot_knobs() -> dict:
     """env 노브 — `AGENT_CLI_SNAPSHOT=0` 끔, `AGENT_CLI_SNAPSHOT_MIN_INTERVAL_S`,
-    `AGENT_CLI_SNAPSHOT_FILE_MAX_BYTES`, `AGENT_CLI_SNAPSHOT_FILE_COUNT_MAX`.
+    `AGENT_CLI_SNAPSHOT_FILE_MAX_BYTES`, `AGENT_CLI_SNAPSHOT_FILE_COUNT_MAX`,
+    `AGENT_CLI_SNAPSHOT_IGNORED_MAX_MB`.
     잘못된 값은 기본값(헤드리스에서 조용한 실패 대신 안전한 기본)."""
     import os
 
@@ -286,6 +290,9 @@ def snapshot_knobs() -> dict:
         ),
         "file_count_max": _int(
             "AGENT_CLI_SNAPSHOT_FILE_COUNT_MAX", SNAPSHOT_FILE_COUNT_MAX
+        ),
+        "ignored_max_mb": _int(
+            "AGENT_CLI_SNAPSHOT_IGNORED_MAX_MB", SNAPSHOT_IGNORED_MAX_MB
         ),
     }
 

@@ -34,17 +34,34 @@ git 의 두 가지 성질이 설계를 정한다(실측):
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import NamedTuple
 
+from agent_cli.snapshot_ignored import (
+    MB,
+    LeftOut,
+    Size,
+    destroyed_by,
+    entry_names,
+    ignored_entries,
+    is_folder,
+    is_junction,
+    measure,
+    printable,
+    size_text,
+)
 from agent_cli.snapshot_nested import (
     Manifest,
     NestedRepos,
@@ -55,8 +72,10 @@ from agent_cli.snapshot_nested import (
     index_paths_to_untrack,
     notice_text,
     parse_index,
+    parse_ls_tree,
     parse_numstat,
     parse_raw,
+    repository_replaced_by,
 )
 
 #: 제외 디렉터리 — 어느 깊이든. ``.git`` 은 git 이 알아서 안 담는다(하위 저장소는 gitlink).
@@ -96,6 +115,18 @@ ADD_RETRY_MAX = 32
 FAILURE_REASON_CHARS = 120
 #: 체크포인트가 실패하고 있을 때의 패널 안내 줄 원인(``/api/changes`` ``notices[].cause``)
 SNAPSHOT_FAILING = "snapshot_failing"
+#: 큰 무시된 폴더를 스냅샷에서 뺐을 때의 패널 안내 줄 원인(docs/snapshot/DESIGN.md §10)
+LEFT_OUT = "left_out"
+LEFT_OUT_KNOB = "AGENT_CLI_SNAPSHOT_IGNORED_MAX_MB"
+#: 뺀 항목을 적는 커밋 본문 한 줄의 머리 — 뒤에 JSON 목록. 라벨(제목)은 그대로다
+_LEFT_OUT_TRAILER = "Left-out: "
+#: 모델 안내에 이름을 적는 뺀 항목 수 — 나머지는 수로(수천 개면 시스템 프롬프트를 채운다)
+LEFT_OUT_NAMED = 10
+#: 경로 하나를 글자 그대로 제외하는 pathspec magic
+EXCLUDE_ONE = "exclude,literal"
+#: 스냅샷이 이보다 오래(초) 걸리면 사람에게 한 줄 — 까닭을 찾는 데는 단계마다 이만큼(초)까지만
+SLOW_SNAPSHOT_S = 5.0
+SLOW_LOOKUP_STEP_S = 1.0
 
 
 def _ref_key(session_id: str) -> str:
@@ -169,6 +200,14 @@ def git_error_line(what: str, r: subprocess.CompletedProcess) -> str:
     return f"{what}: exit {r.returncode}"
 
 
+def _left_out_in(body: str) -> tuple[str, ...]:
+    """커밋 본문이 적은, 그 스냅샷이 뺀 항목(:meth:`GitSnapshot._message` 가 적는다) — 없으면 빈 튜플."""
+    for ln in body.split("\n"):
+        if ln.startswith(_LEFT_OUT_TRAILER):
+            return tuple(json.loads(ln[len(_LEFT_OUT_TRAILER) :]))
+    return ()
+
+
 def failing_notice_text(since: int, why: str) -> str:
     """체크포인트가 실패하고 있을 때의 패널 안내 줄(사용자 표면 — 영어)."""
     at = time.strftime("%H:%M", time.localtime(since))
@@ -221,6 +260,7 @@ class GitSnapshot:
         min_interval_s: float = 10.0,
         file_max_bytes: int = -1,
         file_count_max: int = -1,
+        ignored_max_bytes: int = -1,
         exclude_dirs: tuple[str, ...] = EXCLUDE_DIRS,
     ):
         self.workspace = Path(workspace).resolve()
@@ -232,6 +272,9 @@ class GitSnapshot:
         self.min_interval_s = min_interval_s
         self.file_max_bytes = file_max_bytes
         self.file_count_max = file_count_max
+        self.ignored_max_bytes = ignored_max_bytes
+        #: 이 세션의 스냅샷이 담지 않는 큰 무시된 폴더·파일(워크스페이스 기준 경로) — ``init`` 이 한 번 정한다
+        self.left_out: tuple[str, ...] = ()
         self.exclude_dirs = tuple(exclude_dirs)
         self.enabled = False
         self.reason = "not initialised"
@@ -244,6 +287,7 @@ class GitSnapshot:
         self._lock = threading.Lock()
         self._last_checkpoint = 0.0
         self._big_files: list[str] = []
+        self._slow_said = False
         self.session_id: str | None = None  # 기준점(세션 시작 커밋)을 찾는 열쇠
         self._nested = NestedRepos(
             self.workspace,
@@ -284,8 +328,10 @@ class GitSnapshot:
         timeout: float = 300,
         env: dict[str, str] | None = None,
         input: str | None = None,
+        errors: str | None = None,
     ) -> subprocess.CompletedProcess:
-        """``env`` 는 덧붙일 변수(임시 색인 ``GIT_INDEX_FILE`` 등), ``input`` 은 표준 입력."""
+        """``env`` 는 덧붙일 변수(임시 색인 ``GIT_INDEX_FILE`` 등), ``input`` 은 표준 입력, ``errors`` 는 UTF-8 이
+        아닌 이름을 읽는 법."""
         return subprocess.run(
             ["git", "-c", "safe.directory=*", "-c", "core.hooksPath=/dev/null", *args],
             cwd=str(self.workspace),
@@ -293,31 +339,159 @@ class GitSnapshot:
             input=input,
             capture_output=True,
             text=True,
+            errors=errors,
             timeout=timeout,
             check=False,
         )
 
     def _pathspec(self) -> list[str]:
-        """체크포인트와 Changes 셈의 ``add`` 범위 — 하위 저장소와 같은 제외(``exclude_pathspec``)에 큰 파일."""
-        spec = ["--", *exclude_pathspec(self.exclude_dirs)]
+        """체크포인트와 Changes 셈의 ``add`` 범위 — 하위 저장소와 같은 제외(``exclude_pathspec``)에 큰 파일, 뺀 항목."""
+        spec = exclude_pathspec(self.exclude_dirs)
         for f in self._big_files:
             spec.append(f":(exclude){f}")
-        return spec
+        magic = "exclude,icase,literal" if self._folds(self.left_out) else EXCLUDE_ONE
+        return spec + [f":({magic}){e}" for e in self.left_out]
+
+    # ── 큰 무시된 폴더 빼기 (docs/snapshot/DESIGN.md §10) ──
+    # 뺀 것은 "없다" 가 아니라 "모른다" 다. 그래서 스냅샷마다 무엇을 뺐는지 본문에 적고, 되돌리기와 비교는 지금 뺀 것과
+    # 그 스냅샷이 뺀 것을 모두 건너뛴다 — 되돌렸다고도 지워졌다고도 새로 생겼다고도 말하지 않는다.
+
+    @cached_property
+    def _ignores_case(self) -> bool:
+        """작업 디렉터리의 파일 시스템이 대소문자를 가리지 않는가 — ``git init`` 이 재어 둔 값."""
+        r = self._git("config", "--type=bool", "core.ignorecase")
+        return r.stdout.strip() == "true"
+
+    def _folds(self, entries: tuple[str, ...]) -> bool:
+        return bool(entries) and self._ignores_case
+
+    @staticmethod
+    def _spec(path: str, gone: LeftOut) -> list[str]:
+        """모델·사람이 준 경로를 git 에 넘기는 꼴. git 은 경로를 **패턴**으로 읽는다(``*.csv``·``:/``) — 뺀 것(``gone``)이
+        있으면 글자 그대로 넘긴다: 우리가 검사한 경로와 git 이 보는 경로가 같아야 한다. 없으면 종전 그대로(패턴도 된다)."""
+        return ["--", f":(literal){path}" if gone else path]
+
+    def literal_note(self, gone: LeftOut | None = None) -> str:
+        """찾은 것이 없을 때 붙일 말 — 뺀 것(없이 부르면 이 세션의)이 있어 경로를 패턴으로 읽지 않는다. 없으면 ""."""
+        gone = self._gone(None) if gone is None else gone
+        if not gone:
+            return ""
+        return (
+            " `path` is taken literally, not as a pattern, while something is left out "
+            f"of the snapshots ({entry_names(gone.entries)})."
+        )
+
+    def _find_left_out(self) -> tuple[str, ...]:
+        """상한을 넘는 무시된 항목(`snapshot_ignored`). 상한이 없으면(기본) 걷지 않는다."""
+        if self.ignored_max_bytes < 0:
+            return ()
+        sizes = measure(
+            self.workspace,
+            self._ignored(),
+            self.exclude_dirs,
+            stop_above=self.ignored_max_bytes,
+        )
+        return tuple(e for e, s in sizes.items() if s.bytes > self.ignored_max_bytes)
+
+    def _ignored(self, **kw) -> list[str]:
+        return ignored_entries(
+            self._git, self.exclude_dirs, self.git_dir / "index.none", **kw
+        )
+
+    def _left_out_of(self, commit: str) -> tuple[str, ...]:
+        """그 스냅샷이 뺀 항목. ``commit`` 은 우리가 푼 커밋이다(모델이 준 글을 그대로 넣지 않는다 — 옵션으로 읽힌다)."""
+        return _left_out_in(self._git("log", "-1", "--format=%b", commit).stdout)
+
+    def _gone(self, commit: str | None) -> LeftOut:
+        """지금이나 그 스냅샷(None 이면 지금만)이 뺀 항목 모두."""
+        entries = (*self.left_out, *(self._left_out_of(commit) if commit else ()))
+        return LeftOut(entries, self._folds(entries))
+
+    def _message(self, label: str) -> tuple[list[str], str | None]:
+        """커밋 메시지의 ``(인자, 표준 입력)`` — 뺀 것이 있으면 본문에 적는다(수천 개면 인자 하나의 길이를 넘는다)."""
+        if not self.left_out:
+            return ["-m", label], None
+        body = _LEFT_OUT_TRAILER + json.dumps(self.left_out)
+        return ["-F", "-"], f"{label}\n\n{body}\n"
+
+    def left_out_text(self, path: str, base: str | None = None) -> str:
+        """``path``(워크스페이스 기준)가 지금(또는 ``base`` 스냅샷이) 뺀 것이면 그 사실 한 문장, 아니면 ""."""
+        hit = self._gone(base).covering(Path(path).as_posix())
+        if hit is None:
+            return ""
+        return (
+            f"{path!r} is not in the snapshots: `{printable(hit)}` is ignored by .gitignore and "
+            f"was over the size limit ({LEFT_OUT_KNOB}), so it is left out. Nothing "
+            "can be compared or restored there."
+        )
+
+    def _kept_dirs(self, root: str, dirs: list[str]) -> list[str]:
+        """워크스페이스를 걷는 셈이 들어갈 폴더 — 제외 폴더와 뺀 항목이 아닌 것."""
+        out = [d for d in dirs if d not in self.exclude_dirs]
+        if self.left_out:
+            here = Path(root).relative_to(self.workspace)
+            left = set(self.left_out)
+            out = [d for d in out if (here / d).as_posix() not in left]
+        return out
+
+    def slow_line(self, seconds: float) -> str:
+        """스냅샷이 ``seconds`` 걸렸다 — 오래면 사람에게 보일 한 줄(가장 큰 무시된 폴더와 노브), 아니면 "". 세션에
+        한 번만 말한다. 폴더를 찾는 시간은 묶여 있다(``SLOW_LOOKUP_STEP_S`` 씩 세 단계) — 다 세지 못하면 "at least"."""
+        if seconds <= SLOW_SNAPSHOT_S:
+            return ""
+        with self._lock:
+            if self._slow_said:
+                return ""
+            self._slow_said = True
+        head = f"📸 Snapshot took {seconds:.0f} s"
+        try:
+            biggest = self._largest_ignored()
+        except (OSError, subprocess.SubprocessError):  # 1초 안에 못 찾았다
+            return (
+                f"{head}. {LEFT_OUT_KNOB}=<MB> leaves ignored folders and files "
+                "larger than that out, from the next session on."
+            )
+        if biggest is None:
+            return f"{head}."
+        name, size = biggest
+        kind = "folder" if (self.workspace / name).is_dir() else "file"
+        return (
+            f"{head} — the largest ignored {kind} in it is `{printable(name)}` "
+            f"({size_text(size)}). {LEFT_OUT_KNOB}=<MB> leaves ignored folders and "
+            "files larger than that out, from the next session on."
+        )
+
+    def _largest_ignored(self) -> tuple[str, Size] | None:
+        """스냅샷에 담기는 가장 큰 무시된 항목 — 없으면 None. 목록을 시간 안에 못 얻으면 git 의 예외가 그대로 난다."""
+        found = self._ignored(timeout=SLOW_LOOKUP_STEP_S)
+        sizes = measure(
+            self.workspace,
+            [e for e in found if e not in self.left_out],
+            self.exclude_dirs,
+            deadline=time.monotonic() + SLOW_LOOKUP_STEP_S,
+        )
+        name = max(sizes, key=lambda e: sizes[e].bytes, default=None)
+        return (name, sizes[name]) if name and sizes[name].bytes else None
 
     def _align_index_with_repos(self, env: dict[str, str] | None = None) -> None:
         """스냅샷 색인(``env`` 의 ``GIT_INDEX_FILE`` — 없으면 실제 색인)의 저장소 경계를 디스크와
         맞춘다(docs/snapshot/DESIGN.md §9): ``.git`` 이 사라진 gitlink 를 빼고(그러면 ``add`` 가
         안 파일을 담는다), 일반 파일로 담던 폴더가 커밋 있는 저장소가 됐으면 그 아래 항목을
-        뺀다(그러면 ``add`` 가 gitlink 로 담는다 — 디스크·그 저장소는 그대로). 색인만 고친다 —
+        뺀다(그러면 ``add`` 가 gitlink 로 담는다 — 디스크·그 저장소는 그대로). 스냅샷에서 빼기로 한 항목(``left_out``)도
+        뺀다 — 앞 세션이 담아 둔 옛 판이 색인에 남으면 새 스냅샷이 그것을 지금 내용이라고 담는다. 색인만 고친다 —
         HEAD·히스토리 불변. 실제 색인이면 부르는 쪽이 ``_lock`` 을 쥔다."""
         r = self._git("ls-files", "--stage", "-z", env=env)
         if r.returncode != 0:
             return
+        index = parse_index(r.stdout)
         drop = index_paths_to_untrack(
-            parse_index(r.stdout),
+            index,
             self._nested.is_repo,
             lambda rel: self._nested.head(rel) is not None,
         )
+        if self.left_out:
+            gone = self._gone(None)
+            drop += [p for p, _ in index if gone.covering(p) is not None]
         if drop:
             self._git(
                 "update-index",
@@ -336,13 +510,19 @@ class GitSnapshot:
         걷지 않는다(평소 비용 0). 반환 ``(실패 이유 또는 "", 뺀 경로)``."""
         unborn: list[str] = []
         for _ in range(ADD_RETRY_MAX + 1):
+            spec = [*self._pathspec(), *(f":({EXCLUDE_ONE}){p}" for p in unborn)]
+            how, names = ["--", *spec], None
+            if self.left_out:  # 수천 개면 명령줄이 넘친다 — 표준 입력으로(git 2.25+)
+                how = ["--pathspec-from-file=-", "--pathspec-file-nul"]
+                names = "\0".join(spec) + "\0"
             r = self._git(
                 "add",
                 "-A",
                 "--force",
-                *self._pathspec(),
-                *(f":(exclude,literal){p}" for p in unborn),
+                *how,
                 env={**(env or {}), "LC_ALL": "C"},
+                input=names,
+                errors="surrogateescape",
             )
             if r.returncode == 0:
                 return "", unborn
@@ -399,6 +579,7 @@ class GitSnapshot:
                         "init_failed",
                     )
                     return False
+            self.left_out = self._find_left_out()
             self.nested = self._scan_nested()
             self.enabled = True
             self._apply_caps()
@@ -420,7 +601,7 @@ class GitSnapshot:
             return
         count, big = 0, []
         for root, dirs, files in os.walk(self.workspace):
-            dirs[:] = [d for d in dirs if d not in self.exclude_dirs and d != ".git"]
+            dirs[:] = [d for d in self._kept_dirs(root, dirs) if d != ".git"]
             for name in files:
                 count += 1
                 if self.file_max_bytes >= 0:
@@ -437,7 +618,7 @@ class GitSnapshot:
     def _scan_nested(self) -> list[NestedRepo]:
         found: list[NestedRepo] = []
         for root, dirs, files in os.walk(self.workspace):
-            dirs[:] = [d for d in dirs if d not in self.exclude_dirs]
+            dirs[:] = self._kept_dirs(root, dirs)
             if Path(root) != self.workspace and (".git" in dirs or ".git" in files):
                 rel = str(Path(root).relative_to(self.workspace))
                 found.append(self._describe_nested(root, rel))
@@ -483,7 +664,8 @@ class GitSnapshot:
                     if q.returncode == 0:
                         self._note_checkpoint("")
                         return None  # 변화 없음
-            c = self._git("commit", "-q", "--allow-empty", "-m", label)
+            args, body = self._message(label)
+            c = self._git("commit", "-q", "--allow-empty", *args, input=body)
             if c.returncode != 0:
                 self._note_checkpoint(git_error_line("git commit", c))
                 return None
@@ -499,10 +681,9 @@ class GitSnapshot:
     def log(self, limit: int = 20, path: str | None = None) -> list[tuple[str, str]]:
         """최근 스냅샷 (짧은 sha, 라벨). ``path`` 를 주면 그 경로가 바뀐 스냅샷만 —
         모델은 `list` 에 `path` 를 넣어 "이 파일의 판들" 을 기대한다(벤치 18회)."""
-        args = ["log", f"-{limit}", "--format=%h%x09%s"]
         if path:
-            args += ["--", path]
-        r = self._git(*args)
+            return [(sha[1], label) for sha, label in self._touching(path)[:limit]]
+        r = self._git("log", f"-{limit}", "--format=%h%x09%s")
         return [
             tuple(ln.split("\t", 1))  # type: ignore[misc]
             for ln in r.stdout.splitlines()
@@ -534,9 +715,187 @@ class GitSnapshot:
             return None, f"{path.strip()!r} is not a path inside the working directory"
         return norm, ""
 
+    def _touching(self, path: str) -> list[tuple[tuple[str, str], str]]:
+        """그 경로가 바뀐 스냅샷 ``((sha, 짧은 sha), 라벨)``, 최근 것부터 — 그 경로를 **뺀** 스냅샷은 들지 않는다(거기
+        없는 것은 바뀌거나 지워져서가 아니다). 앞 스냅샷과 뺀 것이 다르면 라벨에 그 사실을 붙인다 — 위 폴더나 패턴으로
+        물으면 빠지거나 돌아온 것이 바뀐 것처럼 보인다."""
+        spec = self._spec(path, self._gone(None))
+        r = self._git("log", "--format=%H%x00%h%x00%P%x00%s", *spec)
+        left = self._left_out_by_commit()
+        posix = Path(path).as_posix()
+        out = []
+        for rec in r.stdout.split("\n"):
+            if "\0" not in rec:
+                continue
+            sha, short, parent, label = rec.split("\0")
+            now, before = left.get(sha, ()), left.get(parent, ())
+            if LeftOut(now, self._folds(now)).covering(posix) is not None:
+                continue
+            gone = tuple(e for e in now if e not in before)
+            back = tuple(e for e in before if e not in now)
+            if gone:
+                label += f" [from here on without {entry_names(gone)}]"
+            if back:
+                label += f" [{entry_names(back)} taken in again]"
+            out.append(((sha, short), label))
+        return out
+
+    def _left_out_by_commit(self) -> dict[str, tuple[str, ...]]:
+        """무언가를 뺀 스냅샷마다 그 항목 — 한 번에 묻는다."""
+        r = self._git("log", "--format=%H%x00%b%x1e", f"--grep=^{_LEFT_OUT_TRAILER}")
+        recs = [x.lstrip("\n").split("\0") for x in r.stdout.split("\x1e") if "\0" in x]
+        return {sha: _left_out_in(body) for sha, body in recs}
+
     def commits_touching(self, path: str) -> list[str]:
-        r = self._git("log", "--format=%H", "--", path)
-        return [ln for ln in r.stdout.splitlines() if ln]
+        return [sha[0] for sha, _ in self._touching(path)]
+
+    def _checkout(self, at: str, rel: str) -> str:
+        """그 스냅샷의 ``rel`` 을 디스크로. 반환은 오류(없으면 ""). 지금이나 그 스냅샷이 뺀 것이 있으면
+        :meth:`_write_listed` 로만 쓴다."""
+        commit = self._rev(at)
+        if commit is None and (self.left_out or self._left_out_by_commit()):
+            return f"{at!r} is not a snapshot id"  # 무엇을 뺀 스냅샷인지 모른다
+        gone = self._gone(commit)
+        if commit is not None and gone:
+            return self._write_listed(commit, Path(rel).as_posix(), gone)
+        files, err = self._would_write(at, rel)
+        err = err or self._repository_in_the_way(files)
+        if err:
+            return err
+        r = self._git("checkout", at, "--", rel)
+        if r.returncode != 0:
+            return r.stderr.strip() or "checkout failed"
+        return ""
+
+    def _would_write(self, at: str, rel: str) -> tuple[list[str], str]:
+        """``checkout <at> -- <rel>`` 이 쓸 파일과 링크 ``(목록, 오류)`` — ``rel`` 은 git 이 읽는 그대로라 패턴도 된다.
+
+        색인 사본에 ``at`` 을 읽고 같은 경로로 묻는다. ``at`` 이 아무 커밋도 아니면(``--ours``) 사본을 그대로 둔다:
+        checkout 도 그때는 색인에서 쓰거나, 스스로 거절한다."""
+        with self._index_copy("would-write") as env:
+            # `A...B`(두 커밋의 갈림점)는 마지막 줄에 `^` 를 달고 나온다
+            found = self._git("rev-parse", "--revs-only", at).stdout.split()
+            rev = f"{found[-1].lstrip('^')}^{{tree}}" if found else ""
+            if rev and self._git("rev-parse", "--verify", "-q", rev).returncode == 0:
+                r = self._git("read-tree", rev, env=env)
+                if r.returncode != 0:
+                    return [], git_error_line("git read-tree", r)
+            r = self._git(
+                "ls-files",
+                "--stage",
+                "-z",
+                "--",
+                rel,
+                env=env,
+                errors="surrogateescape",
+            )
+        if r.returncode != 0:
+            return [], r.stderr.strip() or "checkout failed"
+        # 하위 저장소의 자리(gitlink)에 폴더가 있으면 git 은 그대로 둔다
+        return [p for p, mode in parse_index(r.stdout) if mode != "160000"], ""
+
+    def _repository_in_the_way(self, files: list[str]) -> str:
+        """``files`` 를 쓰면 git 저장소나 정션 너머가 통째로 지워지는가 — 거절하는 말, 아니면 "". 볼 수 없는 폴더가 있어도
+        거절한다: git 은 그 옆의 것을 지우다가 거기서 멈춘다."""
+        try:
+            hit = repository_replaced_by(self.workspace, files)
+        except OSError as e:
+            where = Path(e.filename).relative_to(self.workspace).as_posix()
+            return (
+                f"`{printable(where)}` cannot be looked at ({e.strerror}), so it is not "
+                "known whether this would delete a git repository. Nothing was changed. "
+                "Fix the permissions first if you want the file back."
+            )
+        if hit is None:
+            return ""
+        if is_junction(self.workspace / hit[1]):
+            return (
+                f"restoring {printable(hit[0])!r} from that snapshot would delete "
+                f"everything behind the directory junction `{printable(hit[1])}`. "
+                f"Nothing was changed. Move `{printable(hit[0])}` away first if you "
+                "want the file back."
+            )
+        return (
+            f"restoring {printable(hit[0])!r} from that snapshot would delete the git "
+            f"repository `{printable(hit[1])}`, with everything in it that is not "
+            "committed and pushed. Nothing was changed. Move that folder away first if "
+            "you want the file back."
+        )
+
+    def _write_listed(self, commit: str, rel: str, gone: LeftOut) -> str:
+        """``commit`` 의 ``rel`` 가운데 뺀 것(``gone``)이 아닌 파일만 디스크로 — 반환은 오류(없으면 "").
+
+        뺀 것을 지키는 **한 자리**다. ① 그 스냅샷이 쓸 파일의 목록을 얻어 ② 뺀 것 안의 파일을 빼고, 남은 것 하나라도 뺀 것을
+        덮거나 지우면(폴더 자리의 파일·링크) 아무것도 하지 않고 ③ 남은 목록만 이름 그대로 쓴다. ``checkout-index`` 는 이름만
+        받는다 — 패턴이 없고, 파일 수에 비례한다(``checkout --pathspec-from-file`` 은 2만 개에 5초). 색인 사본에서 하므로
+        내용이 같은 파일은 다시 쓰지 않는다."""
+        r = self._git(
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "-z",
+            commit,
+            "--",
+            rel,
+            errors="surrogateescape",
+        )
+        if r.returncode != 0:
+            return git_error_line("git ls-tree", r)
+        found = parse_ls_tree(r.stdout)
+        if not found:
+            return (
+                f"nothing named {rel!r} is in that snapshot, so nothing was changed."
+                + self.literal_note(gone)
+            )
+        files = [p for p in found if gone.covering(p) is None]
+        if not files:
+            return (
+                f"all that snapshot holds of {rel!r} is left out of the snapshots now "
+                f"({entry_names(gone.entries)}). Nothing was changed."
+            )
+        # 하위 저장소의 자리(gitlink)에 폴더가 있으면 git 은 그대로 둔다 — 파일이 있으면 지우고, 없으면 빈 폴더를 만든다
+        solid = [
+            p
+            for p in files
+            if found[p][0] != "160000" or not is_folder(self.workspace / p)
+        ]
+        hit = destroyed_by(self.workspace, solid, gone.entries)
+        if hit is not None and hit[1] not in gone.entries:
+            return (
+                f"the directory junction `{printable(hit[1])}` cannot be followed, so "
+                f"{printable(hit[0])!r} cannot be restored. Nothing was changed. Move "
+                f"`{printable(hit[1])}` away first if you want the file back."
+            )
+        if hit is not None:
+            return (
+                f"restoring {printable(hit[0])!r} from that snapshot would delete or "
+                f"overwrite `{printable(hit[1])}`, which is left out of the snapshots. "
+                "Nothing was changed."
+            )
+        err = self._repository_in_the_way(solid)
+        if err:
+            return err
+        with self._index_copy("restore") as env:
+            # -i: 작업 트리와 견주지 않는다 — 되돌릴 파일은 색인과 다르기 마련이다
+            r = self._git("read-tree", "-i", "-m", commit, env=env)
+            if r.returncode == 0:
+                r = self._git(
+                    "checkout-index",
+                    "-f",
+                    "-z",
+                    "--stdin",
+                    env=env,
+                    input="\0".join(files) + "\0",
+                    errors="surrogateescape",
+                )
+        return "" if r.returncode == 0 else git_error_line("git restore", r)
+
+    def _not_restored(self, at: str, rel: str) -> str:
+        """``rel`` 을 되돌린 결과에 붙일 말 — 그 아래에서 지금 또는 그 스냅샷이 뺀 것. 없으면 ""."""
+        inside = tuple(sorted(self._gone(self._rev(at)).below(Path(rel).as_posix())))
+        if not inside:
+            return ""
+        return f" Not restored: {entry_names(inside)} — left out of the snapshots."
 
     def _has(self, commit: str, path: str) -> bool:
         return self._git("cat-file", "-e", f"{commit}:{path}").returncode == 0
@@ -571,17 +930,24 @@ class GitSnapshot:
         rel, err = self.relative(path)
         if rel is None:
             return False, err
+        gone = self.left_out_text(rel, self._rev(at) if at else None)
+        if gone:
+            return False, gone
         with self._lock:
             if at is not None:
-                r = self._git("checkout", at, "--", rel)
-                if r.returncode != 0:
-                    return False, r.stderr.strip() or "checkout failed"
-                return True, f'restored {rel} from {at[:8]} ("{self.label(at)}")'
+                err = self._checkout(at, rel)
+                if err:
+                    return False, err
+                return True, (
+                    f'restored {rel} from {at[:8]} ("{self.label(at)}")'
+                    + self._not_restored(at, rel)
+                )
             candidates = self.commits_touching(rel)
             if not candidates:
+                note = self.literal_note()
                 return False, (
                     f"no snapshot contains {rel!r} (paths are relative to the working "
-                    "directory)"
+                    "directory)" + (note and "." + note)
                 )
             current = self._disk_blob(rel)
             pick = -1
@@ -598,21 +964,26 @@ class GitSnapshot:
                     "restore"
                 )
             at = candidates[pick]
-            r = self._git("checkout", at, "--", rel)
-            if r.returncode != 0:
-                return False, r.stderr.strip() or "checkout failed"
+            err = self._checkout(at, rel)
+            if err:
+                return False, err
+            note = self._not_restored(at, rel)
             if pick == 0:
                 # 달라진 상태가 아직 어느 스냅샷에도 없다 — 가장 최근 스냅샷까지는 멀쩡했다.
                 head = self.head() or at
+                if not self._has(head, rel):
+                    head = at  # 뺀 동안 지워졌다 — 가장 최근 스냅샷에는 그것이 없다
                 return True, (
                     f'restored {rel} from {at[:8]} — intact at "{self.label(head)}", '
-                    "changed after that snapshot."
+                    "changed after that snapshot." + note
                 )
             first_bad = candidates[pick - 1]
             last_good = self._git("rev-parse", f"{first_bad}^").stdout.strip() or at
+            if not self._has(last_good, rel):
+                last_good = at  # 그 사이 스냅샷은 이 경로를 뺐다 — 멀쩡했는지 모른다
             return True, (
                 f'restored {rel} from {at[:8]} — intact at "{self.label(last_good)}", '
-                f'changed by "{self.label(first_bad)}".'
+                f'changed by "{self.label(first_bad)}".{note}'
             )
 
     # ── 기준점 ↔ 디스크 (웹 Changes 패널, docs/snapshot/DESIGN.md §7) ──────
@@ -730,18 +1101,23 @@ class GitSnapshot:
 
         저장소 경계 맞춤(:meth:`_align_index_with_repos`)과 커밋 없는 저장소 빼기
         (:meth:`_stage_workspace`)는 임시 색인에만 — 실제 색인은 건드리지 않는다."""
-        tmp = self.git_dir / f"index.changes-{os.getpid()}-{threading.get_ident()}"
-        env = {"GIT_INDEX_FILE": str(tmp)}
-        try:
-            real = self.git_dir / "index"
-            if real.is_file():
-                shutil.copy2(real, tmp)
+        with self._index_copy("changes") as env:
             self._align_index_with_repos(env)
             failure, unborn = self._stage_workspace(env)
             if failure:
                 return DiskTree(None, unborn, failure)
             tree = self._git("write-tree", env=env).stdout.strip() or None
             return DiskTree(tree, unborn, "" if tree else "git write-tree failed")
+
+    @contextlib.contextmanager
+    def _index_copy(self, name: str) -> Iterator[dict[str, str]]:
+        """실제 색인의 임시 사본을 쓰게 하는 환경 — 끝나면 지운다."""
+        tmp = self.git_dir / f"index.{name}-{os.getpid()}-{threading.get_ident()}"
+        try:
+            real = self.git_dir / "index"
+            if real.is_file():
+                shutil.copy2(real, tmp)
+            yield {"GIT_INDEX_FILE": str(tmp)}
         finally:
             for p in (tmp, tmp.with_name(tmp.name + ".lock")):
                 try:
@@ -752,7 +1128,11 @@ class GitSnapshot:
     def _workspace_diff(
         self, base: str, tree: str, record: Manifest | None
     ) -> tuple[dict, dict] | None:
-        """기준 커밋 ↔ 지금 트리 — 기록이 있는 하위 저장소 경로는 빼고(그쪽이 센다)."""
+        """기준 커밋 ↔ 지금 트리 — 기록이 있는 하위 저장소 경로는 빼고(그쪽이 센다), 지금이나 기준 커밋이 뺀 항목도
+        뺀다(한쪽에만 있어 통째로 지워졌거나 생긴 것으로 보인다)."""
+        base, tree = self._without_left_out(base, tree, self._gone(base))
+        if not base or not tree:
+            return None
         spec = ["--", "."]
         if record is not None:
             spec += [f":(exclude,literal){r.path}" for r in record.repos]
@@ -762,6 +1142,14 @@ class GitSnapshot:
         if st.returncode != 0 or ns.returncode != 0:
             return None
         return parse_raw(st.stdout), parse_numstat(ns.stdout)
+
+    def _without_left_out(
+        self, base: str, tree: str, gone: LeftOut
+    ) -> tuple[str | None, str | None]:
+        """비교할 두 트리에서 뺀 것을 뺀다(:meth:`NestedRepos.without`) — 뺀 것이 없으면 그대로."""
+        if not gone:
+            return base, tree
+        return self._nested.without(base, gone), self._nested.without(tree, gone)
 
     def sync_nested_records(self, disk: DiskTree) -> bool:
         """하위 저장소 기록을 ``disk``(지금 디스크의 트리)와 맞춘다 — 기준을 잃은 저장소(rebase+gc·다시 clone)는 그
@@ -826,14 +1214,23 @@ class GitSnapshot:
         ws = self._workspace_diff(base[0], tree, record) if tree else None
         if tree is None or ws is None:
             return None
-        live = self._live_notices(disk)
+        gone = self._gone(base[0])
+        live = self._live_notices(disk, gone)
         files = entries(*ws)
         if record is None:
             return ChangeReport(files, notices=live)
         unborn = set(disk.unborn)
-        shown = [r for r in record.repos if r.path not in unborn]
+        shown = [
+            r
+            for r in record.repos
+            if r.path not in unborn and gone.covering(r.path) is None
+        ]
         for r in shown:
-            files += self._nested.listing(r, tree)
+            files += [
+                f
+                for f in self._nested.listing(r, tree)
+                if gone.covering(f["path"]) is None
+            ]
         return ChangeReport(
             files=sorted(files, key=lambda f: f["path"]),
             repos=[self._nested.group(r) for r in shown if r.kind == "repo"],
@@ -846,12 +1243,13 @@ class GitSnapshot:
                     "when": n.when,
                 }
                 for n in record.notices
+                if gone.covering(n.repo) is None
             ],
         )
 
-    def _live_notices(self, disk: DiskTree) -> list[dict]:
-        """셀 때마다 정하는 안내 줄 — 체크포인트(또는 이번 셈의 ``add``)가 실패하고 있음,
-        커밋 없는 하위 저장소. 기록에 남지 않으므로 닫을 수 없다(``dismissable`` False)."""
+    def _live_notices(self, disk: DiskTree, gone: LeftOut) -> list[dict]:
+        """셀 때마다 정하는 안내 줄 — 체크포인트(또는 이번 셈의 ``add``)가 실패하고 있음, 스냅샷에서 뺀 것(``gone``)이라
+        세지 않음, 커밋 없는 하위 저장소. 기록에 남지 않으므로 닫을 수 없다(``dismissable`` False)."""
         out = []
         since, why = self.stats.failing_since, self.stats.failure
         if not since and disk.error:
@@ -867,6 +1265,18 @@ class GitSnapshot:
                 }
             )
         now = int(time.time())
+        if gone:
+            out.append(
+                {
+                    "repo": None,
+                    "cause": LEFT_OUT,
+                    "text": f"Not compared: {entry_names(gone.entries)} — ignored by .gitignore and "
+                    f"over the size limit ({LEFT_OUT_KNOB}). Changes there are not "
+                    "listed and cannot be restored.",
+                    "when": now,
+                    "dismissable": False,
+                }
+            )
         for p in disk.unborn:
             n = Notice(p, Verdict.UNBORN.value, now)
             out.append(
@@ -893,18 +1303,32 @@ class GitSnapshot:
         base = self.baseline()
         if not base:
             return None, self.reason if not self.enabled else "nothing to compare"
+        why = self.left_out_text(rel, base[0])
+        if why:
+            return None, why
+        gone = self._gone(base[0])
         _, _, record = self._active_record(base)
         hit = record.find(rel) if record else None
+        inner = rel[len(hit.path) + 1 :] if hit is not None else ""
         if hit is not None and hit.kind == "repo":
-            text, err = self._nested.diff(hit, rel, None)
+            text, err = self._nested.diff(hit, rel, None, self._spec(inner, gone))
         else:
             tree = self._disk_tree().tree
             if not tree:
                 return None, "nothing to compare"
+            old, now = self._without_left_out(base[0], tree, gone)
+            if not old or not now:
+                return None, "nothing to compare"
             if hit is not None:
-                text, err = self._nested.diff(hit, rel, tree)
+                if gone and hit.tree:
+                    was = self._nested.without(hit.tree, gone.within(hit.path))
+                    hit = replace(hit, tree=was)
+                text, err = self._nested.diff(hit, rel, now, self._spec(inner, gone))
+            elif gone and not (self._has(old, rel) or self._has(now, rel)):
+                return None, f"nothing is named {rel!r}." + self.literal_note(gone)
             else:
-                r = self._git("diff", "--no-renames", base[0], tree, "--", rel)
+                spec = self._spec(rel, gone)
+                r = self._git("diff", "--no-renames", old, now, *spec)
                 text, err = (r.stdout, "") if r.returncode == 0 else (None, r.stderr)
         if text is None:
             return None, err.strip() or "git diff failed"
@@ -939,10 +1363,11 @@ class GitSnapshot:
             before = self.report(disk)
             cleared = len(before.files) if before is not None else None
             head = self.head()
-            args = ["commit-tree", tree, "-m", BASELINE_LABEL]
+            message, body = self._message(BASELINE_LABEL)
+            args = ["commit-tree", tree, *message]
             if head:
                 args += ["-p", head]
-            new = self._git(*args).stdout.strip()
+            new = self._git(*args, input=body).stdout.strip()
             if not new:
                 return None
             when = self._commit_time(new)
@@ -1031,6 +1456,13 @@ class GitSnapshot:
                 f"restore their tracked files with `git -C <repo> checkout -- <path>`; "
                 f"uncommitted changes inside them are NOT snapshotted."
             )
+        if self.left_out:
+            lines.append(
+                f"Not in the snapshots: {entry_names(self.left_out, LEFT_OUT_NAMED)} "
+                f"(ignored by .gitignore and larger than "
+                f"{self.ignored_max_bytes // MB} MB). The `snapshot` tool cannot bring "
+                "anything back there — copy a file before you change or delete it."
+            )
         return "\n".join(lines)
 
 
@@ -1066,6 +1498,7 @@ def get_snapshot(
             min_interval_s=k["min_interval_s"],
             file_max_bytes=k["file_max_bytes"],
             file_count_max=k["file_count_max"],
+            ignored_max_bytes=k["ignored_max_mb"] * MB,
         )
         store.init(session_id)
         _STORE = store

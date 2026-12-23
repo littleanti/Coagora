@@ -24,9 +24,11 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from agent_cli.constants import snapshot_knobs
+from agent_cli.render import get_renderer
 from agent_cli.snapshot import MUTATING_TOOLS, checkpoint_label, get_snapshot
 from agent_cli.tools.registry import TOOLS
 
@@ -48,6 +50,8 @@ def on_session_start(ctx):
     if store is None or not store.enabled:
         return  # 없는 사본을 약속하지 않는다 — 도구도 같은 이유로 벗겨져 있다
     ctx.inject_system_section(_SECTION, store.notice())
+    # 시작 스냅샷이 오래 걸렸다는 줄은 여기서 — 부트스트랩에서 말하면 web 에서는 아직 아무도 연결하지 않아 사라진다
+    _say_slow(store, store.stats.seconds)
 
 
 def _call_summary(tool_name: str, tool_input) -> str:
@@ -64,13 +68,26 @@ def _call_summary(tool_name: str, tool_input) -> str:
         return ""
 
 
+def _say_slow(store, seconds: float) -> None:
+    """스냅샷이 오래 걸렸으면 사람에게 한 줄(`GitSnapshot.slow_line` — 세션에 한 번)."""
+    line = store.slow_line(seconds)
+    if line:
+        get_renderer().status("running", line)
+
+
+def _checkpoint(store, label: str, *, force: bool = False) -> None:
+    t0 = time.monotonic()
+    store.checkpoint(label, force=force)
+    _say_slow(store, time.monotonic() - t0)
+
+
 def pre_tool_use(ctx):
     if ctx.tool_name not in MUTATING_TOOLS or not _enabled():
         return
     store = get_snapshot(Path.cwd())
     if store is not None and store.enabled:
         summary = _call_summary(ctx.tool_name, ctx.tool_input)
-        store.checkpoint(checkpoint_label(ctx.tool_name, ctx.turn, summary))
+        _checkpoint(store, checkpoint_label(ctx.tool_name, ctx.turn, summary))
 
 
 def pre_wait(ctx):
@@ -78,7 +95,7 @@ def pre_wait(ctx):
         return
     store = get_snapshot(Path.cwd())
     if store is not None and store.enabled:
-        store.checkpoint(f"before wait (turn {ctx.turn})", force=True)
+        _checkpoint(store, f"before wait (turn {ctx.turn})", force=True)
 
 
 def on_session_end(ctx):
@@ -86,4 +103,4 @@ def on_session_end(ctx):
         return
     store = get_snapshot(Path.cwd())
     if store is not None and store.enabled:
-        store.checkpoint(f"session end (turn {ctx.turn})", force=True)
+        _checkpoint(store, f"session end (turn {ctx.turn})", force=True)

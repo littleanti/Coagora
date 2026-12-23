@@ -14,11 +14,12 @@ v10.80.0 (docs/snapshot/DESIGN.md §6): 절대 경로·`./`·`..` 정규화(`rel
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -263,6 +264,333 @@ class TestRestore:
         assert s.label(s.head()) == "delete"
 
 
+def _repository(p: Path) -> None:
+    """커밋 하나와 커밋 안 된 변경이 있는 저장소."""
+    p.mkdir(parents=True)
+    (p / "f").write_text("committed")
+    git = ["git", "-C", str(p), "-c", "user.name=t", "-c", "user.email=t@t"]
+    for args in (["init", "-q"], ["add", "f"], ["commit", "-qm", "x"]):
+        subprocess.run([*git, *args], check=True)
+    (p / "f").write_text("not committed")
+
+
+class TestRestoreNeverDeletesARepository:
+    """파일이던 자리가 git 저장소인(또는 저장소를 담은) 폴더가 됐다. git 은 파일을 되돌리며 그 폴더를 통째로 지운다."""
+
+    @pytest.fixture
+    def was(self, ws):
+        (ws / "a").write_text("a file that comes before it in every list")
+        (ws / "d").write_text("file")
+        first = _store(ws).head()
+        (ws / "d").unlink()
+        return first
+
+    def _refused(self, ws, repo, path, at):
+        inside = {p: p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+        s = _store(ws)
+        index = s._git("ls-files", "--stage").stdout
+        ok, msg = s.restore(path, at=at)
+        name = repo.relative_to(ws).as_posix()
+        assert not ok and f"would delete the git repository `{name}`" in msg
+        assert "Nothing was changed." in msg
+        assert {p: p.read_bytes() for p in repo.rglob("*") if p.is_file()} == inside
+        assert s._git("ls-files", "--stage").stdout == index
+        return s
+
+    @pytest.mark.parametrize("inner", ["", "a/b", "node_modules/r"])
+    def test_at_any_depth(self, ws, was, inner):
+        repo = ws / "d" / inner if inner else ws / "d"
+        _repository(repo)
+        s = self._refused(ws, repo, "d", was)
+        shutil.move(ws / "d", ws / "elsewhere")  # 그 말대로 하면 된다
+        assert s.restore("d", at=was)[0] and (ws / "d").read_text() == "file"
+
+    def test_without_an_id(self, ws, was):
+        _repository(ws / "d")
+        self._refused(ws, ws / "d", "d", None)
+
+    @pytest.mark.parametrize("path", ["*", "[d]", ":/d", ":(icase)D", ":!main.db"])
+    def test_by_a_pattern(self, ws, was, path):
+        (ws / "main.db").write_text("now")
+        _repository(ws / "d")
+        self._refused(ws, ws / "d", path, was)
+        assert (ws / "main.db").read_text() == "now"
+
+    def test_by_an_attribute(self, ws, was):
+        (ws / ".gitattributes").write_text("d x\n")
+        _repository(ws / "d")
+        self._refused(ws, ws / "d", ":(attr:x)*", was)
+
+    @pytest.mark.parametrize("at", [":/session", "{0}...HEAD", "{0}^{{tree}}", "{0}^0"])
+    def test_by_another_way_to_name_the_snapshot(self, ws, was, at):
+        s = _store(ws)
+        _repository(ws / "d")
+        if at == ":/session":  # 가장 최근의 "session start" 가 파일이던 때다
+            (ws / "d").rename(ws / "away")
+            (ws / "d").write_text("file")
+            s = _store(ws)
+            (ws / "d").unlink()
+            (ws / "away").rename(ws / "d")
+        ok, msg = s.restore("d", at=at.format(was))
+        assert not ok and "would delete the git repository `d`" in msg
+        assert (ws / "d" / "f").read_text() == "not committed"
+
+    def test_from_the_index(self, ws):
+        """``at`` 이 스냅샷이 아니라 checkout 의 옵션으로 읽히면 색인에서 쓴다."""
+        (ws / "d").write_text("file")
+        s = _store(ws)
+        (ws / "d").unlink()
+        _repository(ws / "d")
+        ok, msg = s.restore("d", at="--ours")
+        assert not ok and "would delete the git repository `d`" in msg
+        assert (ws / "d" / ".git").is_dir()
+
+    def test_a_link_in_the_snapshot(self, ws):
+        (ws / "d").symlink_to("main.db")
+        first = _store(ws).head()
+        (ws / "d").unlink()
+        _repository(ws / "d")
+        self._refused(ws, ws / "d", "d", first)
+
+    def test_a_linked_worktree(self, ws, was):
+        """그 안의 ``.git`` 은 파일이다."""
+        _repository(ws / "main")
+        git = ["git", "-C", str(ws / "main"), "worktree", "add", "-q", "-b", "z"]
+        subprocess.run([*git, str(ws / "d" / "wt")], check=True)
+        self._refused(ws, ws / "d" / "wt", "d", was)
+
+    def test_the_rest_is_as_before(self, ws, was):
+        """저장소가 없는 폴더는 그대로 바뀌고, 저장소가 있는 폴더도 지우지 않는 되돌리기는 된다."""
+        (ws / "d").mkdir()
+        (ws / "d" / "x").write_text("1")
+        _repository(ws / "lib")
+        (ws / "main.db").write_text("now")
+        s = _store(ws)
+        assert s.restore("d", at=was)[0] and (ws / "d").read_text() == "file"
+        assert s.restore("[m]*", at=was)[0] and (ws / "main.db").read_text() == "base"
+        assert (ws / "lib" / "f").read_text() == "not committed"
+
+    def test_every_folder_in_the_way_is_looked_at(self, ws):
+        """앞의 폴더에는 저장소가 없고 뒤의 것에 있다 — 앞의 것도 바꾸지 않는다."""
+        for name in ("p", "q", "r"):
+            (ws / name).write_text("file")
+        first = _store(ws).head()
+        for name in ("p", "q", "r"):
+            (ws / name).unlink()
+        for name in ("p", "r"):
+            (ws / name).mkdir()
+            (ws / name / "x").write_text("1")
+        _repository(ws / "q")
+        self._refused(ws, ws / "q", "[pqr]", first)
+        assert (ws / "p" / "x").exists() and (ws / "r" / "x").exists()
+
+    def test_a_link_inside_the_folder(self, ws, was, tmp_path):
+        """그 안의 심볼릭 링크는 링크만 지워진다 — 저장소를 가리켜도."""
+        _repository(tmp_path / "out")
+        (ws / "d").mkdir()
+        (ws / "d" / "link").symlink_to(tmp_path / "out", target_is_directory=True)
+        assert _store(ws).restore("d", at=was)[0]
+        assert (ws / "d").read_text() == "file"
+        assert (tmp_path / "out" / "f").read_text() == "not committed"
+
+    def test_a_repository_in_the_snapshot_too(self, ws):
+        _repository(ws / "d")
+        first = _store(ws).head()
+        (ws / "main.db").write_text("now")
+        assert _store(ws).restore("*", at=first)[0]
+        assert (ws / "main.db").read_text() == "base"
+        assert (ws / "d" / "f").read_text() == "not committed"
+
+    def test_beyond_a_link(self, ws, tmp_path):
+        """git 은 링크를 치우고 새 폴더를 만든다 — 링크가 가리키던 저장소는 그대로다."""
+        (ws / "p").mkdir()
+        (ws / "p" / "d").write_text("file")
+        first = _store(ws).head()
+        shutil.rmtree(ws / "p")
+        _repository(tmp_path / "out" / "d")
+        (ws / "p").symlink_to(tmp_path / "out")
+        assert _store(ws).restore("p/d", at=first)[0]
+        assert (ws / "p" / "d").read_text() == "file" and not (ws / "p").is_symlink()
+        assert (tmp_path / "out" / "d" / "f").read_text() == "not committed"
+        (ws / "p" / "d").unlink()
+        (ws / "p" / "d").symlink_to(tmp_path / "out")  # 저장소는 그 너머 더 안에 있다
+        assert _store(ws).restore("p/d", at=first)[0]
+        assert (tmp_path / "out" / "d" / "f").read_text() == "not committed"
+
+    @pytest.mark.parametrize(
+        "at, path, said",
+        [
+            ("zzz", "d", "invalid reference: zzz"),
+            ("HEAD:main.db", "d", "reference is not a tree"),
+            ("HEAD", "nope", "did not match any file"),
+            ("HEAD", ":(nope)d", "nvalid pathspec magic"),
+        ],
+    )
+    def test_what_git_refuses_it_says_itself(self, ws, was, at, path, said):
+        _repository(ws / "d")
+        ok, msg = _store(ws).restore(path, at=at)
+        assert not ok and said in msg
+
+    @pytest.mark.parametrize("step", ["read-tree", "ls-files"])
+    def test_a_list_that_cannot_be_made_is_a_refusal(self, ws, was, step):
+        _repository(ws / "d")
+        s = _store(ws)
+        git = s._git
+
+        def failing(*args, **kw):
+            if args[0] == step:
+                return subprocess.CompletedProcess(args, 128, "", "fatal: no space")
+            return git(*args, **kw)
+
+        with patch.object(s, "_git", failing):
+            ok, msg = s.restore("d", at=was)
+        assert not ok and "no space" in msg
+        assert (ws / "d" / "f").read_text() == "not committed"
+
+    @pytest.mark.parametrize("now", ["file", "loop"])
+    def test_no_folder_where_the_folder_was(self, ws, now):
+        """윗 폴더 자리가 파일이나 제 꼬리를 문 링크면 지워질 폴더가 없다 — 그대로 되돌린다."""
+        (ws / "p").mkdir()
+        (ws / "p" / "d").write_text("file")
+        first = _store(ws).head()
+        shutil.rmtree(ws / "p")
+        if now == "file":
+            (ws / "p").write_text("a file now")
+        else:
+            (ws / "p").symlink_to("p")
+        ok, msg = _store(ws).restore("p/d", at=first)
+        assert ok, msg
+        assert (ws / "p" / "d").read_text() == "file"
+
+    @pytest.mark.skipif(
+        os.name == "nt" or os.geteuid() == 0,
+        reason="needs folders that this user cannot look into",
+    )
+    @pytest.mark.parametrize(
+        "path, closed, mode, seen",
+        [
+            ("p/d", "p", 0, "p/d"),
+            ("d", "d", 0, "d/.git"),
+            ("d", "d", 0o300, "d"),
+            ("d", "d/s", 0, "d/s/.git"),
+            ("d", "d/s", 0o444, "d/s/.git"),
+            ("d", "d/s", 0o300, "d/s"),
+        ],
+    )
+    def test_a_folder_that_cannot_be_looked_into(self, ws, path, closed, mode, seen):
+        """저장소가 있는지 모르면 하지 않는다 — git 은 옆의 `b` 를 지우고 나서 멈춘다."""
+        d = ws / path
+        d.parent.mkdir(exist_ok=True)
+        d.write_text("file")
+        s = _store(ws)
+        first = s.head()
+        d.unlink()
+        for name in ("b", "s"):
+            (d / name).mkdir(parents=True)
+            (d / name / "f").write_text("not in any snapshot")
+        (d / "s" / ".git").write_text("gitdir: elsewhere")  # 연결된 worktree 처럼
+        if mode == 0o300:  # 들어갈 수는 있다 — 저장소는 더 안에 있다
+            (d / "s" / ".git").rename(d / "s" / "git")
+        (ws / closed).chmod(mode)
+        try:
+            ok, msg = s.restore(path, at=first)
+        finally:
+            (ws / closed).chmod(0o755)
+        assert not ok and f"`{seen}` cannot be looked at (Permission denied)" in msg
+        assert "Nothing was changed. Fix the permissions first" in msg
+        for name in ("b", "s"):
+            assert (d / name / "f").read_text() == "not in any snapshot"
+
+    @pytest.mark.skipif(
+        os.name == "nt" or os.geteuid() == 0,
+        reason="needs folders that this user cannot look into",
+    )
+    @pytest.mark.parametrize("path", ["p", "p/a/d"])
+    def test_a_closed_folder_beyond_a_link(self, ws, tmp_path, path):
+        """윗 폴더 자리가 닫힌 폴더를 가리키는 링크면 git 은 링크만 치운다 — 막을 까닭이 없다."""
+        (ws / "p" / "a").mkdir(parents=True)
+        (ws / "p" / "a" / "d").write_text("file")
+        first = _store(ws).head()
+        shutil.rmtree(ws / "p")
+        out = tmp_path / "out"
+        _repository(out)
+        (ws / "p").symlink_to(out)
+        s = _store(ws)
+        out.chmod(0)
+        try:
+            ok, msg = s.restore(path, at=first)
+        finally:
+            out.chmod(0o755)
+        assert ok, msg
+        assert (ws / "p" / "a" / "d").read_text() == "file"
+        assert not (ws / "p").is_symlink()
+        assert (out / "f").read_text() == "not committed"
+
+    def test_one_such_place_stops_the_whole_restore(self, ws):
+        """폴더째 되돌리면 아무것도 바꾸지 않고, 걸리지 않는 경로는 따로 된다."""
+        (ws / "p").mkdir()
+        for name in ("a", "z"):
+            (ws / "p" / name).write_text("file")
+        first = _store(ws).head()
+        (ws / "p" / "a").write_text("newer")
+        (ws / "p" / "z").unlink()
+        _repository(ws / "p" / "z")
+        self._refused(ws, ws / "p" / "z", "p", first)
+        assert (ws / "p" / "a").read_text() == "newer"
+        assert _store(ws).restore("p/a", at=first)[0]
+        assert (ws / "p" / "a").read_text() == "file"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="directory junctions exist on Windows only")
+class TestRestoreNeverDeletesBehindAJunction:
+    """git 은 정션(``mklink /J``)을 링크로 보지 않는다 — 그 자리에 파일을 놓으면 가리키는 폴더의 내용을 지운다."""
+
+    @pytest.fixture
+    def there(self, tmp_path):
+        out = tmp_path / "out"
+        (out / "sub").mkdir(parents=True)
+        (out / "sub" / "f").write_text("not in any snapshot")
+        return out
+
+    @staticmethod
+    def _junction(link: Path, target: Path) -> None:
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+
+    @pytest.mark.parametrize("path", ["p/j", "p", "p/*"])
+    @pytest.mark.parametrize("inner", ["", "in", "node_modules/x"])
+    def test_a_file_never_replaces_one(self, ws, there, path, inner):
+        (ws / "p").mkdir()
+        (ws / "p" / "j").write_text("file")
+        first = _store(ws).head()
+        (ws / "p" / "j").unlink()
+        link = ws / "p" / "j" / inner if inner else ws / "p" / "j"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        self._junction(link, there)
+        name = link.relative_to(ws).as_posix()
+        s = _store(ws)
+        ok, msg = s.restore(path, at=first)
+        assert not ok and f"behind the directory junction `{name}`" in msg
+        assert "Nothing was changed. Move `p/j` away first" in msg
+        assert (there / "sub" / "f").read_text() == "not in any snapshot"
+        (ws / "p" / "j").rename(ws / "away")  # 그 말대로 하면 된다
+        assert s.restore("p/j", at=first)[0]
+        assert (ws / "p" / "j").read_text() == "file"
+        assert (there / "sub" / "f").read_text() == "not in any snapshot"
+
+    def test_a_junction_to_a_repository(self, ws, tmp_path):
+        """너머가 저장소여도 말하는 것은 정션이다 — 옮길 것이 그것이다."""
+        (ws / "j").write_text("file")
+        first = _store(ws).head()
+        (ws / "j").unlink()
+        _repository(tmp_path / "repo")
+        self._junction(ws / "j", tmp_path / "repo")
+        ok, msg = _store(ws).restore("j", at=first)
+        assert not ok and "behind the directory junction `j`" in msg
+        assert (tmp_path / "repo" / "f").read_text() == "not committed"
+
+
 class TestRestoreHoldsTheIndexLock:
     """복원은 실제 색인을 쓴다(``checkout <커밋> -- <경로>``) — 체크포인트와 같은 락 안에서 (R15, 병렬 턴의 전제). 락
     밖이면 한 턴의 체크포인트(``add``·``commit``)와 다른 턴의 복원이 한 색인을 동시에 고친다.
@@ -432,6 +760,7 @@ class TestKnobs:
             "AGENT_CLI_SNAPSHOT_MIN_INTERVAL_S",
             "AGENT_CLI_SNAPSHOT_FILE_MAX_BYTES",
             "AGENT_CLI_SNAPSHOT_FILE_COUNT_MAX",
+            "AGENT_CLI_SNAPSHOT_IGNORED_MAX_MB",
         ):
             monkeypatch.delenv(k, raising=False)
         k = snapshot_knobs()
@@ -440,6 +769,7 @@ class TestKnobs:
             "min_interval_s": 10.0,
             "file_max_bytes": -1,
             "file_count_max": -1,
+            "ignored_max_mb": -1,
         }
         monkeypatch.setenv("AGENT_CLI_SNAPSHOT", "0")
         monkeypatch.setenv("AGENT_CLI_SNAPSHOT_FILE_MAX_BYTES", "1024")

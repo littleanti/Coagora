@@ -186,6 +186,7 @@ def build_snapshot_store(session_id: str | None = None):
     from agent_cli.constants import snapshot_knobs
     from agent_cli.render import get_renderer
     from agent_cli.snapshot import get_snapshot, reset_snapshot
+    from agent_cli.snapshot_ignored import entry_names
 
     if not snapshot_knobs()["enabled"]:
         reset_snapshot(off=("disabled", ""))
@@ -206,7 +207,8 @@ def build_snapshot_store(session_id: str | None = None):
     get_renderer().status(
         "running",
         f"📸 Snapshots ready — {store.git_dir.relative_to(store.workspace)} "
-        f"({store.stats.seconds:.1f}s, {len(store.nested)} nested repos)",
+        f"({store.stats.seconds:.1f}s, {len(store.nested)} nested repos)"
+        + (f", left out: {entry_names(store.left_out)}" if store.left_out else ""),
     )
     return store
 

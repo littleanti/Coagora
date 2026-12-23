@@ -42,9 +42,11 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from enum import Enum
+from itertools import chain
 from pathlib import Path
 
 from agent_cli.fsio import SWAP_TEMP_GLOB
+from agent_cli.snapshot_ignored import LeftOut, is_junction
 
 #: git 이 늘 아는 빈 트리
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -362,6 +364,54 @@ def index_paths_to_untrack(
     if adopted:
         out += [p for p, _ in index if any(p.startswith(a + "/") for a in adopted)]
     return out
+
+
+def _raise(e: OSError) -> None:
+    raise e
+
+
+def _is_there(p: Path | str) -> bool:
+    """`os.path.lexists` 와 같되, 권한이 없어 볼 수 없는 것을 없다고 하지 않는다 — ``PermissionError``."""
+    try:
+        os.lstat(p)
+    except PermissionError:
+        raise
+    except OSError:
+        return False
+    return True
+
+
+def _beyond_a_link(root: Path, f: str) -> bool:
+    """``f`` 의 윗 폴더 가운데 심볼릭 링크가 있는가 — git 은 그 링크만 치우고 새 폴더를 만든다."""
+    return any(os.path.islink(root / up) for up in Path(f).parents)
+
+
+def repository_replaced_by(root: Path, files: list[str]) -> tuple[str, str] | None:
+    """``files`` 를 디스크에 쓰면 통째로 지워지는 저장소나 정션 — ``(파일, 그것)``, 없으면 None.
+
+    git 은 파일이나 링크를 놓을 자리에 폴더가 있으면 그 폴더를 지운다 — 그 안의 ``.git`` 도. 어느 깊이든, 제외 폴더
+    (``node_modules``) 안이든 본다. 심볼릭 링크 너머는 보지 않는다: git 도 링크만 치운다. Windows 의 디렉터리 정션은 git 이
+    지나가 그 너머를 지운다 — 어디든 가리킬 수 있어 무엇이 있는지 보지 않고 멈춘다. 권한이 없어 들여다볼 수 없는
+    폴더면 ``OSError`` — 저장소가 있는지 모른다."""
+    for f in files:
+        top = root / f
+        try:
+            if not _is_there(top) or not os.path.isdir(top) or top.is_symlink():
+                continue
+        except PermissionError:
+            if not _beyond_a_link(root, f):
+                raise
+            continue
+        if _beyond_a_link(root, f):
+            continue
+        walk = os.walk(top, onerror=_raise)
+        inside = (os.path.join(here, d) for here, dirs, _ in walk for d in dirs)
+        for p in chain([str(top)], inside):
+            if os.path.islink(p):
+                continue
+            if is_junction(p) or _is_there(os.path.join(p, ".git")):
+                return f, Path(p).relative_to(root).as_posix()
+    return None
 
 
 # ── 기록·비교 ─────────────────────────────────────────────────
@@ -868,11 +918,18 @@ class NestedRepos:
         out += [e | tag for e in sorted(got, key=lambda e: e["path"])]
         return out
 
+    def without(self, tree: str, gone: LeftOut) -> str | None:
+        """``tree`` 에서 스냅샷이 뺀 것(``gone``)을 뺀 트리. 비교의 두 쪽에서 똑같이 빼면 뺀 것은 지워졌다고도 생겼다고도
+        나오지 않는다 — 어떤 패턴으로 물어도, 항목이 수천 개여도."""
+        items = self._tree_items(tree)
+        kept = {p: v for p, v in items.items() if gone.covering(p) is None}
+        return tree if len(kept) == len(items) else self._tree(kept)
+
     def diff(
-        self, r: RepoRecord, rel: str, disk_tree: str | None
+        self, r: RepoRecord, rel: str, disk_tree: str | None, spec: list[str]
     ) -> tuple[str | None, str]:
         """그 기록 아래 경로 하나의 unified diff(경로는 워크스페이스 기준 ``a/P/…``). 요약
-        줄의 경로(기록 경로 자체)면 요약 문장."""
+        줄의 경로(기록 경로 자체)면 요약 문장. ``spec`` 은 그 경로를 git 에 넘기는 꼴(기록 기준)."""
         pre = ("--src-prefix=a/" + r.path + "/", "--dst-prefix=b/" + r.path + "/")
         if rel == r.path:
             if r.kind == "repo" and not self.is_repo(r.path):
@@ -886,22 +943,22 @@ class NestedRepos:
                 return None, "nothing to compare"
             now = self._plain_now(r, disk_tree)
             out = self.ours(
-                "diff", "--no-renames", *pre, r.tree or EMPTY_TREE, now, "--", q
+                "diff", "--no-renames", *pre, r.tree or EMPTY_TREE, now, *spec
             )
             return (
                 (out.stdout, "") if out.returncode == 0 else (None, out.stderr.strip())
             )
         if not self.is_repo(r.path):
             return "", ""
-        plan = self._plan(r, only=q)
+        plan = self._plan(r, only=q, spec=spec)
         if plan is None:
             return None, f"cannot read the repository {r.path}"
         st, _, base, now = plan
         if base is not None and q not in st:
-            out = self.ours("diff", "--no-renames", *pre, base, now, "--", q)
+            out = self.ours("diff", "--no-renames", *pre, base, now, *spec)
         else:
             out = self.sub(
-                r.path, *_SUB_DIFF, *pre, r.head or EMPTY_TREE, "--", q, index=True
+                r.path, *_SUB_DIFF, *pre, r.head or EMPTY_TREE, *spec, index=True
             )
         return (out.stdout, "") if out.returncode == 0 else (None, out.stderr.strip())
 
@@ -917,12 +974,15 @@ class NestedRepos:
         return parse_raw(st.stdout), parse_numstat(ns.stdout)
 
     def _plan(
-        self, r: RepoRecord, only: str | None = None
+        self,
+        r: RepoRecord,
+        only: str | None = None,
+        spec: list[str] | None = None,
     ) -> tuple[dict, dict, str | None, str | None] | None:
         """하위 git 의 "기록 HEAD ↔ 작업 트리"(``st``·``ns``) + 따로 비교할 경로의 트리 둘
         (``base``·``now`` — 기록 때 dirty 였던 경로·untracked·추적에서 빠졌는데 남은 경로).
-        ``only`` 면 그 경로 하나로 좁힌다."""
-        spec = self._spec() if only is None else ["--", only]
+        ``only`` 면 그 경로 하나(git 에 넘기는 꼴은 ``spec``)로 좁힌다."""
+        spec = spec or self._spec()
         base_rev = r.head or EMPTY_TREE
         self.refresh_index_copy(r.path)
         st_r = self.sub(r.path, *_SUB_DIFF, "-z", "--raw", base_rev, *spec, index=True)

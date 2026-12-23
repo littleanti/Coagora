@@ -120,9 +120,15 @@ class SnapshotTool(Tool):
                 rel, err = store.relative(path)
                 if rel is None:
                     return ToolResult(False, error=f"snapshot: {err}")
+                gone = store.left_out_text(rel)
+                if gone:
+                    return ToolResult(True, output=gone)
                 rows = store.log(path=rel)
                 if not rows:
-                    return ToolResult(True, output=f"No snapshot contains {rel!r}.")
+                    note = store.literal_note()
+                    return ToolResult(
+                        True, output=f"No snapshot contains {rel!r}." + note
+                    )
                 head = f"Snapshots that changed {rel} (newest first):"
             else:
                 rows = store.log()  # 시작 커밋은 항상 있다 — 빈 목록은 없다

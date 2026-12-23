@@ -86,6 +86,7 @@ agent_cli/
 ├── memory.py                세션 메모리 `memory.jsonl` — 압축·resume 를 넘기는 노트와 꼬리 색인 (docs/session-memory/DESIGN.md)
 ├── jobs.py                  백그라운드 작업 `JobRegistry` — `shell` `background` 의 자식 프로세스·로그·종료 통지 (docs/jobs/DESIGN.md)
 ├── snapshot.py              워크스페이스 git 그림자 저장소 스냅샷 `GitSnapshot` (docs/snapshot/DESIGN.md)
+├── snapshot_ignored.py      `.gitignore` 가 무시하는 폴더와 그 크기 — 스냅샷에서 뺄 것·오래 걸린 까닭, 되돌리기가 뺀 것을 건드리는지의 판정(`LeftOut`·`destroyed_by`). `snapshot`·`snapshot_nested` 가 import (docs/snapshot/DESIGN.md §10)
 ├── snapshot_nested.py       하위 git 저장소의 기준점 기록·판정·비교 `NestedRepos`, 스냅샷 색인의 저장소 경계 — `snapshot` 만 import (§8·§9)
 ├── browser.py               헤드리스 브라우저 세션 — `browser` 도구의 엔진(접근성 트리·ref·전용 스레드) (docs/browser/DESIGN.md)
 ├── web_sources.py           꼬리 `## Web Sources` 정보원 목록 — 패키지 기본값 + 프로젝트의 바꾼 것만 (docs/web-sources/DESIGN.md)
@@ -386,7 +387,7 @@ agent-cli.py                 하위 호환 래퍼 — `agent_cli.main.app` 실�
 | 3 | `render/` · `actor` |
 | 2 | `session/` · `snapshot` · `monitor/` · `main_input` · `wake` · `browser` |
 | 1 | `config` · `media` · `memory` · `schedule/` · `verbose` · `turns` · `constants` · `web_sources` · `instance_file` · `concurrency_metrics` · `snapshot_nested` |
-| 0 | `code_index/` · `jobs` · `knobs` · `paths` · `fsio` · `images` · `video` · `post/` · `agents/` · `item_ids` · `thinking_tags` · `net_errors` · `command_table` · `extras` · `model_check` · `resource_loader` · `token_estimator` · `agent_icon` · `speaker_name` · `session_slots` · `ctrl_c` · `terminate` |
+| 0 | `code_index/` · `jobs` · `knobs` · `paths` · `fsio` · `images` · `video` · `post/` · `agents/` · `item_ids` · `thinking_tags` · `net_errors` · `command_table` · `extras` · `model_check` · `resource_loader` · `token_estimator` · `agent_icon` · `speaker_name` · `session_slots` · `ctrl_c` · `terminate` · `snapshot_ignored` |
 
 `loop/`·`subagent/`·`recovery/`·`context/`·`prompts/`·`providers/` 는 패키지 단위로 서로를 모듈 수준에서 import 한다(모듈 단위로는
 순환이 없다). 그래서 한 층의 한 묶음으로 적는다. 이 표는 `tests/test_import_graph.py::test_layer_table_matches_the_imports` 가 지킨다.
@@ -1581,7 +1582,8 @@ You are a code reviewer. Read $ARGUMENTS and analyze for bugs.
 - 체크포인트·Changes 셈·하위 저장소의 dirty 셈은 제외 하나(`snapshot_nested.exclude_pathspec`)를 쓴다 — 제외 디렉터리와, 모든 깊이의 교체 tmp(`fsio.SWAP_TEMP_GLOB`; 체크포인트는 부수효과 락 밖이라 락을 켠 파일 도구의 교체 중간을 찍을 수 있다).
 - 하위 git 저장소 안의 변경은 `snapshot_nested.NestedRepos` 가 그 저장소의 git 으로(읽기만, `GIT_OPTIONAL_LOCKS=0`) 센다 — 기준점마다 기록(HEAD·첫 커밋·dirty 내용)을 ref `refs/agent-cli/nested/{start/<sid>,baseline,baseline-prev}` 에 두고 기준점 ref 와 짝으로 옮긴다. 판정은 순수 함수 `judge`, 스냅샷 저장소 git 은 주입받는다. 기록을 고치는 것은 `GitSnapshot.sync_nested_records` 뿐이고 목록·diff 는 읽기만 한다(docs/snapshot/DESIGN.md §8).
 - 실제 색인과 ref 를 고치는 것 — 체크포인트(`add`·`commit`), `snapshot` 도구의 복원(`GitSnapshot.restore` 의 `checkout <커밋> -- <경로>`, 어느 스냅샷을 고르는 것까지), Clear·Undo 의 기준점 ref 옮기기 — 은 모두 `GitSnapshot._lock` 안이다. 두 루프(턴·에이전트)가 함께 돌아도 한 쪽의 체크포인트와 다른 쪽의 복원이 한 색인을 동시에 고치지 않는다.
-- 스냅샷 색인과 디스크의 저장소 경계: 체크포인트(`_lock` 안, 실제 색인)와 Changes 셈(임시 색인)이 같은 두 단계를 거친다 — `GitSnapshot._align_index_with_repos`(`.git` 이 사라진 gitlink·커밋 있는 저장소가 된 일반 폴더를 색인에서 뺀다; 무엇을 뺄지는 `snapshot_nested.index_paths_to_untrack`) 뒤 `_stage_workspace`(`add` 가 커밋 없는 하위 저장소를 거부하면 그 호출에서만 빼고 다시). 체크포인트 실패는 `stats.failing_since`·`failure` 에 남고 Changes 안내 줄이 된다(docs/snapshot/DESIGN.md §9).
+- 큰 무시된 폴더 빼기(`AGENT_CLI_SNAPSHOT_IGNORED_MAX_MB`, 기본 끔): `GitSnapshot.init` 이 세션에 한 번 `left_out` 을 정한다(`snapshot_ignored` 가 무시된 폴더와 크기를 센다). 뺀 것은 `add` 범위·색인·폴더 걷기에서 빠지고 스냅샷 커밋의 본문(`Left-out: <JSON>`)에 적힌다 — 되돌리기·기록 목록·Changes 비교는 지금 뺀 것과 그 스냅샷이 뺀 것을 함께 건너뛴다. 그동안 `path` 는 git 에 글자 그대로 가고(`_spec`), 되돌리기는 `_write_listed` 한 자리로만 쓴다 — 쓸 파일의 목록에서 뺀 것을 빼고, 남은 것이 뺀 것을 덮거나 지우면 하지 않는다. 오래 걸린 스냅샷의 한 줄(`slow_line`)은 `10_snapshot.py` 가 화면에 낸다 — 시작 스냅샷의 것도 첫 루프가 설 때(그 전에는 web 에 연결한 사람이 없다).
+- 스냅샷 색인과 디스크의 저장소 경계: 체크포인트(`_lock` 안, 실제 색인)와 Changes 셈(임시 색인)이 같은 두 단계를 거친다 — `GitSnapshot._align_index_with_repos`(`.git` 이 사라진 gitlink·커밋 있는 저장소가 된 일반 폴더를 색인에서 뺀다; 무엇을 뺄지는 `snapshot_nested.index_paths_to_untrack`) 뒤 `_stage_workspace`(`add` 가 커밋 없는 하위 저장소를 거부하면 그 호출에서만 빼고 다시). 되돌리기는 쓸 파일의 목록(`_would_write`)이 저장소를 담은 폴더를 지우게 되면 거절한다(`snapshot_nested.repository_replaced_by`). 체크포인트 실패는 `stats.failing_since`·`failure` 에 남고 Changes 안내 줄이 된다(docs/snapshot/DESIGN.md §9).
 
 ### 14.2 라이프사이클 이벤트 (`hooks/events.py`)
 

@@ -351,6 +351,7 @@ agent-cli run "task" -m gpt-4o-mini
 | `AGENT_CLI_SNAPSHOT_MIN_INTERVAL_S` | — | 스냅샷 체크포인트 최소 간격 초 (기본 `10`) |
 | `AGENT_CLI_SNAPSHOT_FILE_MAX_BYTES` | — | 이보다 큰 파일은 스냅샷에서 제외 (기본 `-1` = 무제한) |
 | `AGENT_CLI_SNAPSHOT_FILE_COUNT_MAX` | — | 파일 수가 이를 넘으면 시작 스냅샷만 찍고 턴 단위 체크포인트를 끈다 (기본 `-1` = 무제한) |
+| `AGENT_CLI_SNAPSHOT_IGNORED_MAX_MB` | — | `.gitignore` 가 무시하는 폴더(또는 그런 폴더 밖의 무시된 파일 하나)가 이보다 크면(MB) 스냅샷에서 뺀다 — 거기는 되돌릴 수 없고 Changes 에도 나오지 않는다. 세션이 시작할 때 한 번 정한다 (기본 `-1` = 빼지 않음, `0` = 무시된 것 모두) |
 | `AGENT_CLI_MONITOR_REPLAY_MAX_BYTES` | — | `monitor` 의 `match` 등록 때 이미 있고 모델의 마지막 관찰 뒤 바뀐 파일을, 이 크기까지는 내용 전부를 새 줄로 본다 (기본 `65536`, `0` = 자동 발화 없음, `-1` = 무제한) |
 | `AGENT_CLI_DUMP_STREAM` | — | 파일 경로를 주면 서버가 보낸 스트림 줄을 해석 전에 그대로 그 파일에 덧붙인다(호출마다 구분선, v10.1.6) — 진단용 |
 | `AGENT_CLI_RECORD_EMISSIONS` | — | `1` 이면 모델이 낸 텍스트를 파싱 전에 `<세션>/emissions.jsonl` 에 한 줄씩 남긴다 (기본 꺼짐) — 파서 코퍼스·진단용 |
@@ -828,12 +829,31 @@ v10.66.0 부터 있던 `python` 도구(호출 사이에 변수·데이터가 남
   임시 파일이라, 그 순간의 체크포인트·Changes 셈이 담지 않습니다. 사용자의 파일이 우연히 이 꼴이면 그 파일도 스냅샷에 담기지 않습니다.
   하위 git 저장소는 참조(gitlink)로만 기록되고 그 안의 커밋 안 된 변경은 담기지 않습니다 —
   안내가 "그 저장소의 `git checkout`" 으로 가릅니다.
+  파일이던 자리가 그 뒤 git 저장소인(또는 저장소를 담은) 폴더가 됐으면 `restore` 는 그 파일을 되돌리지 않고 까닭을 말합니다 —
+  되돌리면 그 폴더가 커밋 안 된 작업까지 통째로 지워지기 때문입니다. 폴더를 옮긴 뒤 다시 하면 됩니다. Windows 의 디렉터리
+  정션(`mklink /J`)이거나 그것을 담은 폴더여도 마찬가지입니다 — git 은 정션이 가리키는 폴더의 내용을 지웁니다.
+  그 자리에 권한이 없어 들여다볼 수 없는 폴더가 있어도 되돌리지 않습니다 — 저장소가 있는지 알 수 없습니다.
+  폴더나 패턴을 되돌릴 때 그런 자리가 하나라도 있으면 아무것도 되돌리지 않습니다. 거기 걸리지 않는 경로는 따로 되돌릴 수 있습니다.
+  **막지 않는 것**: 저장소도 정션도 없는 폴더는 파일로 바뀌며 지워집니다 — 스냅샷에 담기지 않는 `node_modules` 같은 제외 폴더나 크기
+  상한을 넘는 파일이 그 안에 있어도 그렇습니다. 저장소가 된 폴더 **안의** 파일을 되돌리면 그 파일은 커밋 안 된 변경까지 덮어씁니다.
 - git 이 없으면(또는 끄면) 기능이 꺼지고 사람에게만 한 줄(`📸 스냅샷 꺼짐`) — 모델에게는
   안내도 가지 않고 **`snapshot` 도구 자체가 프롬프트에서 빠집니다**(없는 기능을 약속하지
   않음). 사용자 git 설정(이름·메일·gpgsign·hooksPath)은 보지 않습니다.
 - 노브: `AGENT_CLI_SNAPSHOT=0` 끔 · `AGENT_CLI_SNAPSHOT_MIN_INTERVAL_S` · 상한 장치
   `AGENT_CLI_SNAPSHOT_FILE_MAX_BYTES`(초과 파일 제외) · `AGENT_CLI_SNAPSHOT_FILE_COUNT_MAX`
-  (초과 시 시작 스냅샷만) — 둘 다 기본 **무제한**.
+  (초과 시 시작 스냅샷만) — 둘 다 기본 **무제한** · `AGENT_CLI_SNAPSHOT_IGNORED_MAX_MB`(아래, 기본 **빼지 않음**).
+- **큰 무시된 폴더**: 데이터셋·빌드 산출물처럼 무시된 폴더가 크면 첫 스냅샷이 오래 걸립니다(시험 머신에서 2 GB 를 처음 담는 데 72초).
+  스냅샷 하나가 5초를 넘으면 사람에게 세션에 한 번 알립니다(시작할 때 오래 걸렸으면 첫 요청을 처리하기 시작할 때) — `📸 Snapshot took 72 s — the largest ignored folder in it is
+  `data` (1.9 GB). AGENT_CLI_SNAPSHOT_IGNORED_MAX_MB=<MB> leaves ignored folders and files larger than that out, from the
+  next session on.` `AGENT_CLI_SNAPSHOT_IGNORED_MAX_MB=100` 으로 시작하면 100 MB 를 넘는 무시된 폴더는 담지 않습니다(같은
+  폴더로 0.8초). 세는 단위는 `.gitignore` 가 **폴더째** 무시하는 가장 바깥 폴더입니다(`data/`) — `data/*` 처럼 적었으면 그 안의
+  폴더와 파일이 저마다 하나입니다. 작업 디렉터리의 `.gitignore` 만 봅니다(전역 ignore·`.git/info/exclude` 는 아님). 이 옵션에는 git 2.30 이상이 필요합니다 — 그보다 낮으면
+  되돌리기가 쓰다가 실패해도(디스크가 찼거나 쓸 권한이 없을 때) 되돌렸다고 답할 수 있습니다. 이 옵션을 쓴 적이 없으면 되돌리기는 `git checkout`
+  이라 이 요구가 없습니다. 뺀 것은 시작 줄(`📸 Snapshots ready — … left out: `data``)과 모델 안내에 이름이 나오고(많으면 몇 개와 나머지의 수),
+  세션 도중에는 바뀌지 않습니다. **뺀 폴더는 지우지도 되돌리지도 않습니다**: `snapshot` 도구는 거기 경로를 거절하고, 위 폴더를
+  되돌리면 나머지만 되돌리며 `Not restored: …` 를 붙이고, 앞 세션이 담아 둔 옛 판도 쓰지 않습니다. 지금이나 그 스냅샷이 무언가를 뺐으면 `path` 는
+  글자 그대로만 읽습니다 — `*.csv` 같은 패턴은 아무것도 찾지 못하고 답이 그렇게 말합니다(뺀 것이 없으면 패턴도 됩니다). Changes 패널은 `Not compared:
+  …` 한 줄을 보이고 그 안의 변경을 세지 않습니다. 노브 없이 다시 시작하면 그때부터 담습니다.
 - 구현은 내장 훅 `agent_cli/hooks/builtin/10_snapshot.py` + `agent_cli/snapshot.py`
   (docs/snapshot/DESIGN.md). 프로젝트 훅이 덧붙일 수 있습니다.
 
