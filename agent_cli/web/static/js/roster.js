@@ -8,6 +8,7 @@ import { sendOnce } from "./send.js";
 import { revealAtBottom } from "./scroll.js";
 import { es } from "./sse.js";
 import { storedItem, storeItem } from "./viewer.js";
+import { roomIsParallel } from "./turns.js";
 import { miniThumbs } from "./thumbs.js";
 
 // ── Identity + viewer roster ───────
@@ -15,9 +16,17 @@ import { miniThumbs } from "./thumbs.js";
 // only to mark "(you)" in the roster and to own queued messages.
 es.addEventListener("snapshot_end", function () {
   revealAtBottom();
+  qMissed = null;
 });
 es.addEventListener("identity", function (e) {
-  session.connId = JSON.parse(e.data).conn_id;
+  const d = JSON.parse(e.data);
+  // 직렬 방은 접속마다 이름을 새로 준다 — 끊겼다 붙은 사람은 쓰던 이름을 되찾는다. 병렬 방은 서버가 돌려준다.
+  if (session.connId && !roomIsParallel()) {
+    nameBefore = nameChosen || nameBefore || myNickname; // 되찾기 전에 다시 끊겼으면 그 이름 그대로
+  }
+  if (d.resumed) qMissed = qMissed || [];
+  session.connId = d.conn_id;
+  myConns.add(d.conn_id);
   // 상주 에이전트 대화 창 IIFE(별도 클로저)가 닉네임 attribution 에 쓰도록 노출.
   window.AGENTCLI_CONN_ID = session.connId;
 });
@@ -43,6 +52,16 @@ es.addEventListener("viewers", function (e) {
     // 열려 있는 이름 줄이 옛 이름을 채워 둔 채면 새 이름으로: 그대로 눌러도 되돌리지 않게.
     if ($nbInput && $nbInput.value === myNickname) $nbInput.value = me.name;
     myNickname = me.name; // latest name for rename prefill
+    // 고른 이름은 그대로 다시 단다. 뽑아 준 이름은 그 사이 남의 것이 되었으면 놓는다 — 묻는 사이에 그렇게 되면 서버가 락 안에서 가린다.
+    const taken = !nameChosen && d.viewers.some(function (v) {
+      return v.name === nameBefore && !myConns.has(v.id);
+    });
+    if (taken || nameBefore === me.name) nameBefore = "";
+    if (nameBefore && askedBackAs !== session.connId) {
+      askedBackAs = session.connId; // 접속마다 한 번
+      const back = d.viewers.filter(function (v) { return myConns.has(v.id); });
+      postNickname(nameBefore, nameChosen ? {} : { back_from: back.map(function (v) { return v.id; }) });
+    }
   }
   if ($renameBtn) $renameBtn.hidden = !me;
   maybeNamePrompt(d.viewers || []);
@@ -59,13 +78,24 @@ const $nbSet = document.getElementById("nb-set");
 const $nbSkip = document.getElementById("nb-skip");
 let namePrompted = false;
 let myNickname = ""; // latest roster name, for prefill on rename
+let nameChosen = ""; // 사람이 고른 이름 — 없으면 서버가 뽑아 준 이름을 쓰는 중이다
+let nameBefore = ""; // 끊기기 전의 이름 — 되찾거나 남의 것이 될 때까지
+let askedBackAs = ""; // 그 이름을 되찾아 달라고 한 접속
+// 이 페이지의 접속 id 들 — 지금 것과 끊긴 것. 옛 접속은 서버가 끊긴 줄 모르는 동안 명단에 남고, 거기서 보낸 말은 그 id 로
+// 줄을 선다: 그 말의 취소는 그 id 로 한다(서버는 말에 적힌 id 만 견준다). 새로 연 페이지는 모른다.
+const myConns = new Set();
 
-function postNickname(name) {
+function postNickname(name, extra) {
   fetch("api/nickname", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conn_id: session.connId, name: name }),
+    body: JSON.stringify(Object.assign({ conn_id: session.connId, name: name }, extra)),
   }).catch(function () {});
+}
+function chooseNickname(name) {
+  nameChosen = name;
+  nameBefore = "";
+  postNickname(name);
 }
 
 // Show the name-bar pre-filled with `current`, focused. Shared by the
@@ -83,7 +113,7 @@ function maybeNamePrompt(viewers) {
   namePrompted = true;
   const saved = storedItem(NICK_KEY).trim();
   if (saved) {
-    postNickname(saved); // remembered from a previous session
+    chooseNickname(saved); // remembered from a previous session
     return;
   }
   const me = viewers.find(function (v) {
@@ -95,7 +125,7 @@ function maybeNamePrompt(viewers) {
 function applyNickname() {
   const name = $nbInput.value.trim();
   if (name) {
-    postNickname(name);
+    chooseNickname(name);
     storeItem(NICK_KEY, name);
   }
   $nameBar.hidden = true;
@@ -137,6 +167,9 @@ const qLeaving = {}; // id → {item, state:'wait'|'injected'|'cancelled', _time
 // 꺼내 처리한 말도 "Cancelled" 로 보였다(서버는 ``cancelled: false``). id → "asked"(답을 기다림) | "cancelled".
 const qMyCancel = {};
 let qPending = [];
+// 다시 붙어 놓친 것을 받는 동안의 말들, 그 밖에는 null. 그때는 말풍선이 대기열보다 먼저 온다(대기열은 스냅샷의 뒤에
+// 선다) — 그대로 두면 이미 들어간 말이 "취소됨" 으로 보인다.
+let qMissed = null;
 // main 앞 미배달 메일도 같은 대기열에 선다 (v10.51.0, `mail: true`) — 사용자
 // 요청이 바쁠 때 서는 그 자리, 같은 ⏳ → ✓ 주입됨. 다른 점 둘: 아무도 취소할
 // 수 없고, **유예 뒤에야** 그린다 — main 이 놀면 1초 안에 깨우기 런이 흡수해
@@ -171,14 +204,14 @@ function qRender() {
     txt.append("⏳ [", el("bdi", [], it.nickname), "] " + it.text);
     row.appendChild(txt);
     if (Array.isArray(it.media) && it.media.length) row.appendChild(miniThumbs(it.media));
-    if (!it.mail && it.conn_id === session.connId) {
+    if (!it.mail && myConns.has(it.conn_id)) {
       const x = el("button", ["queue-cancel"]);
       x.type = "button";
       x.textContent = "✕";
       x.title = "Cancel this queued message";
       x.disabled = !!qMyCancel[it.id]; // 답을 기다리는 동안 다시 누르지 않는다
       x.addEventListener("click", function () {
-        qAskCancel(it.id);
+        qAskCancel(it);
         x.disabled = true;
       });
       row.appendChild(x);
@@ -189,7 +222,7 @@ function qRender() {
     const lv = qLeaving[id];
     const cancelled = lv.state === "cancelled";
     const asking = lv.state === "asked"; // 대기열을 떠났는데 내 ✕ 의 답이 아직 — 판정 전
-    const mine = lv.item.conn_id === session.connId;
+    const mine = myConns.has(lv.item.conn_id);
     const row = el("div", ["queue-item", cancelled ? "q-cancelled" : "q-injected"]);
     if (lv.item.id) row.appendChild(el("span", ["oi-id"], lv.item.id));
     const txt = el("span", ["queue-text"]);
@@ -214,6 +247,7 @@ export function qOnUserMsg(d) {
   // 큐를 떠나 대기 중인 항목이 user_message 로 재방출 → 주입 확정. 내 ✕ 의 답을 기다리는 줄이면 본 것만 적어
   // 둔다 — 답이 "못 뺐다" 면 그때 주입됨으로(`qCancelAnswered`).
   const c = d.content || "";
+  if (qMissed) qMissed.push(d);
   Object.keys(qLeaving).forEach(function (id) {
     const lv = qLeaving[id];
     if (!(c === lv.item.text || c.indexOf(lv.item.text) >= 0 || lv.item.text.indexOf(c) >= 0)) return;
@@ -231,7 +265,8 @@ export function qOnUserMsg(d) {
 }
 
 // 내 ✕ — 서버에 빼 달라고 묻는다(상한 없음: 늦게라도 닿으면 적용). 답을 본 뒤에 영수증을 정한다.
-function qAskCancel(id) {
+function qAskCancel(item) {
+  const id = item.id;
   if (qMyCancel[id]) return;
   qMyCancel[id] = "asked";
   sendOnce(
@@ -240,7 +275,7 @@ function qAskCancel(id) {
       return fetch("api/queue/cancel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conn_id: session.connId, id: id }),
+        body: JSON.stringify({ conn_id: item.conn_id, id: id }),
         signal: signal,
       });
     },
@@ -326,6 +361,9 @@ es.addEventListener("queue", function (e) {
       qAwaitInjection(id, item);
     }
   });
+  const missed = qMissed || [];
+  qMissed = null;
+  missed.forEach(qOnUserMsg);
   qPending = pending;
   qPrevById = {};
   let graceTimer = false;

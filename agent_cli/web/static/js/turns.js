@@ -243,13 +243,6 @@ es.addEventListener("scope_end", function (e) {
   delete pressed[d.task_id];
   refresh();
 });
-// 다시 붙었다 — 그 사이 걷힌 띠는 스냅샷에 없다. 비우고, 뒤이은 스냅샷이 지금 선 것을 다시 세운다.
-es.addEventListener("identity", function () {
-  Object.keys(feet).forEach(function (id) {
-    feet[id].wait = feet[id].stuck = null;
-    drawFoot(id);
-  });
-});
 // 턴의 띠 — `turn_id` 를 실은 것만(없는 것은 방의 띠: ledger.js·stuck.js). 턴이 닫힌 뒤에 오는 거두기는 발치가 이미
 // 없다.
 function setBand(turnId, which, value) {

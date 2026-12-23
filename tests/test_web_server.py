@@ -863,6 +863,8 @@ class TestStaticUI:
             # 부트스트랩이 uvicorn 보다 먼저 돌아 브라우저가 붙기 전에 끝난다
             "model_detected": "서버 기동 전에 방출 — 웹에 도달 불가",
             "model_loaded": "서버 기동 전에 방출 — 웹에 도달 불가",
+            # 화면은 바로 앞의 `identity`(두 번째인데 `resumed` 가 없다)로 이미 안다
+            "replay_reset": "페이지 밖의 클라이언트에게 — 받은 것을 버리라는 말",
         }
 
         emitted = set(re.findall(r'_emit\(\s*"([a-z_]+)"', web_src))
@@ -879,7 +881,8 @@ class TestStaticUI:
         emitted |= {
             "snapshot_end"
         }  # register_connection 이 스냅샷 끝에 넣는다 (v10.8.1)
-        emitted |= {"transcript_truncated", "identity", "viewers"}  # snapshot 삽입
+        # snapshot 삽입
+        emitted |= {"transcript_truncated", "identity", "replay_reset", "viewers"}
 
         # `(?<![A-Za-z$_])` 필수 — 없으면 `$messages.addEventListener("scroll")`
         # 의 "es." 까지 물어 SSE 리스너로 오인한다.
@@ -1313,7 +1316,7 @@ class TestStaticUI:
         ):
             assert gone not in js, gone
         assert "Q_MAIL_GRACE_MS" in js and "qVisible" in js
-        assert "!it.mail && it.conn_id === session.connId" in js  # 메일은 취소 불가
+        assert "!it.mail && myConns.has(it.conn_id)" in js  # 메일은 취소 불가
 
         server.mail_source = lambda: [
             {

@@ -78,10 +78,6 @@ export function renderStreamStall(d) {
     finishCard(line, d);
   }
 }
-// 다시 붙었다 — 그 사이 끝난 턴의 대기는 스냅샷에 없다. 걷어 두면 아직 기다리는 것은 뒤이은 스냅샷이 다시 세운다.
-es.addEventListener("identity", function () {
-  Object.keys(stallLines).filter(Boolean).forEach(dropStallLine);
-});
 
 // ── 생성 중 표시 (v9.4.0 ④, docs/chat-ui §2) ────────────────────
 // 스트리밍(라이브 타이핑)을 버리고 **한 줄**만 남긴다:

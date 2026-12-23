@@ -32,7 +32,9 @@ replays the buffer in order — prefixed by a ``transcript_truncated`` notice
 when older events have been dropped (the full record stays in the session's
 ``history.jsonl``) — then forwards live events from its dedicated queue.
 Transient events (``stream_tick``, ``status``, …) are not
-replayed — they are runtime UX, not state.
+replayed to a newcomer — they are runtime UX, not state. A client that comes
+back with a cursor gets what it missed instead, transient events included
+(progress ticks aside) — see ``web_hub``.
 """
 
 from __future__ import annotations
@@ -352,13 +354,16 @@ class WebRenderer(Renderer):
         data: dict[str, Any],
         *,
         persistent: bool,
+        passing: bool = False,
     ) -> None:
         """Shape the event (``_shape``) and hand it to ``hub.publish`` — buffered
-        if persistent, fanned out to every open connection."""
+        if persistent, fanned out to every open connection. ``passing``: a
+        progress tick, not worth sending to a client that missed it."""
         self.hub.publish(
             event,
             self._shape(event, data, persistent=persistent),
             persistent=persistent,
+            passing=passing,
         )
 
     def _shape(
@@ -1553,7 +1558,7 @@ class WebRenderer(Renderer):
         # 로컬 모델에선 실제로 다른 상황이다). 재시도를 다 쓰면 하드페일이
         # `render_run_ended` → `turn_error` 로 **영속** 표면에 남는다.
         #
-        # ``persistent=False``: 진행 신호라 재접속 replay 에서 되살릴 이유가 없다
+        # ``persistent=False``: 진행 신호라 새로 온 사람의 재생에서 되살릴 이유가 없다
         # (되살리면 옛 시도분이 카운터에 더해진다 — `stream_tick` 과 같은 성질).
         self._emit(
             "retry_tick",
@@ -2007,7 +2012,7 @@ class WebRenderer(Renderer):
         """Dedicated structured event for the frontend's inline conversation
         line. Raw
         figures go over the wire; the frontend formats the line. Transient —
-        a compaction is a live timeline marker, not replayed on reconnect.
+        a compaction is a live timeline marker, not replayed to a newcomer.
         """
         self._emit(
             "compaction",
@@ -2516,7 +2521,9 @@ class WebRenderer(Renderer):
             return
         st[f"last_{kind}"] = now
         # chars/4 — `estimate_tokens` 와 같은 단위(여기는 문자열이 아니라 글자 수를 들고 있다)
-        self._emit(f"{kind}_tick", {"tokens": total // 4}, persistent=False)
+        self._emit(
+            f"{kind}_tick", {"tokens": total // 4}, persistent=False, passing=True
+        )
 
     def stream_chunk(self, text: str) -> None:
         """본문 델타 → ``stream_tick`` (토큰 수만). 본문 텍스트는 보내지 않는다."""

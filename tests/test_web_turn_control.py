@@ -419,7 +419,8 @@ class TestWhoStoppedATurn:
 
 
 class TestTheRoomsEpoch:
-    """``identity`` 의 ``epoch`` — 서버 프로세스의 표식. 다시 붙은 페이지가 재시작을 이것으로 안다(`sse.js`)."""
+    """``identity`` 의 ``epoch`` — 서버 프로세스의 표식(SSE ``id`` 에 실리는 것과 같다). 화면은 읽지 않는다: 이어받았는지는
+    ``resumed`` 로 안다(`sse.js`)."""
 
     @staticmethod
     def _identity(server: WebServer, conn: str) -> dict:
@@ -823,7 +824,9 @@ class TestPersonIdentity:
     def test_the_stream_refuses_a_reserved_viewer(self, viewer):
         server = WebServer(WebRenderer(), token=TOKEN)
 
-        async def one_event(conn):  # 받아들였다면 끝없는 스트림 대신 한 이벤트로 끝난다
+        async def one_event(
+            conn, *, cursor=None
+        ):  # 받아들였다면 끝없는 스트림 대신 한 이벤트로 끝난다
             yield {"event": "identity", "data": "{}"}
 
         server.stream_events = one_event
@@ -845,7 +848,7 @@ class TestPersonIdentity:
         assert server.parallel_turns is parallel
         conns: list = []
 
-        async def one_event(conn):
+        async def one_event(conn, *, cursor=None):
             conns.append(conn)
             yield {"event": "identity", "data": "{}"}
 
@@ -1570,7 +1573,7 @@ class TestASerialRoomIgnoresTheViewer:
         conns: list = []
 
         async def one_event(
-            conn,
+            conn, *, cursor=None
         ):  # 실제 스트림처럼 허브에 붙고, 끝없는 스트림 대신 한 이벤트로 끝난다
             conns.append(conn)
             hub.register(conn)
@@ -1649,7 +1652,7 @@ class TestASerialRoomIgnoresTheViewer:
         server = WebServer(WebRenderer(), token=TOKEN, parallel=parallel)
         server.agent_registry = MagicMock()
 
-        async def one_event(conn):
+        async def one_event(conn, *, cursor=None):
             yield {"event": "identity", "data": "{}"}
 
         server.stream_events = one_event

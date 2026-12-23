@@ -1,7 +1,21 @@
 """EventHub — 웹 뷰어 연결 허브 (v10.115.0, ``WebRenderer`` 에서 분리).
 
-허브가 가진 것: SSE 구독자 목록, 재접속 재생 버퍼(+누적 수), 스티키 레지스트리,
-뷰어 별명. 하는 일: 팬아웃, 새 연결의 스냅샷 조립, 연결 해제·종료.
+허브가 가진 것: SSE 구독자 목록, 재접속 재생 버퍼(+누적 수), 이어받기 기록, 스티키 레지스트리,
+뷰어 별명. 하는 일: 이벤트의 번호, 팬아웃, 새 연결의 스냅샷 조립, 연결 해제·종료.
+
+번호와 이어받기 (F10): 이벤트는 허브의 락 안에서 — 보내는 그 자리에서 — 1 씩 느는 번호 ``seq`` 를 받는다. 보낸 순서가
+곧 번호의 순서다(함께 도는 턴이 동시에 내도). 와이어에는 SSE ``id`` 로 ``<stream_epoch>:<seq>`` 가 나가고, 끊긴
+클라이언트가 마지막 것을 돌려주면(커서) 그 뒤의 것만 보낸다. 이벤트는 셋으로 나뉜다:
+
+- 영속 — 재생 버퍼에 남는다. 새로 온 사람도, 이어받는 사람도 받는다.
+- 지나가는 것(압축 줄·상태 줄·띠를 걷으라는 신호 …) — 이어받기 기록에 남는다. 이어받는 사람만 받는다: 끊기지 않은
+  화면이 그 사이 그린 것과 같아진다.
+- 번호 없는 것 — 다음 값이 덮는 진행 틱과 스티키의 라이브 송출. 이어받을 때 스티키는 지금 값으로 늘 다시 간다.
+
+스냅샷을 닫는 ``snapshot_end`` 는 제 번호가 없고 그때까지 방이 준 마지막 번호를 싣는다.
+
+두 기록 모두 길이가 묶여 있다. 커서 뒤의 것이 이미 밀려났거나, 준 적 없는 번호이거나, 다른 프로세스의 것이면 이어 줄 수
+없다 — ``replay_reset`` 과 함께 처음부터 보낸다(받는 쪽은 가진 것을 버리고 새로 그린다).
 
 허브가 모르는 것: 이벤트의 모양(``task_id``·``note``·``hidx``·``ts`` 부착과
 직렬화는 렌더러 ``_emit`` 이 한 번 해서 넘긴다), 스코프, 재생, ``status.json``.
@@ -14,7 +28,9 @@
 
 from __future__ import annotations
 
+import heapq
 import random
+import secrets
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -31,6 +47,15 @@ from agent_cli.speaker_name import speaker_name
 # happened); only the mid-session reconnect replay is windowed. Full history
 # survives on disk (history.jsonl → --resume replays from there).
 _EVENT_BUFFER_MAX = 5000
+# Bound of the catch-up log (the passing events a resumed client gets, see the
+# module docstring). A cursor older than what either log still holds is answered
+# with a full snapshot.
+_CATCH_UP_MAX = 5000
+
+# `EventHub.parse_cursor`: a cursor was given but it is not ours — garbage, or
+# another process's. Not None ("no cursor"): that client has something on screen
+# and must be told to drop it.
+_CURSOR_FOREIGN = -1
 
 
 class _JsonReady(dict):
@@ -41,9 +66,12 @@ class _JsonReady(dict):
     the cached string instead of re-``json.dumps``-ing the same dict per viewer
     per event — and buffer replay on reconnect reuses it too. Still a real
     dict, so tests and in-process consumers read fields normally.
+
+    ``seq`` — the event's number (`EventHub.publish`), next to the body so the
+    cached string stays valid. Unset on an event that carries none.
     """
 
-    __slots__ = ("json_str",)
+    __slots__ = ("json_str", "seq")
 
 
 # Fun default nicknames assigned to viewers on connect (browsers can't read
@@ -113,6 +141,14 @@ class EventHub:
             maxlen=_EVENT_BUFFER_MAX
         )
         self._persistent_count = 0
+        #: 이어받기 기록 — 지나가는 이벤트 (모듈 머리말)
+        self._catch_up: deque[tuple[str, dict[str, Any]]] = deque(maxlen=_CATCH_UP_MAX)
+        #: 마지막으로 준 번호
+        self._seq = 0
+        #: 두 기록에서 밀려난 가장 큰 번호 — 이보다 앞선 커서에는 이어 줄 수 없다
+        self._gone = 0
+        #: 이 허브의 번호 공간의 표식 — 다시 뜬 서버는 번호를 1 부터 다시 준다
+        self.stream_epoch = secrets.token_urlsafe(8)
         # ── Sticky state registry ───────────────────────────────────
         # A "sticky" state is a single server value that is (a) broadcast live
         # to connected clients AND (b) replayed into each NEW connection's
@@ -133,28 +169,40 @@ class EventHub:
         # keeps their name while they reload, and a returning browser gets its
         # name back on register.
         self._viewer_names: dict[str, str] = {}
-        #: The mark of this server process, sent in ``identity`` (the server sets
-        #: it in a parallel room). A page that comes back to another mark is
-        #: talking to a restarted server: events look the same after a resume.
-        #: "" (a serial room) — the event does not carry it.
+        #: The mark of this server process, sent in ``identity`` — the server sets
+        #: it to `stream_epoch` in a parallel room. "" (a serial room): the event
+        #: does not carry it. Every room's SSE ids do.
         self.epoch = ""
         self._on_viewers_changed = on_viewers_changed
 
     # ─── 팬아웃 ───────────────────────────────────────────
 
-    def _publish_locked(self, event: str, data: dict, persistent: bool) -> None:
-        if persistent:
-            self._event_buffer.append((event, data))
-            self._persistent_count += 1
+    def _number_locked(self, event: str, data: _JsonReady, log: deque) -> None:
+        """이벤트에 다음 번호를 주고 ``log`` 에 남긴다 — 팬아웃과 같은 락 안이라 번호·기록·보낸 순서가 하나다."""
+        self._seq += 1
+        data.seq = self._seq
+        if len(log) == log.maxlen:
+            self._gone = max(self._gone, log[0][1].seq)
+        log.append((event, data))
+
+    def _fan_out_locked(self, event: str, data: dict) -> None:
         for conn in self._connections:
             if not conn.closed.is_set():
                 conn.queue.put((event, data))
 
-    def publish(self, event: str, data: _JsonReady, *, persistent: bool) -> None:
+    def publish(
+        self, event: str, data: _JsonReady, *, persistent: bool, passing: bool = False
+    ) -> None:
         """``(event, data)`` 를 열린 연결 전부의 큐에 넣고, ``persistent`` 면 재생
-        버퍼에도 쌓는다. ``data`` 는 호출자가 모양을 다 만들고 직렬화까지 한 것."""
+        버퍼에, 아니면 이어받기 기록에 쌓는다. ``data`` 는 호출자가 모양을 다 만들고
+        직렬화까지 한 것. ``passing`` — 다음 값이 덮는 진행 틱: 번호도 기록도 없다."""
         with self._lock:
-            self._publish_locked(event, data, persistent)
+            if persistent:
+                self._number_locked(event, data, self._event_buffer)
+                self._persistent_count += 1
+            elif not passing:
+                self._number_locked(event, data, self._catch_up)
+            self._fan_out_locked(event, data)
 
     def drop_buffered(self, predicate: Callable[[str, dict], bool]) -> int:
         """재생 버퍼에서 ``predicate(event, data)`` 가 참인 항목을 빼고 그 수를
@@ -195,7 +243,7 @@ class EventHub:
                 "payload": payload,
                 "position": position,
             }
-            self._publish_locked(event, live, False)
+            self._fan_out_locked(event, live)
 
     def clear_sticky(self, name: str) -> None:
         """Drop a sticky slot so new connections no longer replay it — e.g.
@@ -222,7 +270,24 @@ class EventHub:
 
     # ─── 연결 ─────────────────────────────────────────────
 
-    def register(self, conn: WebConnection) -> list[tuple[str, dict]]:
+    def parse_cursor(self, raw: str | None) -> int | None:
+        """A client's last SSE id (``<stream_epoch>:<seq>``, or a bare ``<seq>``
+        for hand-driven use) → the number to resume after. ``None`` — no cursor
+        (a first connect). ``_CURSOR_FOREIGN`` — one that is not ours."""
+        text = (raw or "").strip()
+        if not text:
+            return None
+        epoch, colon, number = text.rpartition(":")
+        if colon and epoch != self.stream_epoch:
+            return _CURSOR_FOREIGN
+        try:
+            return max(int(number), _CURSOR_FOREIGN)
+        except ValueError:
+            return _CURSOR_FOREIGN
+
+    def register(
+        self, conn: WebConnection, *, after: int | None = None
+    ) -> list[tuple[str, dict]]:
         """Add ``conn`` as a subscriber. Every connection is equal — all may
         send input and queue messages (no controller/observer split).
 
@@ -231,17 +296,33 @@ class EventHub:
         roster "(you)" mark and queued-message ownership), then the usual
         replay. Caller yields the snapshot, then loops on ``conn.queue`` for
         live events.
+
+        ``after`` (`parse_cursor`) — the client reconnects and has everything up
+        to that number: the replay is the numbered events past it (persistent and
+        passing ones, in order) and ``identity`` says ``resumed``. When something
+        past it is gone, or the number was never given here, the client gets the
+        full replay instead, behind a ``replay_reset`` that tells it to drop what
+        it has. Sticky state, ``identity`` and ``viewers`` come on every path:
+        they are the values of now.
         """
         with self._lock:
             self._connections.append(conn)
 
-            snapshot = list(self._event_buffer)
-            # Bounded buffer: when older events have been dropped, tell the
-            # joining client HOW MANY are missing (rendered as a small notice
-            # card) — the windowed replay must not read as the full story.
-            omitted = self._persistent_count - len(snapshot)
-            if omitted > 0:
-                snapshot.insert(0, ("transcript_truncated", {"omitted": omitted}))
+            resumed = after is not None and self._gone <= after <= self._seq
+            if resumed:
+                logs = [
+                    [entry for entry in log if entry[1].seq > after]
+                    for log in (self._event_buffer, self._catch_up)
+                ]
+                snapshot = list(heapq.merge(*logs, key=lambda entry: entry[1].seq))
+            else:
+                snapshot = list(self._event_buffer)
+                # Bounded buffer: when older events have been dropped, tell the
+                # joining client HOW MANY are missing (rendered as a small notice
+                # card) — the windowed replay must not read as the full story.
+                omitted = self._persistent_count - len(snapshot)
+                if omitted > 0:
+                    snapshot.insert(0, ("transcript_truncated", {"omitted": omitted}))
             # Replay sticky state into the new connection's snapshot so a
             # late/refreshed/second-browser client sees the last value of each.
             # ``prepend`` slots (ready → top-bar, agent_roster → names) go ahead of the buffer;
@@ -256,6 +337,10 @@ class EventHub:
             identity = {"conn_id": conn.id}
             if self.epoch:
                 identity["epoch"] = self.epoch
+            if resumed:
+                identity["resumed"] = True
+            elif after is not None:
+                snapshot.insert(0, ("replay_reset", {"reason": "cursor unavailable"}))
             snapshot.insert(0, ("identity", identity))
             self._assign_nickname_locked(conn)
             # Live viewers: the JOINING conn learns the roster via its snapshot
@@ -269,7 +354,11 @@ class EventHub:
             # 스냅샷의 끝 (v10.8.1): 클라이언트는 여기까지 타임라인을 숨긴 채 재생하고
             # 한 번에 맨 아래로 점프한 뒤 보여 준다 — 열 때마다 카드가 쌓이며
             # 내려가는 스크롤이 보이지 않는다. 그 다음부터는 라이브 이벤트다.
-            snapshot.append(("snapshot_end", {"events": len(snapshot)}))
+            # 번호는 방이 준 마지막 것 — 여기까지 받은 사람의 커서다: 빈 방에 붙은 사람도 커서를 갖고, 새로 온 사람에게 오기
+            # 전의 지나간 이벤트가 이어받을 때 가지 않는다.
+            end = _JsonReady(events=len(snapshot))
+            end.seq = self._seq
+            snapshot.append(("snapshot_end", end))
         self._viewers_changed()  # 락 밖: 렌더러 콜백은 디스크 I/O 를 한다
         return snapshot
 
@@ -368,7 +457,9 @@ class EventHub:
         with self._lock:
             return self._nicknames.get(conn_id or "", "?")
 
-    def set_nickname(self, conn_id: str | None, name: str) -> bool:
+    def set_nickname(
+        self, conn_id: str | None, name: str, *, back_from: list | None = None
+    ) -> bool:
         """Let a viewer rename itself (the fun default is pre-filled in the
         UI, the user edits/confirms). Cleaned (``speaker_name``), trimmed and
         length-capped; empty rejected.
@@ -376,11 +467,23 @@ class EventHub:
 
         The name belongs to the person (F8): a connection with a ``viewer``
         renames every open connection of that viewer (two tabs, one name) and
-        the name remembered for it; one without renames just itself."""
+        the name remembered for it; one without renames just itself.
+
+        ``back_from`` — not a choice: a page that was cut off asks for the name
+        it had been *assigned*. It gets it only while no other open person holds
+        it, as in `_assign_nickname_locked`; a newcomer may have drawn it in the
+        meantime. The ids are the page's own earlier connections: one the server
+        has not yet seen close is not another person."""
         name = speaker_name(name or "").strip()[:24]
         if not conn_id or not name:
             return False
         with self._lock:
+            if back_from is not None:
+                held = {c.id: self._nicknames.get(c.id) for c in self._connections}
+                if held.pop(conn_id, None) is None or any(
+                    n == name and c not in back_from for c, n in held.items()
+                ):
+                    return False
             self._nicknames[conn_id] = name
             viewer = self._viewer_of_locked(conn_id)
             if viewer:

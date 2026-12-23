@@ -97,7 +97,7 @@ function _target(self) {
   self.addEventListener = function (name, f) { (self.on[name] = self.on[name] || []).push(f); };
   self.dispatchEvent = function (e) {
     let stopped = false;
-    const ev = { type: e.type, data: e.data, detail: e.detail, stopImmediatePropagation: function () { stopped = true; } };
+    const ev = { type: e.type, data: e.data, lastEventId: e.lastEventId || "", detail: e.detail, stopImmediatePropagation: function () { stopped = true; } };
     (self.on[e.type] || []).forEach(function (f) { if (!stopped) f(ev); });
   };
   return self;
@@ -107,10 +107,13 @@ globalThis.document = _target({
   createElement: function () { return _stubEl(); },
   body: _stubEl(),
 });
-// 하니스가 ``__sse.fire(name, data)`` 로 서버 이벤트를 흘린다. ``__sse.url`` 은 연 스트림의 주소.
+// 하니스가 ``__sse.fire(name, data, id)`` 로 서버 이벤트를 흘린다. ``__sse.url`` 은 연 스트림의 주소. ``id`` 는 브라우저처럼
+// 기억한다 — id 없이 온 이벤트의 ``lastEventId`` 는 마지막 것이다.
 globalThis.__sse = {
-  fire: function (name, data) {
-    this.source.dispatchEvent({ type: name, data: JSON.stringify(data) });
+  lastId: "",
+  fire: function (name, data, id) {
+    if (id) this.lastId = id;
+    this.source.dispatchEvent({ type: name, data: JSON.stringify(data), lastEventId: this.lastId });
   },
 };
 globalThis.EventSource = function (url) {
@@ -557,104 +560,80 @@ def test_there_are_six_lane_colours():
 
 
 class TestReattachedStream:
-    """끊겼다 다시 붙은 스트림(sse.js 의 문지기) — 병렬 방에서는 새 스냅샷 가운데 이미 받은 이벤트를 어느 리스너에도 넘기지
-    않는다. 직렬 방은 거르지 않는다."""
+    """끊겼다 다시 붙은 스트림(sse.js) — 서버가 이어 주었으면(`resumed`) 그대로 그리고, 처음부터 보냈으면 겹쳐 그리지 않고
+    페이지를 새로 연다. 어느 방이든 같다."""
 
-    _ROOM = ("worker_state", {"busy": True, "active_turns": 1, "ts": 0.5})
-
-    def _heard(self, *streams: list, epochs: tuple = ()) -> dict:
-        """접속마다 이벤트를 흘린다 — ``probe`` 리스너가 들은 ``n`` 들과 새로고침한 횟수. ``epochs`` 는 접속마다 서버의
-        표식(없으면 싣지 않는다 — 직렬 방)."""
-        ids = [{"conn_id": "c"} | ({"epoch": e} if e else {}) for e in epochs]
-        ids += [{"conn_id": "c"}] * (len(streams) - len(ids))
+    def _heard(self, *streams: list, answers: tuple = (200,)) -> dict:
+        """접속마다 ``(identity 의 값, [(번호, n), …])`` 를 흘린다 — ``probe`` 리스너가 들은 ``n`` 들, 새로고침한 횟수,
+        쓰던 글을 건네라는 신호의 수. ``answers`` 는 새로 열기 전에 묻는 말에 서버가 차례로 하는 답(0 = 답이 없다)."""
         body = (
+            "globalThis.setTimeout = (fn) => fn();\n"
+            f"const answers = {json.dumps(answers)};\n"
+            "globalThis.fetch = async (url) => {\n"
+            "  if (url !== 'api/health' || !answers.length) return new Promise(() => {});\n"
+            "  const status = answers.shift();\n"
+            "  if (!status) throw new TypeError('Failed to fetch');\n"
+            "  return { ok: status === 200 };\n"
+            "};\n"
             "const heard = [];\n"
-            "let reloads = 0;\n"
+            "let reloads = 0, reopens = 0, joined = 0;\n"
             "window.location.reload = () => { reloads += 1; };\n"
+            "document.addEventListener('agentcli:reopen', () => { reopens += 1; });\n"
+            "es.addEventListener('identity', () => { joined += 1; });\n"
             "es.addEventListener('probe', (e) => heard.push(JSON.parse(e.data).n));\n"
-            "es.addEventListener('probe_tick', (e) => heard.push(JSON.parse(e.data).n));\n"
-            f"for (const [id, events] of {json.dumps(list(zip(ids, streams)))}) {{\n"
-            "  globalThis.__sse.fire('identity', id);\n"
-            "  for (const [name, d] of events) globalThis.__sse.fire(name, d);\n"
+            f"for (const [identity, events] of {json.dumps(streams)}) {{\n"
+            "  globalThis.__sse.fire('identity', { conn_id: 'c', ...identity });\n"
+            "  for (const [id, n] of events) globalThis.__sse.fire('probe', { n }, id);\n"
             "}\n"
-            "process.stdout.write(JSON.stringify({ heard, reloads }));\n"
+            "await new Promise((done) => setImmediate(done));\n"
+            "process.stdout.write(JSON.stringify({ heard, reloads, reopens, joined }));\n"
         )
         return json.loads(
             _run_node_harness(_harness_import("sse", "es") + body, dom_stub=True)
         )
 
-    @staticmethod
-    def _probe(n: int, ts: float | None = None) -> tuple:
-        return ("probe", {"n": n} if ts is None else {"n": n, "ts": ts})
-
-    def test_known_events_are_dropped_and_missed_ones_are_drawn(self):
-        p, end = self._probe, ("snapshot_end", {})
+    def test_a_resumed_stream_is_drawn_on(self):
         out = self._heard(
-            [p(1, 1.0), self._ROOM, end, p(2, 2.0), p(3, 2.0)],
-            # 끊긴 사이에 4 — 스티키(5 — 서버 시각 없음)는 지금 상태라 늘 온다
-            [
-                p(1, 1.0),
-                p(2, 2.0),
-                p(3, 2.0),
-                p(4, 3.0),
-                p(5),
-                self._ROOM,
-                end,
-                p(6, 9),
-            ],
-            [p(4, 3.0), p(5), self._ROOM, end],
+            [{}, [("a:1", 1), ("a:2", 2)]],
+            [{"resumed": True}, [("a:3", 3)]],
+            [{"resumed": True}, []],
         )
-        assert out == {"heard": [1, 2, 3, 4, 5, 6, 5], "reloads": 0}
+        assert out == {"heard": [1, 2, 3], "reloads": 0, "reopens": 0, "joined": 3}
 
-    def test_equal_looking_live_events_are_all_drawn(self):
-        """이름·시각·길이가 같은 이벤트 둘 — 거르는 것은 다시 붙은 스냅샷뿐이다."""
-        p = self._probe
-        out = self._heard(
-            [p(1, 1.0), p(1, 1.0), self._ROOM, ("snapshot_end", {}), p(1, 1.0)]
+    @pytest.mark.parametrize("identity", [{}, {"epoch": "b"}])
+    def test_a_stream_that_starts_over_reopens_the_page(self, identity):
+        """다시 뜬 서버·밀려난 기록·번호를 떼는 프록시 — 옛 화면에는 하나도 그리지 않는다."""
+        out = self._heard([{}, [("a:1", 1)]], [identity, [("b:1", 1), ("b:2", 2)]])
+        assert out == {"heard": [1], "reloads": 1, "reopens": 1, "joined": 1}
+
+    def test_the_page_needs_no_number_to_know(self):
+        """사이의 프록시가 번호를 떼었다 — 받은 번호가 하나도 없어도 그린 것은 있다."""
+        out = self._heard([{}, [("", 5)]], [{}, [("", 5), ("", 6)]])
+        assert out == {"heard": [5], "reloads": 1, "reopens": 1, "joined": 1}
+
+    @pytest.mark.parametrize("down", [(), (0,), (502,), (0, 502, 0)])
+    def test_the_page_opens_only_when_the_server_answers(self, down):
+        """내려가 있는 동안(답이 없거나, 사이의 프록시가 502 로 답한다)은 다시 묻는다 — 열면 오류 화면으로 가서 돌아오지 못한다."""
+        cut = [[{}, [("a:1", 1)]], [{}, [("b:1", 1)]]]
+        out = self._heard(*cut, answers=(*down, 200))
+        assert out == {"heard": [1], "reloads": 1, "reopens": 1, "joined": 1}
+        out = self._heard(*cut, answers=down)  # 아직 내려가 있다
+        assert out == {"heard": [1], "reloads": 0, "reopens": 0, "joined": 1}
+
+    @pytest.mark.parametrize(("age", "left"), [(0, 10_000), (3_200, 6_800)])
+    def test_a_young_page_waits_before_it_reopens(self, age, left):
+        """열린 지 10 초가 되어야 스스로 새로 연다 — 잇달아 끊겨도 맴돌지 않는다. 기다리는 동안 옛 화면에는 그리지 않는다."""
+        body = (
+            "const heard = [], waited = [];\n"
+            f"performance.now = () => {age};\n"
+            "globalThis.setTimeout = (_fn, ms) => { waited.push(ms); };\n"
+            "es.addEventListener('probe', () => heard.push(1));\n"
+            "for (const conn_id of ['c', 'd', 'e']) globalThis.__sse.fire('identity', { conn_id });\n"
+            "globalThis.__sse.fire('probe', {}, 'b:1');\n"
+            "process.stdout.write(JSON.stringify({ heard, waited }));\n"
         )
-        assert out["heard"] == [1, 1, 1]
-
-    def test_a_snapshot_it_cannot_join_reloads_the_page(self):
-        """아는 이벤트가 하나도 없다 — 끊긴 사이 버퍼가 다 밀렸다. 이어 붙이지 않고 새로 연다."""
-        p, end = self._probe, ("snapshot_end", {})
-        first = [p(1, 1.0), self._ROOM, end]
-        assert self._heard(first, [p(8, 8.0), p(9, 9.0), end])["reloads"] == 1
-        assert (
-            self._heard(first, [p(5), end])["reloads"] == 0
-        )  # 스티키뿐 — 새 것이 없다
-        # 그린 것이 아직 없었다 — 잃을 것도 겹칠 것도 없으니 그대로 이어 그린다
-        nothing = [("worker_state", {"busy": False, "active_turns": 0}), end]
-        out = self._heard(nothing, [p(8, 8.0), end])
-        assert out == {"heard": [8], "reloads": 0}
-        assert self._heard([p(8, 8.0), self._ROOM, end])["reloads"] == 0  # 처음 연 것
-
-    def test_another_server_process_reloads_the_page(self):
-        """재생된 것이 다 아는 이벤트여도 표식이 다르면 다른 프로세스다 — 직렬로 다시 떴거나, 직렬이다가 병렬로 뜬 것도."""
-        known = [self._probe(1, 1.0), self._ROOM, ("snapshot_end", {})]
-        serial = [("worker_state", {"busy": False, "ts": 0.5}), ("snapshot_end", {})]
-        for streams, epochs, reloads in (
-            ((known, known), ("a", "a"), 0),
-            ((known, known), ("a", "b"), 1),
-            ((known, serial), ("a", ""), 1),
-            ((serial, known), ("", "a"), 1),
-            ((serial, serial), ("", ""), 0),
-        ):
-            assert self._heard(*streams, epochs=epochs)["reloads"] == reloads
-        # 다른 프로세스의 스냅샷은 옛 화면에 하나도 그리지 않는다
-        news = [self._probe(2, 2.0), self._ROOM, ("snapshot_end", {})]
-        assert self._heard(known, news, epochs=("a", "b"))["heard"] == [1]
-
-    def test_ticks_are_never_remembered(self):
-        """진행 틱은 재생되지 않는다 — 적지 않는다(탭을 오래 열어 두면 끝없이 는다). 다시 온 것은 새 것이다."""
-        tick = ("probe_tick", {"n": 7, "ts": 1.0})
-        out = self._heard([self._ROOM, tick, ("snapshot_end", {})], [tick])
-        assert out["heard"] == [7, 7]
-
-    def test_a_serial_room_draws_every_snapshot(self):
-        p, serial = self._probe, ("worker_state", {"busy": False, "ts": 0.5})
-        first = [p(1, 1.0), serial, ("snapshot_end", {})]
-        out = self._heard(first, first, [p(8, 8.0), ("snapshot_end", {})])
-        assert out == {"heard": [1, 1, 8], "reloads": 0}
+        out = _run_node_harness(_harness_import("sse", "es") + body, dom_stub=True)
+        assert json.loads(out) == {"heard": [], "waited": [left]}
 
     def test_the_stream_names_the_browser(self):
         out = _run_node_harness(

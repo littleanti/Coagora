@@ -553,11 +553,14 @@ class TestWaitingForATurn:
 
 
 def _come_back_to_a_new_page(room, page, turn) -> None:
-    """끊긴 사이 버퍼가 다 밀려났다 — 이어 붙일 수 없어 페이지가 스스로 새로 열린다."""
+    """끊긴 사이의 것이 버퍼에서 밀려났다 — 이어 붙일 수 없어 페이지가 스스로 새로 열린다."""
     page.context.set_offline(True)
     _drop_streams(room)
     page.locator("#conn-status.down").wait_for()
-    room.renderer.hub._event_buffer.clear()
+    hub = room.renderer.hub
+    turn.do(lambda r: r.final("lost while away", 1))
+    hub._event_buffer.clear()
+    hub._gone = hub._seq
     turn.do(lambda r: r.final("said while away", 1))
     with page.expect_navigation():
         page.context.set_offline(False)

@@ -306,7 +306,7 @@ agent_cli/
 │   ├── base.py              `Renderer` 기본 인터페이스
 │   ├── minimal.py           `MinimalRenderer` — 상자 없는 들여쓰기 터미널 렌더러
 │   ├── web.py               `WebRenderer` — 렌더러 이벤트를 SSE 로
-│   └── web_hub.py           `EventHub` — SSE 구독자·재접속 재생 버퍼·스티키·뷰어 별명·접속 뒤의 사람(viewer id)
+│   └── web_hub.py           `EventHub` — SSE 구독자·이벤트 번호·재생 버퍼와 이어받기 기록·스티키·뷰어 별명·접속 뒤의 사람(viewer id)
 └── web/                     `agent-cli web` 서버와 정적 UI (선택 의존성)
     ├── __init__.py          패키지 표식(docstring)
     ├── server.py            FastAPI 앱 `create_app` 과 `WebServer`(렌더러·워커 스레드·API 상태)
@@ -327,7 +327,7 @@ agent_cli/
             ├── markdown.js      HTML 이스케이프·최소 마크다운·diff 색칠·`mediaUrl`·`humanSize` (순수 모듈)
             ├── scroll.js        따라가기 — 자동 스크롤·새 줄 점프 버튼
             ├── viewer.js        이 브라우저의 사람 id `viewerId` 와 localStorage 의 안전한 읽기·쓰기
-            ├── sse.js           `EventSource` 하나(`es`)와 연결 상태, 다시 붙은 스트림에서 아는 이벤트 거르기(병렬 방), 클립보드 helper
+            ├── sse.js           `EventSource` 하나(`es`)와 연결 상태, 이어받지 못한 스트림이면 페이지 새로 열기, 클립보드 helper
             ├── copy.js          카드·타임라인 마크다운 복사
             ├── attach.js        📎 매체 첨부(버튼·붙여넣기·끌어놓기)·업로드 칩·종류별 능력(`mediaSupport`)
             ├── send.js          보내기 한 번(`sendOnce` — 응답·오류·상한, 사유 읽기)
@@ -1372,6 +1372,20 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
 - 서버: FastAPI 앱 `web/server.py::create_app` 이 `WebServer`(렌더러·워커 스레드·API 상태)를 감싼다. 엔드포인트 목록은 그 파일 머리에 있다.
 - 렌더러와 허브: 이벤트 모양·스코프·재생·status.json 은 `WebRenderer`(`render/web.py`), 연결·재생 버퍼·스티키·뷰어 별명은 `EventHub`(`render/web_hub.py`).
   렌더러의 `_emit` 이 이벤트 하나를 한 번 직렬화해 `hub.publish` 에 넘기면, 허브가 재생 버퍼와 열린 연결 전부의 큐에 넣는다.
+- 이어받기: 허브는 이벤트에 번호(`seq`)를 팬아웃과 같은 락 안에서 준다 — 여러 턴이 동시에 내도 보낸 순서·기록의 순서·번호의 순서가 하나다.
+  서버가 SSE `id` 로 `<stream_epoch>:<seq>` 를 싣고(`stream_epoch` 는 허브마다 새로 만든다), 끊긴 클라이언트가 돌려준 것(`Last-Event-ID`,
+  없으면 `?after=`)을 `EventHub.parse_cursor` 가 읽어 `register(conn, after=)` 가 그 뒤의 것만 보낸다. 번호 받는 이벤트는 두 기록에 나뉘어
+  남는다: 영속 이벤트는 재생 버퍼(새로 온 사람도 받는다), 지나가는 이벤트(`compaction`·`status`·`agent_cleared`·띠를 걷으라는 신호 …)는
+  이어받기 기록(`_catch_up` — 이어받는 사람만 받는다). 둘 다 길이가 묶여 있고 이어받을 때 번호로 합친다. 진행 틱(`_emit(passing=True)`)과
+  스티키의 라이브 송출에는 번호가 없다 — 다음 값이 덮고, 스티키는 붙을 때마다 지금 값이 간다. 스냅샷을 닫는 `snapshot_end` 는 붙은 때의
+  방의 마지막 번호를 싣는다: 번호 있는 이벤트가 없던 방에 붙은 화면도 커서를 갖고, 늦게 온 화면이 끊겨도 오기 전의 지나간 이벤트는 가지 않는다.
+- 이어 줄 수 없으면 — 커서 뒤의 것이 기록에서 밀려났거나(`_gone`), 준 적 없는 번호이거나, 다른 프로세스의 것이면 — `identity` 다음에
+  `replay_reset` 을 보내고 처음부터 재생한다. 이어 준 `identity` 만 `resumed` 를 싣는다. 화면(`sse.js`)은 두 번째 `identity` 부터 `resumed` 가
+  없으면 스트림을 닫고 페이지를 새로 연다 — 번호를 떼는 프록시 뒤에서도 겹쳐 그리지 않는다. 열린 지 10초가 안 된 페이지는 그때까지 기다려
+  맴돌지 않고, 서버가 답할 때(`/api/health`)만 연다(그 앞의 `agentcli:reopen` 에 `input.js` 가 쓰던 글과 그 글을 받을 창을 `sessionStorage` 로 건넨다).
+- 다시 붙은 화면에서 접속 id 는 새것이다. 직렬 방의 이름은 접속의 것이라 `roster.js` 가 쓰던 이름을 되보낸다. 고른 이름은 그대로 달고, 뽑아
+  준 이름은 이 페이지의 앞선 접속들(`back_from`)과 함께 보내 `EventHub.set_nickname` 이 락 안에서 가린다 — 열려 있는 다른 사람이 쓰고 있으면
+  새 이름이 남는다. 이어받는 동안의 말풍선은 스냅샷 뒤에 오는 대기열과 맞춰 떠난 줄의 영수증을 정한다.
 - 읽은 값을 내는 일은 읽기와 내기가 한 걸음이다: 다른 곳의 상태를 떠서 스티키·status.json 으로 내는 함수 — 명단(`AgentRegistry._notify_roster`), 대기열(`WebServer.broadcast_queue`), 작업(`JobRegistry._changed`), 노브(`WebServer.broadcast_knobs`), status.json(`WebRenderer._publish_status`), 입력창 상태(`WebRenderer.worker_busy`·`worker_idle`·
 `turn_counts` — `_worker_state_step`), 📋 띠(`WebRenderer.open_items`·`close_open_items` — `_open_items_step`) — 는 여러 스레드가 부르므로 각자 그 일만 하는 락 하나로 뜨기와 내기를 묶는다. 묶지 않으면 먼저 뜬 값이 나중에 나가 새 값을 덮는다. 그 락은 그 걸음에만 쓴다(레지스트리의 `_cv`·작업 표의 락·렌더러의 `_lock` 을 쥔 채 렌더러를 부르지 않는다).
 - 관문: 순수 ASGI `_AuthMiddleware` 하나가 요청 출처(`_origin_refusal` — `Host` 이름·`Origin`, 403)를 먼저, 인증(401)을 그다음에 본다. 엔드포인트에는 둘 다 없다.
@@ -1387,7 +1401,7 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
   사람의 탭이 이미 열려 있으면 그 이름 그대로다. 고른 별명은 겹칠 수 있다. 별명은 viewer 가 있으면 사람의 것이라 `set_nickname` 이 그
   사람의 열린 접속 모두를 바꾼다(없으면 접속마다).
   모델이 읽는 작성자는 `person_name`(모르면 `?`), 화면의 이름표는 `person_label`(이름 없는 viewer 는 그 id)이다. 대기열 취소의 소유권은
-  사람이 아니라 말을 넣은 접속이다(`MainInput.cancel`). 사람 id 의 형식과 예약어(`system`·주소·항목 id 꼴)는
+  사람이 아니라 말을 넣은 접속이다(`MainInput.cancel`) — `roster.js` 는 제 접속 id 를 끊긴 것까지 기억해 그 말에 적힌 id 로 묻는다. 사람 id 의 형식과 예약어(`system`·주소·항목 id 꼴)는
   `main_input.person_id_refusal` 하나가 판정한다 — `/api/stream` 의 viewer 와 `/api/input` 본문의 `conn_id`·`viewer`(확인 명령보다 먼저).
 - 병렬 턴: `web --concurrency-contract parallel` 이 `SessionSpec.parallel_turns` 를 `--max-concurrent-turns` 로 세우고(`main._parallel_turns`),
   `--lock-scope` 를 주지 않았으면 `conflict` 로 연다. 말의 주인(턴의 소유자, 그 사람의 일의 주인 `main:<사람>`)은 위의 사람이다
@@ -1416,10 +1430,7 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
 - 사람의 id(viewer)는 브라우저가 만들어(`viewer.js`) 스트림·입력·정지에 싣는 주장이다 — 서버는 모양만 본다(`person_id_refusal`). 신뢰된 방의
   모델이고 보안 경계가 아니다.
 - 화면(`turns.js`)은 `worker_state` 에 턴의 수가 있을 때만 산다. 목록의 출처는 `GET /api/turns` 하나이고, 턴이 열리고 닫힐 때·수나 이름이
-  바뀔 때·정지가 눌릴 때·다시 붙을 때 가져온다(한 번에 하나). 다시 붙은 스트림의 스냅샷에서 이미 그린 이벤트는 `sse.js` 가 걸러 낸다 —
-  이름·서버 시각·길이로 알아본다. 이어 붙일 수 없으면 — 서버가 다시 떴거나(`identity` 의 `epoch` — 병렬 방의 서버가 프로세스마다 만드는
-  `EventHub.epoch` — 이 바뀌었다) 아는 것이 하나도 없으면(버퍼가 다 밀렸다) — 페이지를 새로 연다(그 앞의 `agentcli:reopen` 에 `input.js` 가 쓰던 글과 그
-  글을 받을 창을 `sessionStorage` 로 건넨다).
+  바뀔 때·정지가 눌릴 때·다시 붙을 때 가져온다(한 번에 하나).
 - 레코드보다 먼저 그리는 카드의 서수: 카드가 가리킬 레코드는 `ContextManager.card_ordinal()` 이 정한다 — 턴 구간 밖(직렬)은
   `next_ordinal`, 병렬 턴 안은 그 사이 다른 턴이 기록할 수 있어 None 이고 렌더러에 그 턴의 레코드를 기다린다고 알린다
   (`card_awaits_record(턴)` — 다음 카드 이벤트가 `hidx` 대신 열쇠 `card` 를 싣는다). 그 턴의 칸이 다음 레코드를 붙이면 `add` 가

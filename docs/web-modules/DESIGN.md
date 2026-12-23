@@ -303,8 +303,8 @@ boot dom state markdown scroll sse copy attach ledger stuck | progress thumbs ca
 
 - 분할 당시 같은 대상·같은 이벤트에 여러 모듈이 리스너를 거는 곳이 없었다. SSE 이벤트 종류마다 등록은
   한 모듈 한 번이었다. 지금은 같은 이벤트를 여러 모듈이 듣는다(`turns`·`progress`·`changes` 의 `scope_end` 등) — 저마다 자기
-  화면만 고쳐 차례에 기대지 않는다. 예외는 `sse.js` 의 문지기(다시 붙은 스트림의 아는 이벤트를 거른다)로, `es.addEventListener` 가
-  이름마다 맨 앞에 건다. (v10.119.0 의 `open_items` 는 ledger, `document` 의 `agentcli:jump` 는 channels,
+  화면만 고쳐 차례에 기대지 않는다. 예외는 `sse.js` 의 `identity`(이어받지 못한 스트림이면 멎고 페이지를 새로 연다)로, `es` 를 만든
+  모듈이라 맨 앞에 선다. (v10.119.0 의 `open_items` 는 ledger, `document` 의 `agentcli:jump` 는 channels,
   v10.120.0 의 `stuck` 은 stuck 하나씩이다. 잎이 순환 안 함수를 부를 일은 이벤트로 넘긴다 — 잎이 순환 모듈을 import 하면 잎이
   순환에 들어가고, app.js 순서상 channels 보다 앞이라 진입점이 바뀐다.)
 - `scroll.js` 의 `MutationObserver`(#messages)는 잎이라 channels 의 IIFE 가 #messages 를

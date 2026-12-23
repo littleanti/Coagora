@@ -87,7 +87,7 @@ class TestWebRenderer:
 
         r = WebRenderer()
         events = []
-        r._emit = lambda ev, d, persistent=False: events.append((ev, d))
+        r._emit = lambda ev, d, persistent=False, passing=False: events.append((ev, d))
         r.thinking_chunk("x" * 400)  # 첫 델타 → 즉시 1회
         r.thinking_chunk("x" * 400)  # 0.5s 내 → 스로틀
         assert len(events) == 1
@@ -239,7 +239,7 @@ class TestToolCallChannel:
 
         r = WebRenderer()
         events = []
-        r._emit = lambda ev, d, persistent=False: events.append((ev, d))
+        r._emit = lambda ev, d, persistent=False, passing=False: events.append((ev, d))
         r.tool_call_chunk("x" * 400)
         assert events == [("tool_tick", {"tokens": 100})]
         r.stream_end()

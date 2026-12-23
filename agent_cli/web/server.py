@@ -3,7 +3,8 @@
 Endpoints (not exhaustive — see the route decorators):
   - ``GET  /api/health`` — liveness probe (no auth)
   - ``GET  /api/stream`` — SSE event stream (auth via ``token`` query); ``?viewer=<id>`` (F8) — the browser's
-    own id, the person behind the connection (``person_id_refusal`` rules; invalid → 400; parallel rooms only)
+    own id, the person behind the connection (``person_id_refusal`` rules; invalid → 400; parallel rooms only);
+    ``Last-Event-ID`` or ``?after=<id>`` (F10) — the last SSE id received, to get only what came after it
   - ``POST /api/input``  — submit a chat message (``media: [path]`` — workspace images, v10.60.0);
     a confirmation command (``/approve|/allow|/deny <c-N>``) is answered here, not queued (6d);
     ``viewer`` (F8, optional) — the sender's person id, same rules as the stream's
@@ -449,7 +450,7 @@ class WebServer:
             # ``--concurrency-contract parallel`` (F8): 방은 처음부터 턴의 방이다 — 펌프의 `TurnRegistry` 가 서기 전에
             # 붙은 스트림도 `parallel_turns` 로 판정된다(`viewer_in_effect`)
             self.main_input.post.use_turns(MAIN)
-            self.renderer.hub.epoch = secrets.token_hex(8)
+            self.renderer.hub.epoch = self.renderer.hub.stream_epoch
         # Stop handle for the in-flight chat turn. The worker registers a
         # fresh ``threading.Event`` per message and passes it to
         # ``run_loop(stop_event=…)``; ``/api/stop`` sets it so the loop
@@ -785,29 +786,43 @@ class WebServer:
 
     # ─── Stream lifecycle ────────────────────────────────────
 
-    async def stream_events(self, conn: WebConnection):
+    def _sse_item(self, event: str, data: dict) -> dict:
+        """One SSE frame. ``_emit`` payloads carry a pre-serialized ``json_str``
+        (dumped once at the fan-out point); per-connection synthetics (identity /
+        sticky / viewers) are plain dicts — dumped here (a handful per connect,
+        vs. the whole buffer per reconnect before).
+
+        A numbered event goes out with an SSE ``id``: a browser remembers the
+        last one and sends it back as ``Last-Event-ID`` when it reconnects."""
+        payload = getattr(data, "json_str", None)
+        if payload is None:
+            payload = json.dumps(data, ensure_ascii=False)
+        item = {"event": event, "data": payload}
+        seq = getattr(data, "seq", None)
+        if seq is not None:
+            item["id"] = f"{self.renderer.hub.stream_epoch}:{seq}"
+        return item
+
+    async def stream_events(self, conn: WebConnection, *, cursor: str | None = None):
         """Async generator feeding the SSE response.
 
         Yields the persistent buffer snapshot first (replay) then loops
         on the connection's queue for live events. Heartbeat comments
         keep proxies from closing the connection during idle periods.
 
+        ``cursor`` — the last SSE id the client received: the replay is only
+        what it missed (`EventHub.register`).
+
         The ``__close__`` sentinel — pushed by
         ``EventHub.unregister`` when the renderer side
         drops this connection — ends the loop promptly without waiting
         for the keep-alive timer.
         """
-        snapshot = self.renderer.hub.register(conn)
+        hub = self.renderer.hub
+        snapshot = hub.register(conn, after=hub.parse_cursor(cursor))
         try:  # from here on: a client may leave in the middle of the snapshot
             for event, data in snapshot:
-                # ``_emit`` payloads carry a pre-serialized ``json_str`` (dumped
-                # once at the fan-out point); per-connection synthetics (identity /
-                # sticky / viewers) are plain dicts — dump those here (a handful
-                # per connect, vs. the whole buffer per reconnect before).
-                payload = getattr(data, "json_str", None)
-                if payload is None:
-                    payload = json.dumps(data, ensure_ascii=False)
-                yield {"event": event, "data": payload}
+                yield self._sse_item(event, data)
 
             loop = asyncio.get_event_loop()
             while not conn.closed.is_set():
@@ -827,12 +842,9 @@ class WebServer:
                     # Sentinel from unregister — leave the loop without
                     # serialising to the client.
                     break
-                payload = getattr(data, "json_str", None)
-                if payload is None:
-                    payload = json.dumps(data, ensure_ascii=False)
-                yield {"event": event, "data": payload}
+                yield self._sse_item(event, data)
         finally:
-            self.renderer.hub.unregister(conn)
+            hub.unregister(conn)
 
 
 # Sentinel + helper for SSE queue polling. Using a custom timeout
@@ -1861,7 +1873,7 @@ def create_app(server: WebServer) -> FastAPI:
         return {"undone": undone, **await _in_executor(_changes_payload, store)}
 
     @app.get("/api/stream")
-    async def stream(viewer: str = ""):
+    async def stream(request: Request, viewer: str = "", after: str = ""):
         """SSE event stream. Token-authenticated; multi-viewer (all equal).
 
         ``viewer`` (F8, optional): the browser's own id (the client keeps it
@@ -1869,11 +1881,17 @@ def create_app(server: WebServer) -> FastAPI:
         or a second tab is the same person (their turn, their work). It must
         pass `person_id_refusal` (format, length, no reserved name) → else 400,
         and it takes effect only in a parallel room (`viewer_in_effect`).
-        Without it the connection is its own person, as before."""
+        Without it the connection is its own person, as before.
+
+        A client that reconnects gets only what it missed (F10): a browser
+        sends its last SSE id back in ``Last-Event-ID`` by itself; ``?after=``
+        is the same for a client that cannot set the header (the header wins).
+        An id that cannot be continued → ``replay_reset`` and the full replay."""
         conn = WebConnection(
             id=secrets.token_hex(8), viewer=server.viewer_in_effect(viewer)
         )
-        return EventSourceResponse(server.stream_events(conn))
+        cursor = request.headers.get("last-event-id") or after
+        return EventSourceResponse(server.stream_events(conn, cursor=cursor))
 
     @app.post("/api/agent/{key}/input")
     async def agent_input(key: str, request: Request):
@@ -2048,9 +2066,18 @@ def create_app(server: WebServer) -> FastAPI:
     @app.post("/api/nickname")
     async def set_nickname(request: Request):
         """Set the caller's display nickname. Body: ``{conn_id, name}``. The
-        UI pre-fills the assigned fun default; the user edits/confirms."""
+        UI pre-fills the assigned fun default; the user edits/confirms.
+
+        ``back_from`` (optional, F10): a page that was cut off asks for the name
+        it had been assigned — the ids of its earlier connections. ``ok: false``
+        when someone else holds the name now (`EventHub.set_nickname`)."""
         body = await _json_object(request)
-        ok = server.renderer.hub.set_nickname(body.get("conn_id"), body.get("name", ""))
+        back_from = body.get("back_from")
+        ok = server.renderer.hub.set_nickname(
+            body.get("conn_id"),
+            body.get("name", ""),
+            back_from=back_from if isinstance(back_from, list) else None,
+        )
         return JSONResponse({"ok": ok})
 
     @app.post("/api/jobs/stop")

@@ -585,7 +585,7 @@ window.__ctxFrames = frames; // 브라우저 테스트가 읽는다
 // Inline context-compaction marker. `start` drops a "압축 중…" system line;
 // `done`/`warning` update that same line in place (tracked per scope so a
 // delegate subagent's compaction updates its own line, not main's). The
-// marker is transient — not replayed on reconnect (see WebRenderer).
+// marker is transient — a newcomer's replay has none (see WebRenderer).
 const compactionLines = {};
 export function renderCompaction(d) {
   const scope = d.task_id || "main";
@@ -601,7 +601,7 @@ export function renderCompaction(d) {
     return;
   }
   // done / warning: update the pending line, or append a fresh one if the
-  // start event was missed (reconnect mid-compaction).
+  // start event was missed (joined mid-compaction).
   if (!line) {
     line = el("div", ["card", "card-sys"]);
     line.appendChild(el("span", ["sys-icon"], "⊙"));
