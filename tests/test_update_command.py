@@ -11,6 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 import agent_cli
@@ -21,21 +22,53 @@ runner = CliRunner()
 
 
 def test_parse_version_ordering():
-    assert _parse_version("v2.0.0") == (2, 0, 0)
-    assert _parse_version("2.1.0-dev") == (2, 1, 0)  # pre-release suffix dropped
+    assert _parse_version("v2.3.1") == ((2, 3, 1), ())
+    assert _parse_version("2.1.5-dev") == _parse_version("2.1.5")  # suffix dropped
     assert _parse_version("v2.0.0") < _parse_version("v2.1.0")
     assert _parse_version("v10.0.0") > _parse_version("v9.9.9")  # numeric, not lexical
-    assert _parse_version("garbage") == (0,)  # never crashes
+    assert _parse_version("v10.190") == _parse_version("10.190.0")  # PEP 440 padding
+    assert _parse_version("v10.190") < _parse_version("10.190.1")
 
 
 def test_parse_version_orders_the_fork_label():
     """PEP 440 local 라벨 ``+pt.N`` — 같은 upstream 판 안에서는 포크 번호로,
     upstream 판이 다르면 upstream 판으로 줄 세운다."""
-    assert _parse_version("v10.189.0+pt.2") == (10, 189, 0, 2)
-    assert _parse_version("10.189.0+pt.2") > _parse_version("10.189.0+pt.1")
+    assert _parse_version("v10.189.2+pt.2") == ((10, 189, 2), (2,))
+    assert _parse_version("10.189.0+pt.10") > _parse_version("10.189.0+pt.9")
+    assert _parse_version("10.189.0+pt.100") > _parse_version("10.189.0+pt.99")
     assert _parse_version("10.189.0+pt.1") > _parse_version("10.189.0")
+    assert _parse_version("10.189.0+pt.0") > _parse_version("10.189.0")
     assert _parse_version("10.190.0+pt.1") > _parse_version("10.189.0+pt.9")
     assert _parse_version("10.190.0") > _parse_version("10.189.0+pt.9")
+
+
+@pytest.mark.parametrize(
+    "label", ["hotfix.99", "99", "build.99", "x.pt.99", "pt99", "pt.", "pt", "pt.99b"]
+)
+def test_only_the_fork_label_makes_a_later_build(label):
+    """``pt.N`` 이 아닌 local 라벨의 숫자는 버전이 아니다 — 라벨이 없는 것과 같다."""
+    assert _parse_version(f"10.189.0+{label}") == _parse_version("10.189.0")
+    assert _parse_version(f"10.189.0+{label}") < _parse_version("10.189.0+pt.1")
+
+
+def test_what_follows_the_fork_number_is_ignored():
+    """손질한 빌드(``+pt.5.dirty``)는 그 번호의 빌드다 — 더 낮은 번호가 업데이트로 보이지 않는다."""
+    assert _parse_version("10.189.0+pt.5.dirty") == _parse_version("10.189.0+pt.5")
+    assert _parse_version("10.189.0+pt.5.99") < _parse_version("10.189.0+pt.6")
+
+
+def test_local_numbers_never_compare_with_public_ones():
+    """구성 요소 수가 달라도 — 라벨의 숫자가 upstream 자리에 끼지 않는다."""
+    assert _parse_version("10.189+pt.5") < _parse_version("10.189.0+pt.26")
+    assert _parse_version("10.189.0.1") > _parse_version("10.189.0+pt.26")
+
+
+@pytest.mark.parametrize(
+    "tag",
+    ["", "v", "+", "garbage", "+pt.", "..", "v10..1", "1+pt." + "9" * 5000],
+)
+def test_malformed_tags_never_crash(tag):
+    assert _parse_version(tag) < _parse_version("10.189.0+pt.1")
 
 
 def test_release_repo_follows_the_build():
@@ -110,6 +143,25 @@ def test_fork_build_is_not_overwritten_by_an_older_fork_tag(monkeypatch):
     monkeypatch.setattr(subprocess, "run", _fake_gh("v10.189.0+pt.1"))
     res = runner.invoke(app, ["update", "--check"])
     assert res.exit_code == 0
+    assert "up to date" in res.output.lower()
+
+
+@pytest.mark.parametrize(
+    "current, latest",
+    [
+        ("10.189.0+pt.26", "v10.189.0+hotfix.99"),
+        ("10.189.0+pt.26", "v10.189+pt.5"),
+        ("10.189.0+pt.26.dirty", "v10.189.0+pt.3"),
+        ("10.189.0", "v10.189.0+build.5"),
+        ("10.189.0+pt.26", "v10.189.0+pt." + "9" * 5000),
+    ],
+)
+def test_no_update_is_offered_in_the_wrong_direction(monkeypatch, current, latest):
+    monkeypatch.setattr(agent_cli, "__version__", current)
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/gh")
+    monkeypatch.setattr(subprocess, "run", _fake_gh(latest))
+    res = runner.invoke(app, ["update", "--check"])
+    assert res.exit_code == 0, res.output
     assert "up to date" in res.output.lower()
 
 

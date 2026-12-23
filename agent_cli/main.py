@@ -2206,12 +2206,15 @@ def _release_repo(version: str) -> str:
     return _FORK_GH_REPO if _FORK_LABEL in version else _GH_REPO
 
 
-def _parse_version(v: str) -> tuple:
-    """`v2.3.1` / `2.3.1-dev` / `10.189.0+pt.2` → comparable int tuple
-    (pre-release suffix dropped). The local label's numbers follow the public
-    ones, so `X.Y.Z+pt.2` > `X.Y.Z+pt.1` > `X.Y.Z` (PEP 440 order) and a later
-    public `X.Y.Z` still wins. Non-numeric parts coerce to 0 so a malformed tag
-    never crashes the comparison."""
+def _parse_version(v: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """`v2.3.1` / `2.3.1-dev` / `10.189.0+pt.2` → `(public, fork)`, comparable in
+    PEP 440 order: `X.Y.Z+pt.2` > `X.Y.Z+pt.1` > `X.Y.Z`, and a later public
+    `X.Y.Z` still wins. The two stay apart so a local number never compares with
+    a public one; trailing zeros are dropped (`10.190` == `10.190.0`), and so is
+    a pre-release suffix. Only `pt.N` names a later build of the same `X.Y.Z` —
+    any other local label counts as none, and whatever follows the N is ignored.
+    Non-numeric parts coerce to 0 so a malformed tag never crashes the
+    comparison."""
     public, _, local = v.lstrip("vV").partition("+")
     out = []
     for part in public.split("-")[0].split("."):
@@ -2219,8 +2222,11 @@ def _parse_version(v: str) -> tuple:
             out.append(int(part))
         except ValueError:
             out.append(0)
-    out += [int(p) for p in local.split(".") if p.isdecimal()]
-    return tuple(out)
+    while out and out[-1] == 0:
+        out.pop()
+    # 자릿수 상한 — `int()` 는 수천 자리에서 ValueError 를 낸다
+    fork = re.match(r"pt\.([0-9]{1,9})(?:\.|\Z)", local)
+    return tuple(out), (int(fork[1]),) if fork else ()
 
 
 def _is_editable_install() -> bool:

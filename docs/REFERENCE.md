@@ -33,7 +33,7 @@ agent-cli update --check  # 새 버전 있는지 확인만 (설치 안 함)
 
 GitHub CLI(`gh`)로 최신 릴리스 태그를 확인하고(private repo 인증은 `gh` 로그인이 처리 — 토큰 설정 불필요), 릴리스에 첨부된 wheel을 받아 `pip`로 업그레이드합니다. 개발용 editable 설치(`pip install -e .`)에서는 덮어쓰지 않고 `git pull`을 안내합니다(`--force`로 우회).
 
-**포크(Coagora) 빌드**: 버전 끝에 PEP 440 local 라벨 `+pt.N` 이 붙은 빌드(예: `10.189.0+pt.1` — 마지막으로 병합한 upstream 버전 + 포크 일련번호)는 upstream(`dujeonglee/agent-cli`) 이 아니라 포크 저장소 `littleanti/Coagora` 의 릴리스만 확인하고 받습니다 — upstream 릴리스를 깔면 포크 기능이 조용히 사라지기 때문입니다. 버전 비교는 PEP 440 순서를 따라 같은 upstream 버전 안에서는 `+pt.N` 의 N 으로, 다르면 upstream 버전으로 정합니다(`10.189.0+pt.2` > `10.189.0+pt.1` > `10.189.0`, `10.190.0` > `10.189.0+pt.9`). 확인 줄 끝의 괄호가 본 저장소입니다(`current: v10.189.0+pt.1   latest: v10.189.0+pt.2   (littleanti/Coagora)`). 포크에 릴리스가 없으면 `Could not fetch latest release` 로 끝나고 아무것도 바꾸지 않습니다.
+**포크(Coagora) 빌드**: 버전 끝에 PEP 440 local 라벨 `+pt.N` 이 붙은 빌드(예: `10.189.0+pt.1` — 마지막으로 병합한 upstream 버전 + 포크 일련번호)는 upstream(`dujeonglee/agent-cli`) 이 아니라 포크 저장소 `littleanti/Coagora` 의 릴리스만 확인하고 받습니다 — upstream 릴리스를 깔면 포크 기능이 조용히 사라지기 때문입니다. 버전 비교는 PEP 440 순서를 따라 같은 upstream 버전 안에서는 `+pt.N` 의 N 으로, 다르면 upstream 버전으로 정합니다(`10.189.0+pt.2` > `10.189.0+pt.1` > `10.189.0`, `10.190.0` > `10.189.0+pt.9`). 다른 local 라벨(`+hotfix.3` 등)은 라벨이 없는 것으로 봅니다 — 그 숫자는 버전이 아니라 업데이트로 권하지 않습니다. 확인 줄 끝의 괄호가 본 저장소입니다(`current: v10.189.0+pt.1   latest: v10.189.0+pt.2   (littleanti/Coagora)`). 포크에 릴리스가 없으면 `Could not fetch latest release` 로 끝나고 아무것도 바꾸지 않습니다.
 
 ## 빠른 시작
 
