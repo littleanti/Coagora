@@ -269,7 +269,8 @@ class Results:
 def read_rows(folder: Path) -> list[dict]:
     """The rows written so far; a last line cut short by a crash is not one."""
     text = (folder / "raw.jsonl").read_text(encoding="utf-8")
-    return [json.loads(line) for line in text.rpartition("\n")[0].splitlines()]
+    # not splitlines(): it also ends a line at U+2028 or U+0085, which JSON carries as they are
+    return [json.loads(line) for line in text.split("\n")[:-1]]
 
 
 def summary_of(folder: Path, summarize) -> dict:

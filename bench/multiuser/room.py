@@ -288,8 +288,8 @@ class Room:
         found = self._file(name)
         if found is None:
             return []
-        whole = found.read_text("utf-8").rpartition("\n")[0]  # the last may be partial
-        return [json.loads(line) for line in whole.splitlines()]
+        whole = found.read_text("utf-8").split("\n")[:-1]  # the last may be partial
+        return [json.loads(line) for line in whole]
 
 
 # ── what the records say ────────────────────────────────────────

@@ -138,6 +138,12 @@ def test_trajectory_shape():
     assert tr["final_metrics"]["total_steps"] == 5
 
 
+def test_read_jsonl_keeps_a_row_with_a_line_break_in_its_words(tmp_path):
+    p = tmp_path / "history.jsonl"
+    p.write_text('{"a": "x\u2028y\x85z"}\n{"a": 2}\n', encoding="utf-8")
+    assert atif.read_jsonl(p) == [{"a": "x\u2028y\x85z"}, {"a": 2}]
+
+
 def test_read_jsonl_tolerates_truncated_tail(tmp_path):
     p = tmp_path / "x.jsonl"
     p.write_text('{"a": 1}\n{"a": 2\n')

@@ -32,7 +32,8 @@ def read_jsonl(path: Path) -> list[dict]:
     if not path.is_file():
         return []
     rows: list[dict] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # splitlines() 는 말 속의 U+2028·U+0085 에서도 자른다
+    for line in path.read_text(encoding="utf-8").split("\n"):
         line = line.strip()
         if not line:
             continue

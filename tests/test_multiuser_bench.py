@@ -977,7 +977,10 @@ class TestResultsFolder:
         assert leak not in str(e.value)
         out.add({"error": f"could not reach host='{leak}'"})  # 남의 글은 지우고 남긴다
         out._raw.close()
-        (row,) = common.read_rows(tmp_path / "r")
+        with (tmp_path / "r" / "raw.jsonl").open("a", encoding="utf-8") as f:
+            f.write('{"error": "x\u2028y\x85z"}\n{"error": "cut sho')
+        row, odd = common.read_rows(tmp_path / "r")  # 줄바꿈에서만 끝난다
+        assert odd == {"error": "x\u2028y\x85z"}
         assert row == {"error": "could not reach host='[removed]'"}
         assert leak not in capsys.readouterr().out
         with pytest.raises(ValueError):
