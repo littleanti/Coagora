@@ -1,7 +1,7 @@
 // input.js — 입력: Send/Stop 가시성, 프롬프트 메타·위험 강조, POST, 입력 바인딩, worker_state 배선.
 // (v10.117.0, docs/web-modules/DESIGN.md §8 — 옛 main.js 의 절 [19]·[20]·[21]·[22]·[32])
 
-import { $chatStop, $chatStopMore, $input, $send, $stopMenu, el } from "./dom.js";
+import { $chatStop, $chatStopMore, $input, $joinOff, $send, $stopMenu, el } from "./dom.js";
 import { session } from "./state.js";
 import { escapeHtml } from "./markdown.js";
 import { es } from "./sse.js";
@@ -14,7 +14,16 @@ import {
 } from "./attach.js";
 import { ovActiveChannel, ovSetChannel, postStop } from "./channels.js";
 import { sendOnce } from "./send.js";
-import { busyForMe, isStopping, myTurn, roomIsParallel, stopTurn } from "./turns.js";
+import {
+  alsoStops,
+  busyForMe,
+  isStopping,
+  joinTarget,
+  leaveJoin,
+  myTurn,
+  roomIsParallel,
+  stopTurn,
+} from "./turns.js";
 import { viewerId } from "./viewer.js";
 import { ovSyncChannels } from "./runs.js";
 
@@ -46,7 +55,7 @@ function updateSendEnabled() {
     $chatStop.disabled = stopping;
     $chatStop.textContent = stopping ? "Stopping…" : "Stop";
   }
-  if (roomIsParallel()) nameParallelStops(!!mine);
+  if (roomIsParallel()) nameParallelStops(mine);
   // placeholder 는 채널(+busy) 인지형 — ovApplyChannelInput 단일 소유. 채널 줄 끝 ■ all·Stop ▾ 도
   // main 의 바쁨을 본다(v10.142.0) — 채널 동기화가 셋을 함께 다시 그린다.
   ovSyncChannels();
@@ -55,7 +64,8 @@ function updateSendEnabled() {
 /** 병렬 방의 정지는 범위가 다르다 — 단추와 ▾ 메뉴가 그대로 말하게 한다: Stop 은 내 턴만, 방 전체는
  * "Stop everything" 하나다. */
 function nameParallelStops(mine) {
-  if ($chatStop) $chatStop.title = "Stop your turn — other people's turns keep going";
+  const others = mine ? alsoStops(mine) : "";
+  if ($chatStop) $chatStop.title = "Stop your turn — " + (others && others + "; ") + "other people's turns keep going";
   if (!$stopMenu) return;
   const say = function (scope, name, what) {
     const item = $stopMenu.querySelector('[data-scope="' + scope + '"]');
@@ -174,6 +184,7 @@ function submitChatOrPrompt() {
     attachMessage("Still uploading");
     return;
   }
+  const target = ovActiveChannel === "main" ? joinTarget() : null; // 이 말을 받을 남의 턴 — 없으면 내 턴
   sendOnce(
     chatSlot,
     function (signal) {
@@ -192,9 +203,16 @@ function submitChatOrPrompt() {
       }
       const body = { kind: "chat", content: text };
       if (media.length) body.media = media;
+      if (target) body.join = target.id;
       return postInput(body, signal);
     },
-    function (failure) {
+    function (failure, status) {
+      // Join 은 말 하나의 것이다 — 보냈거나 그 턴이 이미 닫혔으면 끝난다. 그 사이 다른 턴을 골랐으면 그대로 둔다
+      if (target && target === joinTarget() && (!failure || status === 409)) leaveJoin();
+      if (target && status === 409) {
+        attachMessage("Not sent — " + target.label + "'s turn has ended. Send again to use your own turn");
+        return;
+      }
       if (failure) {
         attachMessage("Not sent — " + failure);
         return;
@@ -327,6 +345,16 @@ $input.addEventListener("keydown", function (e) {
   }
 });
 
+if ($joinOff) {
+  $joinOff.addEventListener("click", function () {
+    leaveJoin();
+    $input.focus();
+  });
+}
+document.addEventListener("agentcli:join", function () {
+  ovSetChannel("main"); // 턴은 main 의 것이다 — 에이전트 창에서 눌러도 말은 main 창에서 보낸다
+  $input.focus();
+});
 document.addEventListener("agentcli:turns", updateSendEnabled); // 내 턴이 열렸다·닫혔다·멈추는 중이다
 // Turns ever opened, as of the last worker_state (parallel turns — it only
 // goes up; 0 when the event carries no counts).

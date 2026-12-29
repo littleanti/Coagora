@@ -200,9 +200,9 @@ class TestAgentSamples:
 
 
 class TestTurnBlockSamples:
-    """꼬리 `## Your turn` 의 세 꼴이 inventory 에 표본으로 실린다 — 표기 가드가 거기까지 보게."""
+    """꼬리 `## Your turn` 의 네 꼴이 inventory 에 표본으로 실린다 — 표기 가드가 거기까지 보게."""
 
-    def test_the_three_shapes_carry_every_sentence(self, inv):
+    def test_the_four_shapes_carry_every_sentence(self, inv):
         from agent_cli.loop import ledger
 
         texts = {
@@ -212,11 +212,13 @@ class TestTurnBlockSamples:
         }
         assert set(texts) == {
             "your_turn_request",
+            "your_turn_joined",
             "your_turn_delivery",
             "your_turn_system",
         }
         assert all(t.startswith("## Your turn\n") for t in texts.values())
         assert "> [amy]: rename the parser module" in texts["your_turn_request"]
+        assert "> [amy]: rename the parser module" in texts["your_turn_joined"]
         assert "\n> [amy]\n" in texts["your_turn_delivery"]
         assert "> [Scheduler-nightly]: run the nightly" in texts["your_turn_system"]
         sentences = [
@@ -224,5 +226,5 @@ class TestTurnBlockSamples:
             for k, v in vars(ledger).items()
             if k.startswith("_TURN_") and isinstance(v, str)
         ]
-        assert len(sentences) == 8
+        assert len(sentences) == 10
         assert all(any(v in t for t in texts.values()) for v in sentences)

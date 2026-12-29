@@ -820,11 +820,13 @@ def _tool_help_samples(dialect) -> list[tuple[str, str, str]]:
 
 
 def _turn_block_samples() -> list[tuple[str, str, str]]:
-    """The tail's ``## Your turn`` block in its three shapes (`Ledger.turn_block`)."""
+    """The tail's ``## Your turn`` block in its four shapes (`Ledger.turn_block`)."""
     from agent_cli.loop.ledger import Ledger
 
-    asked, scheduled = Ledger(), Ledger()
+    asked, joined, scheduled = Ledger(), Ledger(), Ledger()
     asked.add_request("u-5", "amy", "rename the parser module")
+    joined.add_request("u-5", "amy", "rename the parser module")
+    joined.add_request("u-7", "bob", "and update its tests", joined=True)
     scheduled.add_request("u-6", "Scheduler-nightly", "run the nightly checks")
     when = "The tail of a parallel turn (web --concurrency-contract parallel)"
     return [
@@ -832,6 +834,11 @@ def _turn_block_samples() -> list[tuple[str, str, str]]:
             "your_turn_request",
             f"{when} with a person's request",
             asked.turn_block("amy"),
+        ),
+        (
+            "your_turn_joined",
+            f"{when} that another person sent a request into",
+            joined.turn_block("amy"),
         ),
         (
             "your_turn_delivery",

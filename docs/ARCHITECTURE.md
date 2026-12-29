@@ -336,7 +336,7 @@ agent_cli/
             ├── ledger.js        📋 열린 항목 띠
             ├── stuck.js         🔁 제자리 고리 띠
             ├── jobs.js          🧵 백그라운드 작업 칩과 ■ 멈춤
-            ├── turns.js         병렬 방의 턴 화면 — 활성 턴 칩, 턴 목록, 턴마다의 Stop(목록·카드 머리), 카드 발치의 ⏳/🔁, 사람마다의 레인 색
+            ├── turns.js         병렬 방의 턴 화면 — 활성 턴 칩, 턴 목록, 턴마다의 Join·Stop(목록·카드 머리), 카드 발치의 ⏳/🔁, 사람마다의 레인 색
             ├── changes.js       Changes 패널과 입구(📁 배지·main 의 마지막 complete 카드 줄)·📁 트리 행 표시(workspace.js 행의 data-rel·data-type, DOM 으로만) — 스냅샷 기준점 ↔ 지금 디스크의 바뀐 파일
             ├── channels.js      채널·트레이 상태, 채널 필터·점프 — 순환 묶음의 진입점
             ├── timeline.js      카드 시각, 접히는 그룹, 타임라인 추가, `scope_*` 배선
@@ -681,7 +681,8 @@ provider.call() → 예외
   - `## Your turn`(`Ledger.turn_block`)은 이 턴이 누구의 어느 요청에 답하는지, 남의 요청은 맥락일 뿐임을 말하는 안내다(강제가
     아니다). `LoopKind.turn_scoping` 이 참인 종류(`MainLoop` — `SessionSpec.turn_scoping`, web `--turn-scoping`)의 런이 턴에
     속할 때만 싣는다. 턴의 사람은 펌프가 `Start.turn_person` 에 적고(시스템 턴은 None), 인용은 장부에 열린 첫 사람 요청이다 —
-    사람이 쓴 글·별명은 `> [` 로 시작하는 한 줄에만 든다. 턴마다 달라 시스템 프롬프트에는 두지 않는다(모든 턴이 나눠 쓰는 접두).
+    사람이 쓴 글·별명은 `> [` 로 시작하는 한 줄에만 든다. 남이 이 턴에 보낸 요청(항목의 `joins` → `Ledger.add_request(joined=)`)이
+    열려 있는 동안만 끝의 두 문장이 바뀐다 — 장부에 열린 요청은 누가 썼든 이 턴의 일이다. 턴마다 달라 시스템 프롬프트에는 두지 않는다(모든 턴이 나눠 쓰는 접두).
     꼬리라 저장되지 않고, 압축 뒤에도 호출마다 장부에서 다시 짓는다.
   - 병렬 턴의 요청은 마지막 레코드가 다른 턴의 assistant 일 수 있다 — 그때 꼬리는 user 메시지로 따로 붙는다
     (`ContextManager.get_messages`).
@@ -843,13 +844,20 @@ id 는 `t-N`)을 든다 — 비면 턴 없이 돈다. 턴은 이 길로 다닌�
 사라진 회신은 턴이 없다.
 
 턴의 칸은 창구가 우편과 한 락 아래 든다. 열린 턴마다 소유자가 하나이고 한 소유자의 열린 턴은 하나다. 봉투는 소유자의 열린 턴에
-간다: 턴이 적힌 봉투는 그 턴의 소유자(끝난 턴이면 그 소유자의 다음 턴), 아니면 만든 쪽이 머리에 적은 `Envelope.turn_owner`(사람의
+간다: 남의 열린 턴에 보낸 말(`Envelope.joins` — 아래)은 그 턴, 턴이 적힌 봉투는 그 턴의 소유자(끝난 턴이면 그 소유자의 다음 턴), 아니면 만든 쪽이 머리에 적은 `Envelope.turn_owner`(사람의
 말 — `MainInput.enqueue` 가 접속 `conn_id`, 없으면 주소를 적는다; 예약 발화는 비운다), 둘 다 없으면 시스템(`SYSTEM`) — 모니터·예약
 발화·사망 통지·턴 없는 요청의 회신·줄이 사라진 회신·잊은 턴의 회신. 창구는 소유자를 같다/다르다로만 비교한다. 턴을 여는 것은
 `PostOffice.next_turn` 하나다: 어느 열린 턴에도 가지 않는 첫 깨우는 봉투가 그 소유자의 턴을 연다(열린 턴이 상한이면 하나가 닫힐 때까지
 기다린다 — 시스템 턴도 센다). `turns.TurnRegistry` 가 그 위에 id(공유 카운터의 `t-N`, 재개는 기록의 `origin_turn` 에서 잇는다 —
 `item_ids.observe_records`)와 상한을 얹는다(`open_next`·`close`·`open_turns`). 턴은 저장하지 않는다 — 재개한 장부는 비어 있다.
 `close_turn` 은 장부의 줄·줄 선 봉투가 더 가리키지 않는 끝난 턴을 잊는다.
+
+남의 턴에 보낸 말(`POST /api/input` 의 `join` → `MainInput.enqueue(join=)`)은 `Envelope.joins` 에 그 턴을, `turn_owner` 에 보낸 사람을 든다.
+줄에 선 봉투의 `joins` 는 늘 열린 턴이다: `deliver` 가 아닌 것을 거절하고(`TurnError`), `close_turn` 이 턴을 닫는 그 락 안에서 줄에 남은
+봉투의 `joins` 를 지운다(`Postbox.end_joining`) — 그 뒤로는 보낸 사람의 보통 말이라 그의 턴이 받는다. `origin_turn` 을 쓰지 않는 까닭도
+이것이다: 그 머리의 봉투는 턴이 끝나면 그 **턴의** 소유자에게 간다. 턴이 흡수한 남의 말은 `PostOffice.joined_words(addr, turn_id)` 가 준다.
+그 말의 레코드는 말머리(`[bob, into ann's turn]: …` — `speaker_name.speaker_label`, 턴의 이름은 `turn_name`)와 필드 `into` 에 받은 턴을 댄다 — 대화를
+나눠 쓰는 다른 턴, 보낸 사람 자신의 턴까지 누구의 일인지 읽는다. 말머리를 떼는 쪽(재생·검색 글)은 `into` 로 같은 말머리를 지어 뗀다.
 
 흡수와 도착 조회는 턴을 고를 수 있다: `PostOffice.absorb(addr, origin_turn=)`·`arrivals(…, origin_turn=)` 은 그 열린 턴에 가는 것만 —
 그 소유자의 말과 그의 턴 앞으로 온 우편, 시스템 턴이면 무소유 우편 — 보고 꺼낸다(열린 턴이 아니면 `TurnError`); 턴을 고르지 않으면
@@ -1427,7 +1435,7 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
   `MainInput` 의 알림(넣기·꺼내기·취소·턴 열기·닫기), 메일은 레지스트리의 알림(`AgentRegistry.on_pending_change` — 메일이 서거나
   흡수·회수될 때). 그래서 상한이 찬 동안 선 보고·메일도 곧바로 `pending_turns` 에 든다.
 - 턴의 화면: 턴마다 `WebSurface.turn_began` 이 그 턴을 서버의 턴 표(`WebServer.add_turn` — 턴·그 턴을 연 말의 id·그 턴의 정지; `GET
-  /api/turns` 가 읽고 `POST /api/turn/{id}/stop` 이 멈춘다, 직렬은 둘 다 409)에 건 뒤 그 턴 스레드의 렌더러 스코프(`kind="turn"`, 이름표
+  /api/turns` 가 읽고 `POST /api/turn/{id}/stop` 이 멈춘다, 직렬은 둘 다 409; 줄의 `joined` 는 `joined_words` 가운데 그 턴의 마지막 장부에 아직 열린 요청의 사람들이다 — `WebRenderer.open_request_ids`)에 건 뒤 그 턴 스레드의 렌더러 스코프(`kind="turn"`, 이름표
   `main · t-N · <사람>`)를 열고, `turn_ended` 는 턴 표에서 먼저 뺀 뒤 스코프를 닫는다. 확인 카드(`WebRenderer.open_confirms`)는 묻는 턴의
   이름표를 받는다. 렌더러는 턴 스코프의 사슬 안에서 난 이벤트에 `turn_id` 를 단다(`_shape` — 스코프 사슬을 거슬러 `kind="turn"` 을 찾는다;
   직렬에는 턴 스코프가 없다). 스티키(`set_sticky`)는 달지 않는다 — 방의 상태라 늦게 붙은 화면의 스냅샷과 라이브가 같아야 한다. ⏳·🔁 띠(`wait_in_place`·`stale_loop`)는 턴 자신의 루프(스레드의 가장 안쪽 스코프가 턴)이면
@@ -1445,7 +1453,8 @@ SIGTERM(보드가 방을 끌 때)은 `run`·`web` 모두 같은 정리(`close_se
 - 사람의 id(viewer)는 브라우저가 만들어(`viewer.js`) 스트림·입력·정지에 싣는 주장이다 — 서버는 모양만 본다(`person_id_refusal`). 신뢰된 방의
   모델이고 보안 경계가 아니다.
 - 화면(`turns.js`)은 `worker_state` 에 턴의 수가 있을 때만 산다. 목록의 출처는 `GET /api/turns` 하나이고, 턴이 열리고 닫힐 때·수나 이름이
-  바뀔 때·정지가 눌릴 때·다시 붙을 때 가져온다(한 번에 하나).
+  바뀔 때·정지가 눌릴 때·열린 사람의 요청이 바뀔 때·다시 붙을 때 가져온다(한 번에 하나). 다음 말을 받을 남의 턴(Join)도 여기 산다
+  (`joinTarget`) — `input.js` 가 그것을 `join` 으로 싣고, 목록에서 그 턴이 빠지면 지운다.
 - 레코드보다 먼저 그리는 카드의 서수: 카드가 가리킬 레코드는 `ContextManager.card_ordinal()` 이 정한다 — 턴 구간 밖(직렬)은
   `next_ordinal`, 병렬 턴 안은 그 사이 다른 턴이 기록할 수 있어 None 이고 렌더러에 그 턴의 레코드를 기다린다고 알린다
   (`card_awaits_record(턴)` — 다음 카드 이벤트가 `hidx` 대신 열쇠 `card` 를 싣는다). 그 턴의 칸이 다음 레코드를 붙이면 `add` 가

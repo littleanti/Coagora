@@ -960,7 +960,7 @@ body.watching #watching-note { display: block; }
 body.watching :is(
   #knobs, #knobs-header, #mcp-wrap, #directive-btn, #schedule-btn, #websrc-btn, #files-btn, #share-btn, #rename-btn,
   #name-bar, #sched-missed, #ctx-head, #ctx-tail, .ctx-top, .ctx-tail, .final-changes,
-  .ask-in, .ask-confirm-btns, .queue-cancel, .turn-stop, .stuck-stop, .job-stop, .chh-btn, .ov-ch-ctl, #ov-stop-all,
+  .ask-in, .ask-confirm-btns, .queue-cancel, .turn-join, .turn-stop, .stuck-stop, .job-stop, .chh-btn, .ov-ch-ctl, #ov-stop-all,
   #attach-strip, #input-area, aside
 ) { display: none !important; }
 
@@ -1090,7 +1090,17 @@ body.watching :is(
   flex: 1 1 0; min-width: 0; color: var(--text-2);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.turn-stop { flex: none; padding: 0 10px; font-size: 12px; line-height: 20px; }
+.turn-join, .turn-stop { flex: none; padding: 0 10px; font-size: 12px; line-height: 20px; }
+.turn-join[aria-pressed="true"] { border-color: var(--focus-ring); color: var(--text); background: var(--surface); }
+.queue-joins { flex: none; color: var(--muted); font-size: 11px; white-space: nowrap; }
+/* 다음 말이 남의 턴으로 간다 — 입력창 바로 위 */
+#join-bar {
+  display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 6px;
+  border-left: 3px solid var(--focus-ring); border-radius: 4px;
+  background: var(--surface-2); padding: 3px 4px 3px 8px; font-size: 12px;
+}
+#join-bar span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#join-off { flex: none; padding: 0 8px; font-size: 12px; line-height: 20px; }
 
 /* 🧵 백그라운드 작업 칩 (v10.121.0) — 🔁 띠 아래, 입력창 바로 위. 칩은 줄바꿈으로 흐른다.
    중립 표면(surface-2) — 경고가 아니라 "이 방에 돌고 있는 것" 의 목록이다. */

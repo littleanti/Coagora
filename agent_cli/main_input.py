@@ -7,7 +7,7 @@
 저장하지 않는다.
 
 화면·펌프에 내주는 항목 모양은 ``{id, conn_id, nickname, text, media, command}`` 하나다 — 대기열 표시·취소
-소유권·런의 귀속이 이 필드를 읽는다. ``command`` 는 들어올 때 한 번 판정한 "명령인가"(5b-3) — 명령은 하니스가 main 의
+소유권·런의 귀속이 이 필드를 읽는다(사람이 접속과 다르면 ``person``, 남의 열린 턴에 보낸 말이면 ``joins`` 도). ``command`` 는 들어올 때 한 번 판정한 "명령인가"(5b-3) — 명령은 하니스가 main 의
 안전한 지점(펌프의 차례·턴 경계·제자리 대기)에서 선 순서대로 실행하고, 모델의 우편이 아니다. ``on_change`` 는 상자의 사람 말이 바뀔 때마다, 병렬 턴이면 턴이 열리고 닫힐 때도 **락 밖에서** 부른다(웹이 대기열과
 턴 수를 다시 그린다 — 렌더러 락과 겹치지 않게).
 """
@@ -22,6 +22,9 @@ from agent_cli import concurrency_metrics, item_ids
 from agent_cli.constants import (
     EMPTY_WORDS,
     INPUT_IS_COMMAND,
+    JOIN_IS_NOT_A_TURN,
+    JOIN_TAKES_NO_COMMAND,
+    JOIN_TURN_ENDED,
     ROOM_IS_BUSY,
     is_blank_words,
 )
@@ -32,8 +35,10 @@ __all__ = [
     "CLOSED",
     "MAIN",
     "EmptyWords",
+    "JoinRefused",
     "MainInput",
     "RoomBusy",
+    "TurnEnded",
     "human_addr",
     "intake_item",
     "person_id_refusal",
@@ -77,6 +82,14 @@ class RoomBusy(Exception):
     """main 이 바빠 넣지 않았다 — 기다리지 않을 말(`MainInput.enqueue` 의 ``only_if_free``)이다."""
 
 
+class JoinRefused(ValueError):
+    """턴에 보낼 수 없는 말 — 고른 것이 턴 id 가 아니거나 명령이다(`MainInput.enqueue` 의 ``join``)."""
+
+
+class TurnEnded(Exception):
+    """고른 턴이 열려 있지 않아 넣지 않았다(`MainInput.enqueue` 의 ``join``)."""
+
+
 class MainInput:
     def __init__(
         self,
@@ -113,6 +126,7 @@ class MainInput:
         person: str = "",
         origin_turn: str,
         only_if_free: bool = False,
+        join: str | None = None,
     ) -> dict:
         """사람의 말 하나를 상자 끝에 — 그 항목을 돌려준다. id 는 장부 형식(``u-N``, 세션 할당기 하나)이고 그 문자열이
         꼬리·`answers`·기록의 `request_id`·웹 취소까지 같다. ``src`` 는 봉투의 보낸 이 — 없으면 그 사람(`human_addr`),
@@ -128,15 +142,38 @@ class MainInput:
         모두 이 문을 지난다.
 
         ``only_if_free`` (거절 계약)면 기다리게 될 말(`PostOffice.would_wait`)은 넣지 않고 `RoomBusy` — 번호도 쓰지 않는다.
-        판정과 넣기가 한 락 구간이라 한가한 방에 함께 온 두 말 가운데 하나만 들어간다."""
+        판정과 넣기가 한 락 구간이라 한가한 방에 함께 온 두 말 가운데 하나만 들어간다.
+
+        ``join`` 은 그 말을 받을 열린 턴의 id(F13) — 다른 사람의 턴이면 그 턴이 다음 경계에서 받고(봉투의 ``joins``),
+        그 턴이 읽지 못하고 닫히면 보낸 사람의 말이다(`PostOffice.close_turn`). 보낸 사람 자신의 턴이면 보통 말과 같다.
+        턴 id 가 아니거나 명령이면 `JoinRefused`, 열린 턴이 아니면 `TurnEnded` — 넣지 않고 번호도 쓰지 않는다. 열려 있는가의
+        판정과 넣기도 한 락 구간이다."""
         if is_blank_words(text, media):
             raise EmptyWords(EMPTY_WORDS)
         command = self._is_command is not None and bool(self._is_command(text))
+        if join is not None:
+            if not isinstance(join, str) or not (
+                item_ids.prefix_of(join) == item_ids.TURN and item_ids.number_of(join)
+            ):
+                raise JoinRefused(JOIN_IS_NOT_A_TURN)
+            if command:
+                raise JoinRefused(JOIN_TAKES_NO_COMMAND)
+        owner = "" if src else (person or conn_id or human_addr(nickname))
         with self.post.cv:
+            joins = self._joins(join, owner) if join is not None else ""
             refused = only_if_free and self.post.would_wait(MAIN)
             if not refused:
                 env = self._words(
-                    conn_id, text, nickname, media, src, person, origin_turn, command
+                    conn_id,
+                    text,
+                    nickname,
+                    media,
+                    src,
+                    person,
+                    origin_turn,
+                    command,
+                    owner,
+                    joins,
                 )
                 who = {"conn": conn_id, "person": env.payload.get("person", "")}
                 queued_at = concurrency_metrics.request_arriving(env.id, **who)
@@ -153,9 +190,25 @@ class MainInput:
             )
         return self.item_of(env)
 
+    def _joins(self, turn_id: str, owner: str) -> str:
+        """봉투에 적을 ``joins`` — ``owner`` 자신의 턴이면 ""(보통 말). 열린 턴이 아니면 `TurnEnded`. ``cv`` 를 쥔 채로."""
+        turn = next((t for t in self.post.turns() if t.id == turn_id), None)
+        if turn is None:
+            raise TurnEnded(JOIN_TURN_ENDED)
+        return "" if turn.owner == owner else turn.id
+
     @staticmethod
     def _words(
-        conn_id, text, nickname, media, src, person, origin_turn, command
+        conn_id,
+        text,
+        nickname,
+        media,
+        src,
+        person,
+        origin_turn,
+        command,
+        owner,
+        joins,
     ) -> Envelope:
         """`enqueue` 가 넣을 봉투 — 번호를 여기서 받는다."""
         return words(
@@ -163,8 +216,9 @@ class MainInput:
             src or human_addr(nickname),
             MAIN,
             text,
-            turn_owner="" if src else (person or conn_id or human_addr(nickname)),
+            turn_owner=owner,
             origin_turn=origin_turn,
+            joins=joins,
             payload={
                 "conn_id": conn_id or "",
                 "nickname": nickname,
@@ -296,7 +350,7 @@ class MainInput:
     @staticmethod
     def item_of(env: Envelope) -> dict:
         """사람의 말 봉투 → 화면·펌프의 항목 ``{id, conn_id, nickname, text, media, command}`` — 접속이 아닌 사람(뷰어,
-        F8)의 말이면 ``person`` 도."""
+        F8)의 말이면 ``person`` 도, 남의 열린 턴에 보낸 말이면 그 턴 ``joins`` 도(F13)."""
         p = env.payload
         return {
             "id": env.id,
@@ -306,6 +360,7 @@ class MainInput:
             "media": list(p.get("media") or []),
             "command": bool(p.get(INPUT_IS_COMMAND)),
             **({"person": p["person"]} if p.get("person") else {}),
+            **({"joins": env.joins} if env.joins else {}),
         }
 
 

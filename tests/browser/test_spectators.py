@@ -222,6 +222,7 @@ def test_the_room_is_there_and_no_control_is(stack, open_page):
         ".ask-answer", ".ask-send", ".ask-close", ".confirm-btn", ".job-stop", ".stuck-stop", ".ctx-bar", ".md-img-wrap",
     ):  # fmt: skip
         assert want in offered, (want, offered)
+    assert (".turn-join" in offered) == (stack.kind == "parallel")
 
     assert watcher.evaluate(_CONTROLS, _KEPT) == []
     note = watcher.locator("#watching-note")

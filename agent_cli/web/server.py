@@ -102,14 +102,21 @@ from starlette.background import BackgroundTask
 from agent_cli import media as _media
 from agent_cli.command_table import IMAGES_NOT_TAKEN, command_kind, web_input_is_command
 from agent_cli.confirm import ACTION_OF, answer_command
-from agent_cli.constants import EMPTY_WORDS, is_blank_words, person_of_work
+from agent_cli.constants import (
+    EMPTY_WORDS,
+    is_blank_words,
+    person_of_work,
+    work_owner,
+)
 from agent_cli.fsio import is_swap_temp
 from agent_cli.knobs import web_states
 from agent_cli.main_input import (
     MAIN,
     EmptyWords,
+    JoinRefused,
     MainInput,
     RoomBusy,
+    TurnEnded,
     human_addr,
     person_id_refusal,
 )
@@ -127,7 +134,7 @@ from agent_cli.web.slash import WebDispatchOutput
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-#: 턴을 다루는 엔드포인트(``/api/turns``·``/api/turn/{id}/stop``)가 직렬 세션에 답하는 까닭 — 409
+#: 턴을 다루는 엔드포인트(``/api/turns``·``/api/turn/{id}/stop``, ``/api/input`` 의 ``join``)가 직렬 세션에 답하는 까닭 — 409
 SERIAL_HAS_NO_TURNS = (
     "serial session — per-turn control needs --concurrency-contract parallel"
 )
@@ -621,7 +628,8 @@ class WebServer:
 
     def turns_view(self) -> dict | None:
         """턴 목록 (``/api/turns``) — ``{turns: [{id, owner, label, opened_by}], waiting: [{owner, label}]}``. 사람이면
-        ``lane`` (`WebRenderer.lane_of`)도 싣는다. 열린 턴은
+        ``lane`` (`WebRenderer.lane_of`)도 싣는다. 다른 사람이 보낸 요청(F13)이 그 턴에 열려 있으면 그 사람들을
+        ``joined`` 에 같은 모양으로 싣는다 — 그 턴을 멈추면 함께 멈추는 사람들이다. 열린 턴은
         연 순서이고 정지를 눌러 멈추는 중이면 ``stopped_by``(누른 사람의 이름)도 싣는다. 기다리는 소유자(턴을 열 말·우편이
         줄 선 사람 — ``worker_state`` 의 ``pending_turns`` 가 센 것)는 그 줄의 도착 순서. 글은 싣지 않는다. ``label`` 은 사람이 보는 이름(`WebRenderer.person_label`). 직렬이면 None."""
         waiting = self.main_input.post.waiting_owners(MAIN)
@@ -638,11 +646,21 @@ class WebServer:
                 **({"lane": lane} if lane is not None else {}),
             }
 
+        def joined(turn: Turn) -> dict:
+            unanswered = self.renderer.open_request_ids(work_owner(turn.id, turn.owner))
+            people = dict.fromkeys(
+                env.turn_owner
+                for env in self.main_input.post.joined_words(MAIN, turn.id)
+                if env.id in unanswered
+            )
+            return {"joined": [who(p) for p in people]} if people else {}
+
         return {
             "turns": [
                 {
                     "id": e.turn.id,
                     **who(e.turn.owner),
+                    **joined(e.turn),
                     "opened_by": e.opened_by,
                     **({"stopped_by": e.stopped_by} if e.stopped_by else {}),
                 }
@@ -698,12 +716,14 @@ class WebServer:
         *,
         media: list[dict] | None = None,
         viewer: str = "",
+        join: str | None = None,
     ) -> dict:
         """Add a user message to the pending queue (any connection may).
         Returns the queued item ``{id, conn_id, nickname, text, media}``.
         ``media`` (v10.60.0) — ``MediaRef`` dicts from :meth:`media_refs`.
         The message belongs to its person (F8, :meth:`sender`). Under the
-        reject contract a message that would have to wait raises `RoomBusy`."""
+        reject contract a message that would have to wait raises `RoomBusy`.
+        ``join`` (F13): the open turn that is to take it (`MainInput.enqueue`)."""
         person, nickname = self.sender(conn_id, viewer)
         return self.main_input.enqueue(
             conn_id,
@@ -713,6 +733,7 @@ class WebServer:
             person=person,
             origin_turn="",
             only_if_free=self.refuse_when_busy,
+            join=join,
         )
 
     def answer_confirm_command(
@@ -1073,6 +1094,16 @@ def _without_ids(row: dict) -> dict:
     if out.get("owner_label"):
         out["owner"] = out["owner_label"]
     return out
+
+
+def _turn_row_without_ids(row: dict) -> dict:
+    """A row of ``/api/turns`` as a spectator gets it — people by name only."""
+    joined = {"joined": [_turn_row_without_ids(p) for p in row.get("joined", [])]}
+    return {
+        **row,
+        "owner": SYSTEM if row["owner"] == SYSTEM else "",
+        **(joined if "joined" in row else {}),
+    }
 
 
 def _public_jobs(server: WebServer) -> dict | None:
@@ -2149,6 +2180,12 @@ def create_app(server: WebServer) -> FastAPI:
         확인 명령(``/approve|/allow|/deny <c-N>``, 6d)은 줄 세우지 않고 이 문에서 바로 답한다 — 기다리는 호출이 막혀
         있어 main 의 차례를 기다리지 않는다. 말풍선과 결과 카드는 다른 명령과 같다.
 
+        ``join`` (F13, optional): the id of an open turn (``t-N``) that is to take
+        the message at its next step, whoever's turn it is. Queued only while that
+        turn is open: 409 when it is not (or the room has no turns), 400 for a
+        value that is no turn id and for a slash command. If the turn ends before
+        it read the message, the message goes to the sender's own turn.
+
         In a room that refuses while busy (``--concurrency-contract reject``) a
         message or slash command that would have to wait is refused with 409 and
         leaves nothing behind; the caller sends it again.
@@ -2162,8 +2199,11 @@ def create_app(server: WebServer) -> FastAPI:
             raise HTTPException(status_code=400, detail="chat content must be a string")
         # 말의 주인이 될 수 있는 이름인가 (F8) — 어느 길(확인 명령·줄 서기)보다 먼저다.
         conn_id, viewer = server.caller_ids(body)
+        join = body.get("join")
+        if join is not None and not server.parallel_turns:
+            raise HTTPException(status_code=409, detail=SERIAL_HAS_NO_TURNS)
         media = server.media_refs(body.get("media") or [])
-        if command_kind(content) == "confirm":
+        if join is None and command_kind(content) == "confirm":
             server.answer_confirm_command(conn_id, content, media=media, viewer=viewer)
             return JSONResponse({"accepted": True})
         # Enqueue (no immediate echo): the message shows in the live queue
@@ -2171,13 +2211,12 @@ def create_app(server: WebServer) -> FastAPI:
         # the running loop at a turn boundary to INJECT — at which point it
         # is rendered as a conversation card.
         try:
-            server.enqueue(conn_id, content, media=media, viewer=viewer)
-        except (
-            EmptyWords
-        ) as e:  # 글도 이미지도 없다 — 말이 아니다(에이전트 창과 같은 글)
+            server.enqueue(conn_id, content, media=media, viewer=viewer, join=join)
+        except (EmptyWords, JoinRefused) as e:
+            # 글도 이미지도 없다 — 말이 아니다(에이전트 창과 같은 글) · 턴에 보낼 수 없는 말이다
             raise HTTPException(status_code=400, detail=str(e)) from None
-        except RoomBusy as e:
-            # 거절 계약 — 줄 세우지 않는다. 다시 보내는 것은 보낸 쪽이다
+        except (RoomBusy, TurnEnded) as e:
+            # 거절 계약·닫힌 턴 — 줄 세우지 않는다. 다시 보내는 것은 보낸 쪽이다
             raise HTTPException(status_code=409, detail=str(e)) from None
         return JSONResponse({"accepted": True})
 
@@ -2308,10 +2347,7 @@ def create_app(server: WebServer) -> FastAPI:
             raise HTTPException(status_code=409, detail=SERIAL_HAS_NO_TURNS)
         if request.state.role == "view":
             view = {
-                key: [
-                    {**row, "owner": SYSTEM if row["owner"] == SYSTEM else ""}
-                    for row in rows
-                ]
+                key: [_turn_row_without_ids(row) for row in rows]
                 for key, rows in view.items()
             }
         return JSONResponse(view)

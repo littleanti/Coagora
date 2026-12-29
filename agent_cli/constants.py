@@ -332,6 +332,17 @@ ROOM_IS_BUSY = (
     "— send it again when the current work is done"
 )
 
+#: ``/api/input`` 의 ``join``(남의 열린 턴에 보내기, F13)을 받지 않는 글 — 턴 id 가 아니다(400) · 명령이다(400) · 열린 턴이
+#: 아니다(409 — 화면이 자기 턴으로 다시 보내기를 권한다)
+JOIN_IS_NOT_A_TURN = "join must be the id of a turn (t-N)"
+JOIN_TAKES_NO_COMMAND = (
+    "a slash command cannot join a turn — send it without join to run it as your own"
+)
+JOIN_TURN_ENDED = (
+    "no such open turn — it may have ended; send the message without join to use "
+    "your own turn"
+)
+
 
 def is_blank_words(text, media=None) -> bool:
     """사람의 말이 아닌가 — 글을 strip 하면 비고 이미지도 없다. 공백뿐인 글도 빈 글이다. 사람의 말이 들어오는 문

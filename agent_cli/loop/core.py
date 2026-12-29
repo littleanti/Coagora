@@ -58,6 +58,7 @@ from agent_cli.render import (
     render_usage_totals,
 )
 from agent_cli.session.records import interrupt_record
+from agent_cli.speaker_name import speaker_label, turn_name
 from agent_cli.tools import TOOLS
 from agent_cli.tools.registry import strip_depth_gated
 from agent_cli.tools.result import ToolResult
@@ -696,6 +697,7 @@ class AgentLoop:
         is_user: bool = True,
         request_id: str = "",
         media: list[dict] | None = None,
+        into: str = "",
     ) -> None:
         """Add a user message to the conversation + task log.
 
@@ -721,8 +723,12 @@ class AgentLoop:
         resolved requests to the final card. Set only for real user requests
         (the accounting's own gate: a routed command or a synthetic wake is
         not one).
+
+        ``into`` (F13): the turn that took this message although it is another
+        person's (`turn_name`) — part of the label, and kept in the record so
+        that the label can be taken off again.
         """
-        labeled = f"[{author}]: {text}" if author else text
+        labeled = speaker_label(author, into) + text if author else text
         self.task_log.append(labeled)
         refs = [r for r in (media or []) if isinstance(r, dict)]
         if refs:
@@ -738,6 +744,8 @@ class AgentLoop:
             record["request_id"] = request_id
         if author:
             record["author"] = author
+            if into:
+                record["into"] = into
             if not is_user:
                 record["author_is_user"] = False
         if self.ctx:
@@ -826,8 +834,15 @@ class AgentLoop:
         # 남으면 안 된다.
         rid = item.get("id") or ""
         if rid:
-            self._state.ledger.add_request(rid, author or "", text, turn=self.turn)
-        self._add_user_message(text, author, request_id=rid, media=media)
+            self._state.ledger.add_request(
+                rid,
+                author or "",
+                text,
+                turn=self.turn,
+                joined=bool(item.get("joins")),
+            )
+        into = turn_name(self._config.turn_person) if item.get("joins") else ""
+        self._add_user_message(text, author, request_id=rid, media=media, into=into)
 
     def _inject_mail(self, reply: dict) -> None:
         """레지스트리 회신 한 통을 관찰 레코드로 (teammate P1, D2) — LLM 폴링 없이 하니스가

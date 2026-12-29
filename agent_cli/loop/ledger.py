@@ -82,6 +82,15 @@ _TURN_OTHERS = (
     "Requests from other people are handled by other turns: read them as context, "
     "and do not carry them out here."
 )
+#: 다른 사람이 이 턴에 보낸 요청(F13)이 열려 있는 동안 위의 두 줄 대신 — 그 요청도 이 턴의 일이다
+_TURN_JOINED = (
+    "Another person sent a request into this turn: every request in `## Open Items` "
+    "is this turn's work, whoever wrote it. Act on all of them and answer each one."
+)
+_TURN_NOT_JOINED = (
+    "Requests from other people that are not listed there are handled by other turns: "
+    "read them as context, and do not carry them out here."
+)
 #: 시스템 턴의 것 — 이 턴에 답한 사람의 다른 요청도 그 사람의 턴이 맡으므로 "다른 사람" 으로 가르지 않는다
 _TURN_SYSTEM_OTHERS = (
     "A request in the conversation that `## Open Items` does not list is handled "
@@ -164,6 +173,8 @@ class Ledger:
         self._origin_turn = ""
         #: 요청 id → 오른 턴 (v10.119.0, 화면의 "N turns" 전용)
         self._opened: dict[str, int] = {}
+        #: 다른 사람이 이 턴에 보낸 요청의 id (F13) — `turn_block` 만 읽는다
+        self._joined: set[str] = set()
 
     # ── 출처 ──────────────────────────────────────────────
 
@@ -172,14 +183,24 @@ class Ledger:
         self._port = port
         self._origin_turn = origin_turn
 
-    def add_request(self, rid: str, author: str, text: str, *, turn: int = 0) -> None:
+    def add_request(
+        self,
+        rid: str,
+        author: str,
+        text: str,
+        *,
+        turn: int = 0,
+        joined: bool = False,
+    ) -> None:
         """``turn`` (v10.119.0): 오른 때의 턴 — 화면의 "N turns" 만 쓴다(꼬리는
-        안 읽는다). 항목 dict 에 넣지 않고 따로 둔다: 그 dict 는 최종 카드의
-        ``requests`` 로 그대로 흘러가 모양이 바뀌면 안 된다."""
+        안 읽는다). ``joined`` (F13): 이 턴의 사람이 아닌 다른 사람이 이 턴에 보냈는가. 둘 다 항목 dict 에 넣지 않고
+        따로 둔다: 그 dict 는 최종 카드의 ``requests`` 로 그대로 흘러가 모양이 바뀌면 안 된다."""
         self.requests.append(
             {"id": str(rid), "author": author or "", "text": text or ""}
         )
         self._opened.setdefault(str(rid), int(turn))
+        if joined:
+            self._joined.add(str(rid))
 
     # ── 읽기 ──────────────────────────────────────────────
 
@@ -245,7 +266,8 @@ class Ledger:
         """``## Your turn`` (병렬 턴, docs/parallel-turns/PORT_DESIGN.md F9) — 이 턴이 누구의 것이고 어느 요청에
         답하는가, 남의 요청은 맥락일 뿐이라는 것. 모델에게 주는 안내지 강제가 아니다. ``person`` 은 턴의 사람의
         이름(모르면 ""), None 이면 사람이 없는 시스템 턴이다. 인용하는 요청은 장부에 열려 있는 첫 사람 요청이다 —
-        답한 요청은 인용하지 않는다. 턴 id 는 쓰지 않는다(모델이 읽는 글에 ``t-N`` 은 없다)."""
+        답한 요청은 인용하지 않는다. 다른 사람이 이 턴에 보낸 요청(``joined``)이 열려 있는 동안만 그것도 이 턴의 일이라고
+        적는다 — 그 밖의 턴의 글은 그대로다. 턴 id 는 쓰지 않는다(모델이 읽는 글에 ``t-N`` 은 없다)."""
         opened = set(self.unanswered_human_request_ids())
         request = next((r for r in self.requests if str(r.get("id")) in opened), None)
         quote = _turn_quote(request["author"], request["text"]) if request else ""
@@ -255,11 +277,12 @@ class Ledger:
                 lines += [_TURN_SYSTEM_REQUEST, quote]
             lines.append(_TURN_SYSTEM_OTHERS)
         else:
+            joined = not opened.isdisjoint(self._joined)
             lines = [
                 _TURN_HEAD + (_TURN_REQUEST if quote else _TURN_NO_REQUEST),
                 quote or _turn_quote(person),
-                _TURN_ADDED,
-                _TURN_OTHERS,
+                _TURN_JOINED if joined else _TURN_ADDED,
+                _TURN_NOT_JOINED if joined else _TURN_OTHERS,
             ]
         return "\n".join(lines)
 

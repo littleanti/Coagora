@@ -17,7 +17,8 @@
 머리에 적은 소유자(``turn_owner`` — 사람의 말), 둘 다 없으면(모니터·예약 발화·사망 통지·줄이 사라진 회신) 시스템(`SYSTEM`).
 소유자는 같다/다르다로만 비교한다. 턴은 경계에서 자기에게 가는 것만 흡수하고(`absorb` 의 ``origin_turn``), 아무 열린 턴에도
 가지 않는 깨우는 봉투가 그 소유자의 새 턴을 연다(`next_turn`). 턴을 고르지 않는 흡수(직렬)는 이 갈래를 지나지 않는다 — 전부
-가져간다. 턴이 꺼낸 봉투와 집은 줄에는 그 턴이 적히고(``held_by``), 턴의 런이 끝나면(`end_run` 의 ``origin_turn``) 그 턴이 든
+가져간다. 사람이 남의 열린 턴을 골라 보낸 말(``joins``, F13)은 그 턴이 열려 있는 동안 그 턴에 가고, 읽히지 않은 채 턴이
+닫히면 보낸 사람의 말로 돌아간다. 턴이 꺼낸 봉투와 집은 줄에는 그 턴이 적히고(``held_by``), 턴의 런이 끝나면(`end_run` 의 ``origin_turn``) 그 턴이 든
 것만 닫는다. 턴은 한 상자(main)만 연다.
 """
 
@@ -107,8 +108,11 @@ class PostOffice:
     # ── 배달 ─────────────────────────────────────────
 
     def deliver(self, env: Envelope) -> None:
-        """``env.dst`` 의 상자에 넣는다 — 닫는 법이 있는 봉투면 그 줄을 queued 로 연다."""
+        """``env.dst`` 의 상자에 넣는다 — 닫는 법이 있는 봉투면 그 줄을 queued 로 연다. 열린 턴이 아닌 턴에 보낸
+        말(``joins``)이면 `TurnError` 이고 넣지 않는다."""
         with self.cv:
+            if env.joins and env.joins not in self._open_turns.values():
+                raise TurnError(f"{env.joins}: not an open turn")
             env = self._with_origin_turn(env)
             self._ensure_new([env])
             self._deliver(env)
@@ -423,13 +427,16 @@ class PostOffice:
             return turn, env
 
     def close_turn(self, turn_id: str) -> None:
-        """열린 턴을 닫는다 — 그 소유자에게 가던 줄 선 봉투는 그의 다음 턴을 연다(`next_turn`). 장부의 줄·줄 선 봉투가 더
+        """열린 턴을 닫는다 — 그 소유자에게 가던 줄 선 봉투는 그의 다음 턴을 연다(`next_turn`). 남이 이 턴에 보냈으나 턴이
+        읽지 못한 말(``joins``)은 같은 락 구간에서 보낸 사람의 말로 돌아간다 — 그의 열린 턴이 받거나 그의 턴을 연다. 장부의 줄·줄 선 봉투가 더
         가리키지 않는 끝난 턴은 잊는다(그 뒤 그 턴이 적힌 봉투는 무소유다). 열린 턴이 아니면 `TurnError`."""
         with self.cv:
             owner = self._owner_of_turn.get(turn_id)
             if owner is None or self._open_turns.get(owner) != turn_id:
                 raise TurnError(f"{turn_id}: not an open turn")
             del self._open_turns[owner]
+            for box in self._boxes.values():
+                box.end_joining(turn_id)
             if not self._open_turns:
                 self._idle.update(self._turn_waiting)
             kept = set(self._open_turns.values())
@@ -443,6 +450,15 @@ class PostOffice:
         """열린 턴 — 연 순서."""
         with self.cv:
             return tuple(Turn(t, o) for o, t in self._open_turns.items())
+
+    def joined_words(self, addr: str, turn_id: str) -> tuple[Envelope, ...]:
+        """턴 ``turn_id`` 이 읽어 든 말 가운데 다른 사람이 그 턴에 보낸 것(``joins``, F13) — 읽은 순서."""
+        with self.cv:
+            return tuple(
+                e
+                for held_by, e in self._box_or_empty(addr).held()
+                if held_by == turn_id and e.joins
+            )
 
     def turn_owner(self, turn_id: str) -> str:
         """아는 턴(열린 턴, 장부의 줄·줄 선 봉투가 아직 가리키는 끝난 턴)의 소유자 — 모르면 ""."""
@@ -800,8 +816,10 @@ class PostOffice:
         return replace(env, origin_turn=row.origin_turn)
 
     def _owner_of(self, env: Envelope) -> str:
-        """봉투를 받을 턴의 소유자 — 적힌 턴의 소유자(그 턴이 끝났어도 — 그의 다음 턴이 받는다), 아니면 머리의
-        ``turn_owner``, 둘 다 없으면(잊은 턴 포함) `SYSTEM`."""
+        """봉투를 받을 턴의 소유자 — 사람이 고른 턴(``joins`` — 열려 있다)의 소유자, 아니면 적힌 턴의 소유자(그 턴이
+        끝났어도 — 그의 다음 턴이 받는다), 아니면 머리의 ``turn_owner``, 다 없으면(잊은 턴 포함) `SYSTEM`."""
+        if env.joins:
+            return self._owner_of_turn[env.joins]
         if env.origin_turn:
             return self._owner_of_turn.get(env.origin_turn, SYSTEM)
         return env.turn_owner or SYSTEM

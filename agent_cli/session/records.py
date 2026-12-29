@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 
 from agent_cli.constants import RESTART_NOTICE
+from agent_cli.speaker_name import speaker_label
 
 # ── 사실 기록 — Stop 과 재시작이 컨텍스트에 남기는 한 줄 ───────────────
 
@@ -127,8 +128,9 @@ def _classify_record(message: dict) -> tuple[str, list[str], str]:
         # human query — strip the "[author]: " label for the search surface
         author = message.get("author")
         text = content
-        if author and content.startswith(f"[{author}]: "):
-            text = content[len(f"[{author}]: ") :]
+        if author:
+            label = speaker_label(author, message.get("into") or "")
+            text = content.removeprefix(label)
         return "query", [], text
 
     if role == "assistant":

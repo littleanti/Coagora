@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 from agent_cli.post.envelope import Envelope, is_human_words
 
@@ -68,6 +69,12 @@ class Postbox:
             if e.id == env_id:
                 return self._queued.pop(i)
         return None
+
+    def end_joining(self, turn_id: str) -> None:
+        """턴 ``turn_id`` 이 닫혔다 — 그 턴에 보냈으나 아직 줄 선 말은 보낸 사람의 보통 말이 된다(자리는 그대로)."""
+        self._queued = [
+            replace(e, joins="") if e.joins == turn_id else e for e in self._queued
+        ]
 
     def take_reply(self, rid: str) -> Envelope | None:
         """요청 ``rid`` 에 대한 회신 하나를 상자에서 꺼낸다(런이 들지 않는다 — `@agent` 명령의 답)."""

@@ -11,6 +11,9 @@
 // 누구나 아무 턴을 멈춘다 — 목록의 줄과 카드의 머리마다 Stop 이 있고, 누른 사람의 이름은 멈추는 동안 목록에(`stopped_by`), 멈춘 뒤엔 그 턴의
 // 카드에(`scope_end` — timeline.js) 남는다. 입력창 옆 Stop 은 내 턴(주인 = 이 브라우저의 viewer id)만이다: 화면의
 // 상태가 바뀌면 `agentcli:turns` 를 document 로 보내고, input.js 가 내 턴을 보고 그 단추를 세운다.
+//
+// 남의 턴에 말을 보낼 수도 있다(F13) — 그 턴의 Stop 옆 Join 을 누르면 입력창의 다음 말이 그 턴으로 간다(`joinTarget` —
+// input.js 가 `join` 으로 싣는다). 보내거나 ✕ 를 누르거나 그 턴이 닫히면 내 턴으로 돌아간다(기본).
 
 import { el } from "./dom.js";
 import { session } from "./state.js";
@@ -30,7 +33,8 @@ const $list = document.getElementById("turn-list");
 let counts = null; // {active, pending} — 직렬 방이면 null
 let listed = { turns: [], waiting: [] }; // `GET api/turns` 의 마지막 답
 const pressed = {}; // 턴 id → true: 여기서 정지를 눌렀고 아직 닫히지 않았다 — 서버의 `stopped_by` 가 오기 전에도 멈추는 중
-const feet = {}; // 턴 id → {el, stop, wait, stuck} — 그 턴 카드의 발치, 머리의 Stop, 발치에 그릴 두 띠의 마지막 값
+const feet = {}; // 턴 id → {el, join, stop, wait, stuck} — 그 턴 카드의 발치, 머리의 Join·Stop, 발치에 그릴 두 띠의 마지막 값
+let joining = null; // 입력창의 다음 말을 받을 남의 턴 {id, label} — null 이면 내 턴
 
 // ── 레인 ──
 // 사람마다 색 하나 — 서버가 준 그 사람의 번호 `lane` 으로 가른다(이름은 바뀌고 겹친다). 번호가 없으면(시스템 턴) 색도 없다.
@@ -59,6 +63,11 @@ function nameOf(turn) {
   if (turn.owner === viewerId) return "your turn " + turn.id;
   return (turn.owner === SYSTEM ? "the system turn " : turn.label + "'s turn ") + turn.id;
 }
+/** 그 턴에 요청을 보내 둔 다른 사람들 — 그 턴을 멈추면 함께 멈춘다. 없으면 "". */
+export function alsoStops(turn) {
+  const names = (turn.joined || []).map(function (p) { return p.owner === viewerId ? "you" : p.label; });
+  return names.length ? "also stops requests from " + names.join(", ") : "";
+}
 
 /** 열린 턴 하나를 멈춘다. 상한 없이 기다린다 — 늦게라도 닿으면 멈춘다. 이미 닫힌 턴(404)은 실패가 아니다. */
 export function stopTurn(id) {
@@ -85,6 +94,43 @@ export function stopTurn(id) {
   );
 }
 
+// ── 남의 턴에 보내기 ──
+/** 입력창의 다음 말이 갈 남의 턴 ``{id, label}`` — null 이면 내 턴. */
+export function joinTarget() {
+  return joining;
+}
+/** 다음 말을 내 턴으로 되돌린다. */
+export function leaveJoin() {
+  if (!joining) return;
+  joining = null;
+  draw();
+}
+function toggleJoin(id) {
+  if (joining && joining.id === id) return leaveJoin();
+  const turn = listed.turns.find(function (t) { return t.id === id; });
+  if (!turn) return;
+  joining = { id: id, label: turn.label };
+  draw();
+  document.dispatchEvent(new CustomEvent("agentcli:join")); // input.js 가 main 창의 입력창으로 데려간다
+}
+function joinButton(id) {
+  const b = el("button", ["btn-ghost", "turn-join"], "Join");
+  b.type = "button";
+  b.addEventListener("click", function (e) {
+    e.stopPropagation(); // 카드를 접지 않는다 (Stop 과 같다)
+    toggleJoin(id);
+  });
+  return b;
+}
+/** 다른 사람의 턴에만 보인다 — 내 턴에는 보통 말이 가고, 시스템 턴은 사람의 것이 아니다. */
+function labelJoin(b, turn) {
+  b.hidden = turn.owner === viewerId || turn.owner === SYSTEM;
+  b.disabled = isStopping(turn);
+  b.setAttribute("aria-pressed", String(!!joining && joining.id === turn.id));
+  b.title = "Send your next message into " + nameOf(turn);
+  b.setAttribute("aria-label", "Join " + nameOf(turn));
+}
+
 function stopButton(id) {
   const b = el("button", ["btn-danger", "turn-stop"]);
   b.type = "button";
@@ -98,7 +144,8 @@ function labelStop(b, turn) {
   const wait = isStopping(turn);
   b.textContent = wait ? "Stopping…" : "Stop";
   b.disabled = wait;
-  b.title = (wait ? "Stopping " : "Stop ") + nameOf(turn);
+  const others = alsoStops(turn);
+  b.title = (wait ? "Stopping " : "Stop ") + nameOf(turn) + (others && " — " + others);
   b.setAttribute("aria-label", b.title);
 }
 
@@ -106,15 +153,20 @@ function labelStop(b, turn) {
 function footOf(id) {
   if (!feet[id]) {
     const node = el("div", ["turn-foot"]);
+    const join = joinButton(id);
     const stop = stopButton(id);
-    node.hidden = stop.hidden = true;
-    feet[id] = { el: node, stop: stop, wait: null, stuck: null };
+    node.hidden = join.hidden = stop.hidden = true;
+    feet[id] = { el: node, join: join, stop: stop, wait: null, stuck: null };
   }
   return feet[id];
 }
 /** 그 턴 카드의 발치 — timeline.js 가 카드 맨 끝에 붙인다(카드를 접어도 보인다). */
 export function turnFoot(id) {
   return footOf(id).el;
+}
+/** 그 턴의 Join — timeline.js 가 카드 머리의 Stop 앞에 붙인다. 다른 사람의 열린 턴에만 보인다. */
+export function turnJoin(id) {
+  return footOf(id).join;
 }
 /** 그 턴의 Stop — timeline.js 가 카드 머리에 붙인다. 열린 턴의 목록에 있는 동안만 보인다. */
 export function turnStop(id) {
@@ -126,9 +178,13 @@ function drawFoot(id) {
   f.el.innerHTML = "";
   f.el.hidden = !f.wait && !f.stuck;
   f.stop.hidden = !turn;
-  if (turn) labelStop(f.stop, turn);
+  f.join.hidden = !turn;
+  if (turn) {
+    labelJoin(f.join, turn);
+    labelStop(f.stop, turn);
+  }
   if (f.wait) {
-    // "type to steer it" 은 그 턴의 사람에게만 참이다 — 남의 말은 자기 턴을 연다
+    // "type to steer it" 은 그 턴의 사람에게만 참이다 — 남의 말은 Join 을 누르지 않으면 자기 턴을 연다
     const steer = turn && turn.owner === viewerId ? " — type to steer it or give new work" : "";
     f.el.appendChild(el("div", ["turn-wait"], "⏳ main is waiting for " + waitingFor(f.wait) + steer));
   }
@@ -148,8 +204,11 @@ function row(id, person, note) {
   if (id) r.dataset.turn = id;
   r.appendChild(el("span", ["turn-id"], id || "…"));
   const name = el("span", ["turn-who"]);
-  name.append(person.owner === SYSTEM ? "⚙ system" : el("bdi", [], person.label));
-  if (person.owner === viewerId) name.append(" (you)");
+  [person].concat(person.joined || []).forEach(function (p, i) {
+    if (i) name.append(" + ");
+    name.append(p.owner === SYSTEM ? "⚙ system" : el("bdi", [], p.label));
+    if (p.owner === viewerId) name.append(" (you)");
+  });
   name.title = name.textContent;
   r.appendChild(name);
   const n = el("span", ["turn-note"]);
@@ -170,14 +229,17 @@ function noteOf(turn) {
 function drawList() {
   const act = document.activeElement;
   const focused = act && $list.contains(act) ? act.parentNode.dataset.turn : null;
+  const onJoin = !!focused && act.classList.contains("turn-join");
   $list.innerHTML = "";
   $list.hidden = listed.turns.length + listed.waiting.length === 0;
   listed.turns.forEach(function (t) {
     const r = row(t.id, t, noteOf(t));
+    const join = r.appendChild(joinButton(t.id));
     const stop = r.appendChild(stopButton(t.id));
+    labelJoin(join, t);
     labelStop(stop, t);
     $list.appendChild(r);
-    if (t.id === focused) stop.focus(); // 다시 그려도 키보드 초점을 잃지 않는다
+    if (t.id === focused) (onJoin ? join : stop).focus(); // 다시 그려도 키보드 초점을 잃지 않는다
   });
   listed.waiting.forEach(function (w) {
     $list.appendChild(row("", w, "waiting for a free turn"));
@@ -213,6 +275,12 @@ function refresh() {
     .then(function (view) {
       fetching = false;
       listed = view;
+      const target = joining && listed.turns.find(function (t) { return t.id === joining.id; });
+      if (target) joining.label = target.label; // 이름을 바꿨을 수 있다
+      else if (joining) {
+        attachMessage(joining.label + "'s turn has ended — your message will " + (myTurn() ? "go to" : "open") + " your own turn");
+        joining = null;
+      }
       draw();
       if (again) refresh();
     });
@@ -229,6 +297,17 @@ es.addEventListener("worker_state", function (e) {
 es.addEventListener("viewers", refresh); // 이름이 바뀌었을 수 있다
 es.addEventListener("snapshot_end", refresh);
 es.addEventListener("turn_stopping", refresh); // 누가 정지를 눌렀다
+let openRequests = ""; // 📋 띠에 있던 사람의 요청 번호들
+es.addEventListener("open_items", function (e) {
+  // 요청이 턴에 들었거나 답을 받았다 — 그 턴에 요청을 둔 사람들(`joined`)이 바뀌었을 수 있다
+  const ids = JSON.parse(e.data).items
+    .filter(function (i) { return i.source === "user"; })
+    .map(function (i) { return i.id; })
+    .join();
+  if (ids === openRequests) return;
+  openRequests = ids;
+  refresh();
+});
 es.addEventListener("scope_start", function (e) {
   if (JSON.parse(e.data).kind === "turn") refresh();
 });
@@ -237,6 +316,7 @@ es.addEventListener("scope_end", function (e) {
   if (d.kind !== "turn") return;
   if (feet[d.task_id]) {
     feet[d.task_id].el.remove();
+    feet[d.task_id].join.remove();
     feet[d.task_id].stop.remove();
   }
   delete feet[d.task_id];

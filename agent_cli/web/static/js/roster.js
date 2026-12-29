@@ -207,6 +207,11 @@ function qRender() {
     const txt = el("span", ["queue-text"]);
     txt.append("⏳ [", el("bdi", [], it.nickname), "] " + it.text);
     row.appendChild(txt);
+    if (it.joins) {
+      const into = el("span", ["queue-joins"], "joins " + it.joins); // 턴 목록의 그 턴
+      into.title = "Goes into turn " + it.joins + " at its next step";
+      row.appendChild(into);
+    }
     if (Array.isArray(it.media) && it.media.length) row.appendChild(miniThumbs(it.media));
     if (!it.mail && myConns.has(it.conn_id)) {
       const x = el("button", ["queue-cancel"]);

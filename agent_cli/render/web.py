@@ -55,6 +55,7 @@ from agent_cli.render import replay_order
 from agent_cli.render.base import Renderer
 from agent_cli.render.web_hub import EventHub, _JsonReady
 from agent_cli.session.records import is_final_record
+from agent_cli.speaker_name import speaker_label
 from agent_cli.token_estimator import estimate_tokens
 from agent_cli.turns import SYSTEM
 
@@ -1138,14 +1139,15 @@ class WebRenderer(Renderer):
                     # hygiene only, live code never compares that string.
                     author = msg.get("author") or ""
                     is_user = msg.get("author_is_user", True) and author != "🤝 agent"
+                    label = speaker_label(author, msg.get("into") or "")
                     rid = str(msg.get("request_id") or "")
                     if rid and hidx is not None:
                         self.note_request(rid, hidx)
                     if rid:
                         # 라벨(`[닉]: `)을 떼어 라이브가 실어 보내는 원문과 같게.
                         raw = content
-                        if author and raw.startswith(f"[{author}]: "):
-                            raw = raw[len(author) + 4 :]
+                        if author:
+                            raw = raw.removeprefix(label)
                         self._replay_requests[rid] = {
                             "id": rid,
                             "author": author,
@@ -1153,6 +1155,10 @@ class WebRenderer(Renderer):
                         }
                     media = msg.get("media") or None  # v10.60.0 썸네일 재생
                     if author and is_user:
+                        if msg.get("into"):  # 화면의 말머리는 라이브처럼 이름뿐이다
+                            content = speaker_label(author) + content.removeprefix(
+                                label
+                            )
                         self.push_user_message(content, author=author, media=media)
                     elif author and not is_user:
                         # 사람이 아닌 발신자 = 에이전트 메일 깨우기. 라이브처럼
@@ -1731,6 +1737,16 @@ class WebRenderer(Renderer):
                     del self._open_items_by_owner[owner]
                 payload = self._open_items_payload_locked(gone)
             self._send_open_items(payload)
+
+    def open_request_ids(self, owner: str) -> frozenset[str]:
+        """``owner`` 의 장부에 아직 열려 있는 사람의 요청 번호 — 그의 마지막 스냅샷(`open_items`)에서. 읽기만 한다."""
+        with self._lock:
+            snapshot = self._open_items_by_owner.get(owner) or {}
+            return frozenset(
+                str(it.get("id"))
+                for it in snapshot.get("items") or []
+                if it.get("source") == "user"
+            )
 
     def _open_items_payload_locked(self, fallback: dict) -> dict:
         """띠 한 장 — 열린 항목이 있는 주인들의 항목과 예산이 있는 주인 가운데 가장 적은 예산(없으면 ``fallback``

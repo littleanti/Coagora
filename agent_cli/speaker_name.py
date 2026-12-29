@@ -16,3 +16,17 @@ def speaker_name(raw: str) -> str:
     이름이 ``a]: b`` 이면 모델은 ``a`` 가 ``b]: …`` 라고 말한 것으로 읽고, ``a`` 뒤에 줄을 바꿔 ``[bob`` 이라
     하면 다음 줄이 ``bob`` 의 말이 된다. 이름은 늘 한 줄이다."""
     return _MARK_END.sub("]", _DIRECTION.sub("", _CONTROL.sub(" ", raw)))
+
+
+def speaker_label(author: str, into: str = "") -> str:
+    """대화의 말머리 — ``[bob]: ``. ``into`` 는 그 말을 받은 남의 턴(F13): ``[bob, into ann's turn]: `` — 대화를 나눠 쓰는
+    턴마다, 보낸 사람 자신의 턴까지, 그 말이 누구의 일인지 이 줄에서 읽는다."""
+    return f"[{author}, into {into}]: " if into else f"[{author}]: "
+
+
+def turn_name(person: str | None) -> str:
+    """``into`` 에 적는 턴의 이름 — ``person`` 은 그 턴의 사람(``LoopConfig.turn_person``): 이름을 모르면 "", 사람이 연 턴이
+    아니면 None."""
+    if person is None:
+        return "a turn nobody opened"
+    return f"{person}'s turn" if person else "another person's turn"

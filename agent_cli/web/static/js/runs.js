@@ -5,6 +5,8 @@ import {
   $chatStop,
   $chatStopMore,
   $input,
+  $joinBar,
+  $joinWho,
   $messages,
   $send,
   $stopMenu,
@@ -36,7 +38,7 @@ import { miniThumbs, thumbStrip } from "./thumbs.js";
 import { makeRow, peerLabel } from "./cards.js";
 import { attachMessage } from "./attach.js";
 import { sendOnce } from "./send.js";
-import { busyForMe, roomIsParallel } from "./turns.js";
+import { busyForMe, joinTarget, roomIsParallel } from "./turns.js";
 
 // ── 런 블록 (v9.23.0, docs/chat-ui §12) ─────────────────────
 // 에이전트 채널의 단위는 **런**이다: 런이 시작될 때 블록이 열리고
@@ -616,12 +618,18 @@ export function ovApplyChannelInput() {
   var dead = ovActiveDead();
   $input.disabled = dead;
   if ($send) $send.disabled = dead;
+  // 다음 말이 남의 턴으로 가면 입력창 위에 그렇게 선다 — main 창에서만(에이전트 창의 말은 그 에이전트에게 간다)
+  var target = ovActiveChannel === "main" ? joinTarget() : null;
+  if ($joinBar) $joinBar.hidden = !target;
+  if (target && $joinWho) $joinWho.textContent = target.label;
   if (dead && ovActiveAgent().ends_after_task) {
     $input.placeholder = "This run agent finished its task — pick another channel";
   } else if (dead) {
     $input.placeholder = "✕ This agent has exited — pick another channel or revive it with ↻";
   } else if (ovActiveChannel !== "main") {
     $input.placeholder = "To " + ovAgentLabel(ovActiveChannel) + "… (Enter to send)";
+  } else if (target) {
+    $input.placeholder = "To " + target.label + "'s turn… (Enter to send)";
   } else {
     $input.placeholder = busyForMe() && session.refusesWhenBusy
       ? "The room is busy and does not queue messages — send yours when the current work is done"

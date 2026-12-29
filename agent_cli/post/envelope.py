@@ -42,6 +42,9 @@ class Envelope:
     #: 이 봉투를 받을 턴의 소유자(F7 — D2) — 만드는 쪽이 정한다: 사람의 말이면 그 사람(`MainInput.enqueue`). 창구는
     #: 같다/다르다로만 비교한다. 턴이 적힌 봉투는 그 턴의 소유자가 이것보다 앞서고, 둘 다 비면 무소유(시스템 턴, D2-b).
     turn_owner: str = ""
+    #: 사람이 골라 보낸 **남의** 열린 턴(F13) — 그 턴이 열려 있는 동안은 그 턴이 받고, 읽지 못한 채 닫히면 창구가 지워
+    #: ``turn_owner``(보낸 사람)의 말로 되돌린다(`PostOffice.close_turn`). 줄 선 봉투에 적혀 있으면 그 턴은 열려 있다.
+    joins: str = ""
     payload: Mapping[str, Any] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
@@ -108,12 +111,14 @@ def words(
     *,
     turn_owner: str = "",
     origin_turn: str,
+    joins: str = "",
     ts: float = 0.0,
     payload: Mapping[str, Any] | None = None,
 ) -> Envelope:
     """사람의 말 — 줄 없이 상자에 선다(main 앞: 꺼내기 전에는 취소·명령으로 빠질 수 있고, 줄은 받는 쪽이 집을 때
     연다). 재시작하면 대기 중이던 말은 사라진다(봉투는 저장하지 않는다 — 5c-0). ``turn_owner`` 는 그 말을 받을 턴의
-    소유자 — 비면 무소유(예약 발화). ``origin_turn`` 은 받을 턴이 정해진 말의 그 턴(있으면 ``turn_owner`` 보다 앞선다), 없으면 ""."""
+    소유자 — 비면 무소유(예약 발화). ``origin_turn`` 은 받을 턴이 정해진 말의 그 턴(있으면 ``turn_owner`` 보다 앞선다), 없으면 "".
+    ``joins`` 는 보낸 사람이 고른 남의 열린 턴(F13)."""
     return Envelope(
         id,
         "request",
@@ -122,6 +127,7 @@ def words(
         text,
         turn_owner=turn_owner,
         origin_turn=origin_turn,
+        joins=joins,
         ts=ts,
         payload=payload or _EMPTY,
     )

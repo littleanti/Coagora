@@ -5,7 +5,7 @@ import { $messages, el } from "./dom.js";
 import { scheduleScroll, showOpened } from "./scroll.js";
 import { es } from "./sse.js";
 import { attachCopy } from "./copy.js";
-import { laneColor, turnFoot, turnStop } from "./turns.js";
+import { laneColor, turnFoot, turnJoin, turnStop } from "./turns.js";
 import { applyChannelFilter } from "./channels.js";
 import { ctxApplyToCard, frameForCard, frameOfScope, frames, frameTouch } from "./frames.js";
 import {
@@ -210,7 +210,7 @@ function ensureTaskGroup(taskId, agent, taskText, kind, parent, hidx, cardKey, l
   header.appendChild(subEl);
   header.appendChild(statusEl);
   header.appendChild(meta);
-  if (open) header.appendChild(turnStop(taskId)); // 누구나 누른다 — 접어도, 긴 카드를 내려도 보인다
+  if (open) header.append(turnJoin(taskId), turnStop(taskId)); // 누구나 누른다 — 접어도, 긴 카드를 내려도 보인다
 
   const body = el("div", ["task-body"]);
   body.hidden = !open; // default collapsed

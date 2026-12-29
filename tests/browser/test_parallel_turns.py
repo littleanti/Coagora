@@ -131,7 +131,7 @@ def _screen(page) -> dict:
           .filter(shown).map(text),
         rows: [...document.querySelectorAll('#turn-list .turn-row')].map((r) => [
           text(r.querySelector('.turn-id')), text(r.querySelector('.turn-who')),
-          text(r.querySelector('.turn-note')), text(r.querySelector('button')), r.dataset.lane]),
+          text(r.querySelector('.turn-note')), text(r.querySelector('.turn-stop')), r.dataset.lane]),
       };
     }"""
     )
@@ -508,6 +508,247 @@ class TestStoppingATurn:
         _until(ann, turn.stop.is_set, "anyone may stop it")
 
 
+class TestJoiningATurn:
+    """남의 턴에 보내기(F13) — Join 을 누르면 다음 말 하나가 그 턴으로 간다."""
+
+    @staticmethod
+    def _bar(page) -> str:
+        """입력창 위의 띠 — 서 있지 않으면 ""."""
+        bar = page.locator("#join-bar")
+        return bar.locator("span").inner_text() if bar.is_visible() else ""
+
+    @staticmethod
+    def _notice(page, text: str) -> None:
+        page.locator(".attach-msg", has_text=text).wait_for()
+
+    @staticmethod
+    def _names(page, turn) -> str:
+        return _row(page, turn).locator(".turn-who").inner_text()
+
+    def _queued(self, room) -> list:
+        return [
+            (i["text"], i["nickname"], i.get("joins"))
+            for i in room.server.queue_snapshot()
+        ]
+
+    def _absorb(self, room, turn, open_ids=None) -> None:
+        """그 턴이 경계에서 줄의 말을 받고 장부를 알린다 — ``open_ids`` 면 그 요청만 아직 열려 있다."""
+        got = room.server.main_input.post.absorb(MAIN, origin_turn=turn.id)
+        room.server.broadcast_queue()
+        (owner,) = [
+            t.owner for t in room.server.main_input.post.turns() if t.id == turn.id
+        ]
+        ids = [e.id for e in got] if open_ids is None else open_ids
+        items = [{"id": i, "source": "user", "who": "", "text": "x"} for i in ids]
+        snapshot = {"items": items, "budget": {"left": 8, "total": 8}}
+        turn.do(lambda r: r.open_items(snapshot, owner=f"main:{owner}"))
+
+    def test_the_next_message_goes_into_that_turn_and_the_one_after_does_not(self, two):
+        room, ann, bob, a, _b = two
+        plain = bob.get_attribute("#input", "placeholder")
+        assert self._bar(bob) == ""
+        join = _row(bob, a).locator(".turn-join")
+        assert join.get_attribute("aria-label") == f"Join ann's turn {a.id}"
+        join.click()
+        assert self._bar(bob) == "Your next message joins ann's turn"
+        assert join.get_attribute("aria-pressed") == "true"
+        assert bob.get_attribute("#input", "placeholder").startswith("To ann's turn")
+        assert bob.evaluate("document.activeElement.id") == "input"
+        _say(bob, "for ann's turn")
+        _until(bob, lambda: self._bar(bob) == "", "back to an own turn")
+        assert bob.get_attribute("#input", "placeholder") == plain
+        _say(bob, "for my own")
+        assert self._queued(room) == [
+            ("for ann's turn", "bob", a.id),
+            ("for my own", "bob", None),
+        ]
+        # 줄 선 동안 누구에게나 어느 턴으로 가는지 보인다
+        for page in (ann, bob):
+            notes = page.locator("#queue-list .queue-joins")
+            notes.first.wait_for()
+            assert notes.all_inner_texts() == [f"joins {a.id}"]
+        assert bob.errors == ann.errors == []
+
+    def test_the_list_and_the_stops_name_whose_requests_a_turn_holds(self, two):
+        room, ann, bob, a, b = two
+        _row(bob, a).locator(".turn-join").click()
+        _say(bob, "for ann's turn")
+        assert "bob" not in self._names(ann, a)  # 아직 줄에 있다
+        self._absorb(room, a)
+        _until(ann, lambda: self._names(ann, a) == "ann (you) + bob", "bob is named")
+        _until(bob, lambda: self._names(bob, a) == "ann + bob (you)", "and to bob")
+        assert self._names(bob, b) == "bob (you)"
+        title = _row(ann, a).locator(".turn-stop").get_attribute("title")
+        assert title == f"Stop your turn {a.id} — also stops requests from bob"
+        assert "also stops requests from bob" in ann.get_attribute(
+            "#chat-stop", "title"
+        )
+        for stop in (
+            _row(bob, a).locator(".turn-stop"),
+            _card(bob, a).locator(CARD_STOP),
+        ):
+            assert "also stops requests from you" in stop.get_attribute("title")
+        self._absorb(room, a, open_ids=[])  # 답을 받았다
+        _until(ann, lambda: self._names(ann, a) == "ann (you)", "bob's is answered")
+        assert "also stops" not in ann.get_attribute("#chat-stop", "title")
+
+    def test_the_keyboard_joins_and_takes_it_back(self, two):
+        room, _ann, bob, a, _b = two
+        join = _row(bob, a).locator(".turn-join")
+        join.focus()
+        a.do(lambda r: r.stale_loop({"turns_without_new": 3}))
+        _row(bob, a).locator(".turn-note", has_text="no new results").wait_for()
+        focused = bob.evaluate("document.activeElement.getAttribute('aria-label')")
+        assert focused == f"Join ann's turn {a.id}"  # 다시 그려도 초점이 남는다
+        bob.keyboard.press("Enter")
+        assert self._bar(bob) != ""
+        off = bob.locator("#join-off")
+        assert off.get_attribute("aria-label") == "Send to your own turn instead"
+        off.focus()
+        bob.keyboard.press("Enter")
+        assert self._bar(bob) == ""
+        assert bob.evaluate("document.activeElement.id") == "input"
+        # 다시 눌러도 물러난다
+        join.click()
+        join.click()
+        assert self._bar(bob) == ""
+        assert join.get_attribute("aria-pressed") == "false"
+        _say(bob, "mine after all")
+        assert self._queued(room) == [("mine after all", "bob", None)]
+
+    def test_every_other_persons_card_has_it_too(self, two):
+        room, _ann, bob, a, b = two
+        theirs = _card(bob, a).locator("> .task-header .turn-join")
+        assert theirs.get_attribute("aria-label") == f"Join ann's turn {a.id}"
+        # 내 턴에는 없다 — 카드에도 목록에도
+        assert _card(bob, b).locator("> .task-header .turn-join").is_hidden()
+        assert _row(bob, b).locator(".turn-join").is_hidden()
+        body = _card(bob, a).locator("> .task-body")
+        was = body.is_hidden()
+        theirs.click()
+        assert self._bar(bob) != "" and body.is_hidden() == was
+        assert theirs.get_attribute("aria-pressed") == "true"
+        assert "Join" not in bob.evaluate("window.__timelineMarkdown()")
+        room.close_turn(a)
+        _card(bob, a).locator(".task-meta", has_text="s").first.wait_for()
+        _until(bob, lambda: theirs.count() == 0, "a closed turn has no Join")
+
+    def test_a_system_turn_has_none(self, room, people):
+        ann = people("ann")
+        room.server.main_input.post.deliver(envelope.system("m-1", "job", MAIN, "done"))
+        s = room.open_turn()
+        _row(ann, s).locator(".turn-stop").wait_for()
+        assert _row(ann, s).locator(".turn-join").is_hidden()
+        assert _card(ann, s).locator("> .task-header .turn-join").is_hidden()
+
+    @pytest.mark.parametrize("own", [True, False], ids=["open", "none"])
+    def test_when_that_turn_ends_the_message_is_my_own_again(self, two, own):
+        room, _ann, bob, a, b = two
+        _row(bob, a).locator(".turn-join").click()
+        bob.fill("#input", "half written")
+        if not own:
+            room.close_turn(b)
+            _until(bob, lambda: _row(bob, b).count() == 0, "bob has no turn")
+            assert self._bar(bob) != ""  # 다른 턴이 닫힌 것은 상관없다
+        room.close_turn(a)
+        verb = "go to" if own else "open"
+        self._notice(bob, f"ann's turn has ended — your message will {verb} your own")
+        assert self._bar(bob) == ""
+        assert bob.input_value("#input") == "half written"
+        _say(bob, "sent now")
+        assert self._queued(room) == [("sent now", "bob", None)]
+
+    def test_a_turn_that_ended_while_sending_keeps_the_words(self, two):
+        """화면이 그 끝을 듣기 전에 보냈다 — 409 는 글을 남기고, 다시 보내면 내 턴이다."""
+        room, _ann, bob, a, _b = two
+        asked = []
+        bob.on(
+            "request",
+            lambda r: (
+                r.url.split("?")[0].endswith("/api/input")
+                and asked.append(r.post_data_json.get("join"))
+            ),
+        )
+        bob.route("**/api/turns", lambda route: route.abort())  # 끝을 듣지 못한다
+        _row(bob, a).locator(".turn-join").click()
+        room.close_turn(a)
+        bob.fill("#input", "just too late")
+        bob.press("#input", "Enter")
+        self._notice(bob, "Not sent — ann's turn has ended. Send again")
+        assert self._bar(bob) == ""
+        assert bob.input_value("#input") == "just too late"
+        assert room.server.queue_snapshot() == []
+        bob.press("#input", "Enter")
+        bob.wait_for_function("() => document.getElementById('input').value === ''")
+        assert self._queued(room) == [("just too late", "bob", None)]
+        assert asked == [a.id, None]
+
+    def test_a_refused_command_leaves_the_choice(self, two):
+        room, _ann, bob, a, _b = two
+        _row(bob, a).locator(".turn-join").click()
+        bob.fill("#input", "/help")
+        bob.press("#input", "Enter")
+        self._notice(bob, "a slash command cannot join a turn")
+        assert self._bar(bob) != "" and bob.input_value("#input") == "/help"
+        assert room.server.queue_snapshot() == []
+
+    def test_pressed_in_an_agents_window_it_goes_to_main(self, two):
+        room, _ann, bob, a, _b = two
+        agent = {"key": "agt-1", "id": "agt-1", "state": "idle", "waiting": 0}
+        room.renderer.agent_roster(
+            [{**agent, "profile": "p", "ctx_dir": "agents/agt-1"}]
+        )
+        bob.locator('.ov-ch[data-key="agt-1"]').click()
+        _row(bob, a).locator(".turn-join").click()
+        assert self._bar(bob) != ""
+        # 에이전트에게 쓰는 동안에는 서지 않고, 돌아오면 그대로다
+        bob.locator('.ov-ch[data-key="agt-1"]').click()
+        assert self._bar(bob) == ""
+        bob.locator('.ov-ch[data-key="main"]').click()
+        assert self._bar(bob) != ""
+        _say(bob, "for ann's turn")
+        assert self._queued(room) == [("for ann's turn", "bob", a.id)]
+
+    def test_words_to_an_agent_leave_the_choice(self, two):
+        """에이전트 창에서 보낸 말은 그 턴으로 가지 않고, 고른 것도 쓰지 않는다 — main 의 다음 말이 간다."""
+        room, _ann, bob, a, _b = two
+        agent = {"key": "agt-1", "id": "agt-1", "state": "idle", "waiting": 0}
+        room.renderer.agent_roster(
+            [{**agent, "profile": "p", "ctx_dir": "agents/agt-1"}]
+        )
+        bodies = []
+
+        def taken(route):
+            bodies.append(route.request.post_data_json)
+            route.fulfill(json={"accepted": True})
+
+        bob.route("**/api/agent/agt-1/input", taken)
+        _row(bob, a).locator(".turn-join").click()
+        bob.locator('.ov-ch[data-key="agt-1"]').click()
+        _say(bob, "for the agent")
+        assert [b["content"] for b in bodies] == ["for the agent"]
+        assert "join" not in bodies[0]
+        bob.locator('.ov-ch[data-key="main"]').click()
+        assert self._bar(bob) == "Your next message joins ann's turn"
+        _say(bob, "for ann's turn")
+        assert self._queued(room) == [("for ann's turn", "bob", a.id)]
+
+    def test_the_bar_follows_a_rename(self, two):
+        _room, ann, bob, a, _b = two
+        _row(bob, a).locator(".turn-join").click()
+        _rename(ann, "anna")
+        _until(bob, lambda: "anna's turn" in self._bar(bob), "the new name")
+
+    def test_a_cancelled_joined_message_is_gone(self, two):
+        room, ann, bob, a, _b = two
+        _row(bob, a).locator(".turn-join").click()
+        _say(bob, "never mind")
+        ann.locator("#queue-list .queue-joins").wait_for()
+        assert ann.locator("#queue-list .queue-cancel").count() == 0
+        bob.locator("#queue-list .queue-cancel").click()
+        _until(bob, lambda: room.server.queue_snapshot() == [], "taken back")
+
+
 class TestWaitingForATurn:
     def test_waiting_people_are_listed_and_cancel_only_their_own_words(
         self, two, people
@@ -785,7 +1026,7 @@ def _conversation(page) -> list:
         """() => {
           const text = (n) => {
             const c = n.cloneNode(true);
-            c.querySelectorAll('.card-time, .card-copy, .final-answers, button').forEach((t) => t.remove());
+            c.querySelectorAll('.card-time, .row-time, .card-copy, .final-answers, button').forEach((t) => t.remove());
             return c.textContent.replace(/\\s+/g, ' ').trim();
           };
           return [...document.getElementById('messages').children].map((c) => c.dataset.kind !== 'turn' ? text(c) : [
