@@ -1,0 +1,10 @@
+# Only what the Dockerfile copies.
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!NOTICE
+!agent_cli
+!docker
+**/__pycache__
+**/*.pyc

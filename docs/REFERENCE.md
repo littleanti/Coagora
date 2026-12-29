@@ -35,6 +35,20 @@ GitHub CLI(`gh`)로 최신 릴리스 태그를 확인하고(private repo 인증�
 
 **포크(Coagora) 빌드**: 버전 끝에 PEP 440 local 라벨 `+pt.N` 이 붙은 빌드(예: `10.189.0+pt.1` — 마지막으로 병합한 upstream 버전 + 포크 일련번호)는 upstream(`dujeonglee/agent-cli`) 이 아니라 포크 저장소 `littleanti/Coagora` 의 릴리스만 확인하고 받습니다 — upstream 릴리스를 깔면 포크 기능이 조용히 사라지기 때문입니다. 버전 비교는 PEP 440 순서를 따라 같은 upstream 버전 안에서는 `+pt.N` 의 N 으로, 다르면 upstream 버전으로 정합니다(`10.189.0+pt.2` > `10.189.0+pt.1` > `10.189.0`, `10.190.0` > `10.189.0+pt.9`). 다른 local 라벨(`+hotfix.3` 등)은 라벨이 없는 것으로 봅니다 — 그 숫자는 버전이 아니라 업데이트로 권하지 않습니다. 확인 줄 끝의 괄호가 본 저장소입니다(`current: v10.189.0+pt.1   latest: v10.189.0+pt.2   (littleanti/Coagora)`). 포크에 릴리스가 없으면 `Could not fetch latest release` 로 끝나고 아무것도 바꾸지 않습니다.
 
+### Docker 이미지 (`+pt.34`)
+
+`ghcr.io/littleanti/coagora` 는 병렬 턴을 켠 방 하나를 엽니다. 필요한 것은 모델 서버의 주소(`AGENT_CLI_BASE_URL`)뿐이고(`--demo` 는 그것도 필요 없습니다), 쓰는 법은 [docker/README.md](../docker/README.md)(영문)에 있습니다.
+
+- 시작 프로그램(`docker/start.py`)이 하는 일: 주소의 `localhost` 를 Docker 를 돌리는 컴퓨터(`host.docker.internal`)로 바꾸고, 서버의 모델 목록에서 모델을 정하고(하나면 그것, 여럿이면 목록을 보여 주고 종료 코드 `1`), 비어 있는 `/workspace` 에 연습용 프로젝트를 넣은 뒤 `agent-cli web --host 0.0.0.0 --no-browser --port 8080 --concurrency-contract parallel --dialect <이름으로 어림>` 이 됩니다.
+- 이미지 이름 뒤에 적은 옵션은 그대로 `agent-cli web` 에 가고, 위의 기본값을 이깁니다. `--base-url`·`--model`·`--api-key`·`--provider` 도 환경변수보다 먼저이고, 주소의 `localhost` 는 여기서도 같게 바뀝니다.
+- 주소가 `http://`·`https://` 로 시작하지 않거나, 사용자 이름·비밀번호(`user:pass@`)가 들었거나, 포트가 숫자가 아니면 까닭 한 줄과 종료 코드 `1` 입니다. 주소와 키는 그 줄에 나오지 않습니다.
+- `AGENT_CLI_PROVIDER=anthropic` 이면 주소 `AGENT_CLI_BASE_URL=https://api.anthropic.com/v1` 도 주어야 합니다. 모델 목록은 시작 프로그램이 묻지 않습니다.
+- **`--demo`**: 모델 서버 없이 방을 엽니다. 컨테이너 안의 대본(`docker/demo_model.py`)이 모델 자리에서 답합니다 — AI 가 아니라는 것은 시작할 때의 첫 줄, 방 제목 `Demo with a scripted model (no AI)`(`--title` 을 주면 그것), 모델 이름 `scripted-demo-no-ai`, 답마다의 끝줄이 말합니다. 다른 모델 설정(환경변수와 옵션)은 쓰지 않습니다. 도구 호출은 진짜이고, 대본의 다음 걸음은 그 결과를 보고 정합니다.
+  - 아는 말은 셋입니다: `Fix the failing tests`(읽고, 고치고, 테스트를 돌린다 — 1분쯤), `Which modules use average_price?`(찾아서 답한다 — 10초쯤), `Add type hints to every function in shop/cart.py`(첫 말과 같은 파일을 고친다 — 첫 턴의 다음 편집을 기다렸다가 쓰므로 `write_file` 의 거절("남이 바꾼 파일 위의 `write_file` 은 거절합니다")이 보인다). 낱말로 맞추고, 다른 말에는 대본이라고 답합니다.
+  - 이미 고친 연습용 프로젝트면 고칠 것이 없다고 답하고, 사람이 멈춘 턴 뒤에 다시 시키면 남은 것만 고칩니다.
+- 방에서 하는 커밋의 이름은 따로 정하지 않으면 `Coagora room <room@coagora.invalid>` 입니다(`git config --system`). 저장소나 사용자의 git 설정과 `GIT_AUTHOR_*`·`GIT_COMMITTER_*` 가 이깁니다.
+- 방에 들어온 사람은 컨테이너 안에서 셸을 돌리고 환경변수(키 포함)를 읽을 수 있습니다. 컨테이너가 닿는 네트워크에는 Docker 를 돌리는 컴퓨터의 서비스도 들어 있습니다. 믿는 사람에게만 포트를 엽니다.
+
 ## 빠른 시작
 
 ```bash

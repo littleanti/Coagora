@@ -31,6 +31,21 @@ agent-cli update
 설치하면 `agent-cli` 명령이 생깁니다. 버전은 `agent-cli --version` 으로 봅니다.
 개발 모드 설치와 wheel 설치는 [레퍼런스의 설치 절](docs/REFERENCE.md#설치)에 있습니다.
 
+### Docker 로 바로 써 보기
+
+모델이 없어도 두 사람의 턴이 함께 도는 것을 볼 수 있습니다. AI 대신 정해진 대본이 답하고, 보낼 말 셋은 시작할 때 나옵니다.
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/littleanti/coagora --demo
+```
+
+모델 서버가 있으면 그 주소만으로 설치 없이 방이 열립니다. 둘 다 연습용 프로젝트로 시작합니다([자세히, 영문](docker/README.md)).
+
+```bash
+docker run --rm -it -p 127.0.0.1:8080:8080 --add-host host.docker.internal:host-gateway \
+  -e AGENT_CLI_BASE_URL=http://localhost:8000/v1 ghcr.io/littleanti/coagora
+```
+
 ## 첫 실행
 
 저장된 모델 서버가 없으면 터미널에서 처음 실행할 때 설정 마법사가 뜹니다.
