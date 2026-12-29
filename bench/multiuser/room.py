@@ -129,7 +129,8 @@ class Room:
         self._secrets = secrets or Secrets()
         self._token = token_source.token_urlsafe(16)
         self._top = Path(tempfile.mkdtemp(prefix="multiuser-room-"))
-        work, home = self._top / "work", self._top / "home"
+        self.work = work = self._top / "work"  # the folder the room works in
+        home = self._top / "home"
         work.mkdir()
         home.mkdir()
         models = self._top / "models.json"
@@ -284,6 +285,10 @@ class Room:
         """``turns.jsonl``: one row per model call, with the tokens the server reported."""
         return [r for r in self._read("turns.jsonl") if "event" not in r]
 
+    def history(self) -> list[dict]:
+        """``history.jsonl``: the conversation as the turns recorded it, in that order."""
+        return self._read("history.jsonl")
+
     def _read(self, name: str) -> list[dict]:
         found = self._file(name)
         if found is None:
@@ -337,11 +342,14 @@ def answered(rows: list[dict], conn: str) -> dict:
     }
 
 
-def prove(rows: list[dict], contract: str, conns: list[str], entry: dict) -> None:
+def prove(
+    rows: list[dict], contract: str, conns: list[str], entry: dict, **given
+) -> None:
     """The run shows ``contract`` for the requests of ``conns``, all of which were meant to be open together, in a room
-    with the model ``entry`` of the experiment."""
+    with the model ``entry`` of the experiment. ``given`` is what the experiment set instead of a default."""
     room = room_facts(rows)
-    expected = {"contract": contract, **DEFAULTS[contract], "model_entry": entry}
+    expected = {"contract": contract, **DEFAULTS[contract], **given}
+    expected["model_entry"] = entry
     wrong = {k: room[k] for k, v in expected.items() if room[k] != v}
     if wrong:
         raise NotAMeasurement(f"asked for {expected}, but the room reports {wrong}")

@@ -41,7 +41,7 @@ def respond_for(seconds: float) -> str:
     return f"[[respond {seconds:g}s]]"
 
 
-def _text(message: dict) -> str:
+def text_of(message: dict) -> str:
     content = message.get("content") or ""
     if isinstance(content, str):
         return content
@@ -50,7 +50,7 @@ def _text(message: dict) -> str:
 
 def plan(messages: list[dict]) -> tuple[list[str], float]:
     """``(ids to answer, seconds to stream)`` for one call, from the tail of its last message."""
-    _, _, tail = _text(messages[-1]).rpartition("## Open Items")
+    _, _, tail = text_of(messages[-1]).rpartition("## Open Items")
     items = _ITEM.findall(tail)
     asked = [float(s) for _, text in items for s in _ASKED.findall(text)]
     return [rid for rid, _ in items], max(asked, default=DEFAULT_SECONDS)
@@ -99,10 +99,14 @@ class MockModel:
         self._server.shutdown()
         self._server.server_close()
 
+    def reply(self, messages: list[dict], ids: list[str], words: str) -> str:
+        """The action this call returns. A scripted model overrides it, and may take its time."""
+        return json.dumps({"action": "complete", "result": words, "answers": ids})
+
     def _answer(self, http, body: dict) -> None:
         messages = body.get("messages") or [{}]
         ids, seconds = plan(messages)
-        prompt = "\n".join(_text(m) for m in messages)
+        prompt = "\n".join(text_of(m) for m in messages)
         usage = {"prompt_tokens": len(prompt) // 4, "completion_tokens": 0}
         with self._lock:
             self.calls.append(
@@ -110,13 +114,13 @@ class MockModel:
                     "at": time.monotonic(),
                     "answers": ids,
                     "seconds": seconds,
-                    "your_turn": "## Your turn" in _text(messages[-1]),
+                    "your_turn": "## Your turn" in text_of(messages[-1]),
                 }
             )
         # numbered words: a real answer does not repeat itself, and the harness cuts one that does
         steps = round(seconds / CHUNK_S) + 1
         words = " ".join(f"w{i}" for i in range(steps))
-        reply = json.dumps({"action": "complete", "result": words, "answers": ids})
+        reply = self.reply(messages, ids, words)
         if not body.get("stream"):
             time.sleep(seconds)
             usage["completion_tokens"] = steps

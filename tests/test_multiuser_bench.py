@@ -33,6 +33,7 @@ sys.path.insert(0, str(BENCH))
 import common
 import e1_waiting
 import e2_live_model
+import e3_lost_update
 import e3_overlap
 import e3_same_file
 import e4_tokens
@@ -567,6 +568,13 @@ class TestOrder:
         assert e3_same_file.main(["--reps", "6", "--out", str(out)]) == 0
         _shuffled(_by(common.read_rows(out), "rep", "gate"))
 
+    def test_the_lock_scopes(self, tmp_path, monkeypatch):
+        run = {"missing": [], "refused": [], "said_saved": ["A", "B"]}
+        monkeypatch.setattr(e3_lost_update, "one_run", lambda *a: dict(run))
+        out = tmp_path / "c"
+        assert e3_lost_update.main(["--reps", "6", "--out", str(out)]) == 0
+        _shuffled(_by(common.read_rows(out), "rep", "lock_scope"))
+
     def test_the_overlap_cells_and_their_two_runs(self, tmp_path, monkeypatch):
         keys = ("effective_parallelism", "speedup", "share_measured")
         done = dict.fromkeys((*keys, "elapsed_together_s", "elapsed_in_turn_s"), 1.0)
@@ -704,6 +712,300 @@ class TestSharedFiles:
         finally:
             tempfile.tempdir = before
         assert sent == [{"error": "the writers never met at the gate"}]
+
+
+# ── E3 셋째: 두 턴이 같은 판본을 읽고 저마다 파일 전체를 쓴다 ───
+
+
+FIRST = "first line\nsecond line\nthird line\n"  # e3_lost_update.START 와 같은 글
+WITH_A, WITH_B = FIRST + "line-of-A\n", FIRST + "line-of-B\n"
+BOTH = FIRST + "line-of-A\nline-of-B\n"
+
+
+def _numbered(text: str) -> str:
+    return "\n".join(f"{i}#XY:{s}" for i, s in enumerate(text.split("\n"), 1))
+
+
+def _call(turn, tool, result, *, ok=True, **sent) -> list[dict]:
+    """도구 호출 하나와 그 결과 — 방의 history.jsonl 의 두 줄."""
+    return [
+        {
+            "role": "assistant",
+            "origin_turn": turn,
+            "ops": [{"action": tool, "action_input": {"path": "shared.txt", **sent}}],
+        },
+        {
+            "role": "user",
+            "origin_turn": turn,
+            "tool": tool,
+            "success": ok,
+            "content": f"Observation: {result}",
+        },
+    ]
+
+
+def _read_of(turn, text=FIRST) -> list[dict]:
+    return _call(turn, "read_file", f"[read] shared.txt\n{_numbered(text)}")
+
+
+def _saved(turn, text) -> list[dict]:
+    return _call(turn, "write_file", f"File saved: x\n{_numbered(text)}", content=text)
+
+
+def _refused(turn, text, now) -> list[dict]:
+    why = f"write_file rejected: it has changed\n{_numbered(now)}"
+    return _call(turn, "write_file", why, ok=False, content=text)
+
+
+def _answer(turn, said) -> list[dict]:
+    done = {"action": "complete", "action_input": {"result": said}}
+    return [{"role": "assistant", "origin_turn": turn, "kind": "final", "ops": [done]}]
+
+
+OK, NOT_OK = "The line is saved.", "The line is not saved."
+READS = [*_read_of("t-2"), *_read_of("t-4")]
+ANSWERS = [*_answer("t-2", OK), *_answer("t-4", OK)]
+#: 관문이 없다 — B 의 쓰기가 A 의 줄을 지운다
+LOST = [*READS, *_saved("t-2", WITH_A), *_saved("t-4", WITH_B), *ANSWERS]
+#: B 가 거절되어 거절문의 내용 위에 다시 쓴다
+KEPT = [
+    *READS,
+    *_saved("t-2", WITH_A),
+    *_refused("t-4", WITH_B, WITH_A),
+    *_saved("t-4", BOTH),
+    *ANSWERS,
+]
+
+
+def _two_turns(*stale: str) -> list[dict]:
+    """A 의 턴 t-2 와 B 의 턴 t-4 의 단계, 그리고 ``stale`` 턴들의 거절."""
+    return [
+        *_request("A", "u-1", 1000, 1001, 1050, 1900, turn="t-2"),
+        *_request("B", "u-3", 1002, 1003, 1060, 1950, turn="t-4"),
+        *[{"event": "stale_write", "owner": t, "mono_ms": 1500.0} for t in stale],
+    ]
+
+
+class TestLostUpdate:
+    def test_a_line_that_is_gone(self):
+        assert e3_lost_update.outcome(_two_turns(), LOST, WITH_B) == {
+            "missing": ["A"],
+            "refused": [],
+            "said_saved": ["A", "B"],
+        }
+
+    def test_a_refused_write_that_was_redone(self):
+        assert e3_lost_update.outcome(_two_turns("t-4"), KEPT, BOTH) == {
+            "missing": [],
+            "refused": ["B"],
+            "said_saved": ["A", "B"],
+        }
+
+    def test_only_a_turn_that_says_so_reported_success(self):
+        honest = [*LOST[:-2], *_answer("t-2", NOT_OK), *_answer("t-4", OK)]
+        got = e3_lost_update.outcome(_two_turns(), honest, WITH_B)
+        assert got["missing"] == ["A"] and got["said_saved"] == ["B"]
+
+    @pytest.mark.parametrize(
+        ("history", "stale", "final", "why"),
+        [
+            # B 가 A 의 쓰기 뒤에 읽었다 — 읽은 글이 다르다
+            (
+                [
+                    *_read_of("t-2"),
+                    *_saved("t-2", WITH_A),
+                    *_read_of("t-4", WITH_A),
+                    *_saved("t-4", BOTH),
+                    *ANSWERS,
+                ],
+                (),
+                BOTH,
+                "B did not read the file as it was at first",
+            ),
+            # 읽은 글은 같지만 A 의 쓰기가 B 의 읽기보다 먼저 적혔다
+            (
+                [
+                    *_read_of("t-2"),
+                    *_saved("t-2", WITH_A),
+                    *_read_of("t-4"),
+                    *_saved("t-4", WITH_B),
+                    *ANSWERS,
+                ],
+                (),
+                WITH_B,
+                "a turn wrote before both had read",
+            ),
+            (
+                [*READS, *_saved("t-2", WITH_A), *_saved("t-4", BOTH), *ANSWERS],
+                (),
+                BOTH,
+                "B's first write was not its read plus a line",
+            ),
+            (
+                [*READS, *_saved("t-4", WITH_B), *ANSWERS],
+                (),
+                WITH_B,
+                "A's turn did not read and then write",
+            ),
+            (
+                [
+                    *READS,
+                    *_saved("t-2", WITH_A),
+                    *_call("t-4", "write_file", "disk full", ok=False, content=WITH_B),
+                    *ANSWERS,
+                ],
+                (),
+                WITH_A,
+                "B's write failed: Observation: disk full",
+            ),
+            # 거절을 따르지 않았다: 다시 쓰지 않았거나, 옛 글을 또 썼다
+            (
+                [
+                    *READS,
+                    *_saved("t-2", WITH_A),
+                    *_refused("t-4", WITH_B, WITH_A),
+                    *ANSWERS,
+                ],
+                ("t-4",),
+                WITH_A,
+                "B did not write again from the refusal",
+            ),
+            (
+                [
+                    *READS,
+                    *_saved("t-2", WITH_A),
+                    *_refused("t-4", WITH_B, WITH_A),
+                    *_saved("t-4", WITH_B),
+                    *ANSWERS,
+                ],
+                ("t-4",),
+                WITH_B,
+                "B did not write again from the refusal",
+            ),
+            # 방의 계측과 대화가 다르다
+            (KEPT, (), BOTH, "refusals"),
+            (LOST, ("t-2",), WITH_B, "refusals"),
+            (LOST, (), WITH_B + "line-of-C\n", "something other than its lines"),
+            (LOST, (), "line-of-B\n", "something other than its lines"),
+        ],
+    )
+    def test_a_run_that_does_not_show_the_schedule(self, history, stale, final, why):
+        with pytest.raises(room.NotAMeasurement, match=why):
+            e3_lost_update.outcome(_two_turns(*stale), history, final)
+
+    def test_summary(self):
+        def row(scope, missing=(), refused=(), said=("A", "B")) -> dict:
+            return {
+                "lock_scope": scope,
+                "missing": list(missing),
+                "refused": list(refused),
+                "said_saved": list(said),
+            }
+
+        rows = [
+            row("off", "A"),
+            row("off", "B", said="B"),
+            row("off"),
+            row("conflict", refused="A"),
+            {"lock_scope": "conflict", "error": "why"},
+        ]
+        s = e3_lost_update.summarize(rows, {})
+        keys = (
+            "runs",
+            "runs_with_a_missing_line",
+            "runs_with_a_refusal",
+            "runs_with_a_missing_line_and_both_said_saved",
+        )
+        assert {g: tuple(c[k] for k in keys) for g, c in s["lock_scopes"].items()} == {
+            "off": (3, 2, 0, 1),
+            "workspace": (0, 0, 0, 0),
+            "conflict": (1, 0, 1, 0),
+        }
+        assert s["errors"] == [rows[-1]]
+
+    def test_the_room_must_have_the_scope_asked_for(self):
+        rows = [_room_row("parallel", lock_scope="off"), *_two_turns()]
+        room.prove(rows, "parallel", ["A", "B"], ENTRY, lock_scope="off")
+        for given in ({}, {"lock_scope": "workspace"}):
+            with pytest.raises(room.NotAMeasurement, match="the room reports"):
+                room.prove(rows, "parallel", ["A", "B"], ENTRY, **given)
+
+
+class TestTheTwoEditors:
+    """대본 모델 — 두 턴이 대화 하나를 나눠 쓰므로 마지막 메시지가 남의 결과일 수 있다."""
+
+    @staticmethod
+    def _reply(model, line, *calls) -> dict:
+        tail = f'\n\n## Open Items\n     [u-1] (?) "[[add {line}]] at the end"\n'
+        messages = [{"role": "user", "content": "[?]: hello"}]
+        for sent, result in calls:
+            messages.append({"role": "assistant", "content": json.dumps([sent])})
+            messages.append({"role": "user", "content": result})
+        messages[-1]["content"] += tail
+        return json.loads(model.reply(messages, ["u-1"], ""))
+
+    def _read(self, text=FIRST):
+        sent = {"action": "read_file", "path": "shared.txt"}
+        return sent, f"[read_file]\nObservation: [read] shared.txt\n{_numbered(text)}"
+
+    def _write(self, text, result):
+        sent = {"action": "write_file", "path": "shared.txt", "content": text}
+        return sent, f"[write_file]\nObservation: {result}"
+
+    def test_no_turn_writes_before_both_have_read(self):
+        with e3_lost_update.TwoEditors(0.0) as model:
+            # B 의 첫 호출에 A 의 읽기가 이미 보여도 B 는 제 손으로 읽는다
+            assert self._reply(model, "line-of-A")["action"] == "read_file"
+            assert (
+                self._reply(model, "line-of-B", self._read())["action"] == "read_file"
+            )
+            sent = {}
+            a = threading.Thread(
+                target=lambda: sent.update(
+                    self._reply(model, "line-of-A", self._read())
+                )
+            )
+            a.start()
+            a.join(0.3)
+            assert a.is_alive() and sent == {}
+            b = self._reply(model, "line-of-B", self._read(), self._read())
+            a.join(10)
+            assert (sent["content"], b["content"]) == (WITH_A, WITH_B)
+
+    def test_it_reads_the_result_of_its_own_write(self):
+        saved, refused = "File saved: shared.txt", "write_file rejected: changed\n"
+        mine = self._write(WITH_B, refused + _numbered(WITH_A))
+        others = self._write(WITH_A, saved)
+        with e3_lost_update.TwoEditors(0.0) as model:
+            self._reply(model, "line-of-B")
+            for calls in ((others, mine), (mine, others)):
+                again = self._reply(model, "line-of-B", *calls)
+                assert (again["action"], again["content"]) == ("write_file", BOTH)
+            done = self._write(BOTH, saved)
+            assert self._reply(model, "line-of-B", mine, done, others) == {
+                "action": "complete",
+                "result": OK,
+                "answers": ["u-1"],
+            }
+            failed = self._write(WITH_B, "write_file failed: disk full")
+            assert self._reply(model, "line-of-B", failed, others)["result"] == NOT_OK
+
+
+def test_a_change_is_lost_without_the_gate_and_kept_with_it(tmp_path, monkeypatch):
+    """실제 방 셋 — 락 범위마다 하나."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    out = tmp_path / "e3c"
+    assert e3_lost_update.main(["--reps", "1", "--out", str(out)]) == 0
+    rows = {r["lock_scope"]: r for r in common.read_rows(out)}
+    assert {s: r["room"]["lock_scope"] for s, r in rows.items()} == {
+        s: s for s in e3_lost_update.SCOPES
+    }
+    assert len(rows["off"]["missing"]) == 1 and rows["off"]["refused"] == []
+    for scope in ("workspace", "conflict"):
+        assert rows[scope]["missing"] == [] and len(rows[scope]["refused"]) == 1
+    assert all(r["said_saved"] == ["A", "B"] for r in rows.values())
+    record = json.loads((out / "run.json").read_text("utf-8"))
+    assert record["planned_runs"] == 3 and record["model"] == mock_model.MODEL
 
 
 def _turn(begin, end, waited=0.0, wrote=1.0) -> dict:
@@ -1287,6 +1589,7 @@ def test_a_live_run_writes_neither_the_address_nor_the_key(
 ENDLESS = {
     "e1_waiting.py": (["--lengths", "30"], "*/work/.agent-cli/**/concurrency.jsonl"),
     "e3_same_file.py": (["--writes", "100000"], "*/*/shared.txt"),
+    "e3_lost_update.py": (["--pause", "1000"], "multiuser-room-*/work/shared.txt"),
     "e3_overlap.py": (["--shares", "75", "--rounds", "100000"], "*/[st]*.txt"),
 }
 
@@ -1298,6 +1601,8 @@ ENDLESS = {
         ("e1_waiting.py", 1, "SIGTERM"),
         ("e3_same_file.py", 1, "SIGTERM"),
         ("e3_same_file.py", 1, "SIGINT"),
+        ("e3_lost_update.py", 1, "SIGTERM"),
+        ("e3_lost_update.py", 1, "SIGINT"),
         # 첫 칸이 (다른·끔·차례로), (같은·끔·함께), (다른·workspace·차례로), (다른·conflict·함께)
         ("e3_overlap.py", 3, "SIGTERM"),
         ("e3_overlap.py", 4, "SIGINT"),
