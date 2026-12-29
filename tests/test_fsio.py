@@ -514,7 +514,9 @@ class TestReserveFirstFree:
             return lambda path: False if os.fspath(path) == where else real(path)
 
         for name in ("stat", "lstat"):
-            monkeypatch.setattr(os, name, missing(getattr(os, name)))
+            # Python 3.10 의 Path 는 불러올 때의 os.stat 을 쥐고 있다 — os 만 바꾸면 Path.exists 는 속지 않는다
+            for of in (os, Path):
+                monkeypatch.setattr(of, name, missing(getattr(of, name)))
         for name in ("exists", "lexists", "isfile"):
             monkeypatch.setattr(os.path, name, false(getattr(os.path, name)))
         assert not taken.exists() and not taken.is_file()

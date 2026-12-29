@@ -14,6 +14,7 @@ v10.80.0 (docs/snapshot/DESIGN.md §6): 절대 경로·`./`·`..` 정규화(`rel
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -421,7 +422,8 @@ class TestRestoreNeverDeletesARepository:
         "at, path, said",
         [
             ("zzz", "d", "invalid reference: zzz"),
-            ("HEAD:main.db", "d", "reference is not a tree"),
+            # git 의 판에 따라 말이 다르다
+            ("HEAD:main.db", "d", "reference is not a tree|unable to read tree"),
             ("HEAD", "nope", "did not match any file"),
             ("HEAD", ":(nope)d", "nvalid pathspec magic"),
         ],
@@ -429,7 +431,7 @@ class TestRestoreNeverDeletesARepository:
     def test_what_git_refuses_it_says_itself(self, ws, was, at, path, said):
         _repository(ws / "d")
         ok, msg = _store(ws).restore(path, at=at)
-        assert not ok and said in msg
+        assert not ok and re.search(said, msg)
 
     @pytest.mark.parametrize("step", ["read-tree", "ls-files"])
     def test_a_list_that_cannot_be_made_is_a_refusal(self, ws, was, step):

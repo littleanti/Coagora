@@ -13,6 +13,7 @@ against a live server with ``pytest tests/ -m omlx_integration``.
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 # 실브라우저 스위트(tests/browser)는 옵트인 아니면 **수집조차** 안 한다.
@@ -57,6 +58,30 @@ _hypothesis_settings.register_profile("agent-cli-suite", database=None)
 _hypothesis_settings.load_profile("agent-cli-suite")
 _HYPOTHESIS_HOME = tempfile.mkdtemp(prefix="agent-cli-hypothesis-")
 set_hypothesis_home_dir(_HYPOTHESIS_HOME)
+
+
+def _an_exit_event_per_loop() -> None:
+    """sse-starlette 의 하한(2.0)은 서버의 끝을 알리는 이벤트를 클래스에 하나 두고 처음 흘린 루프의 것으로 만든다 — 다른
+    루프의 스트림은 곧바로 RuntimeError 로 끊긴다. 서버는 프로세스에 루프가 하나라 그럴 일이 없고, 테스트는 서버와
+    클라이언트마다 루프가 새로 선다. 그래서 루프가 바뀌면 그 이벤트를 새로 만들게 한다. 그 뒤의 판에는 이 칸이 없다."""
+    try:
+        from sse_starlette import sse
+    except ImportError:  # web extra 없이 돈다
+        return
+    if not hasattr(sse.AppStatus, "should_exit_event"):
+        return
+    respond, last = sse.EventSourceResponse.__call__, None
+
+    async def call(self, scope, receive, send):
+        nonlocal last
+        if (loop := asyncio.get_running_loop()) is not last:
+            last, sse.AppStatus.should_exit_event = loop, None
+        return await respond(self, scope, receive, send)
+
+    sse.EventSourceResponse.__call__ = call
+
+
+_an_exit_event_per_loop()
 
 
 def pytest_unconfigure(config):
