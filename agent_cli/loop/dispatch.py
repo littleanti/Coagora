@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 
 from agent_cli import concurrency_metrics, confirm
 from agent_cli import render as render_surface
@@ -14,7 +15,11 @@ from agent_cli.dialects.base import ParsedTurn
 from agent_cli.dialects.recovery.json import describe_json_error
 from agent_cli.hooks.events import PRE_WAIT
 from agent_cli.loop.kind import Caller
-from agent_cli.loop.ledger import wrong_closer_hint
+from agent_cli.loop.ledger import (
+    early_answer_note,
+    several_requests,
+    wrong_closer_hint,
+)
 from agent_cli.loop.reroute import reroute
 from agent_cli.loop.skill_invoke import _handle_run_skill
 from agent_cli.loop.state import _CONTINUE, _NOT_HANDLED, LoopConfig, LoopState
@@ -829,6 +834,12 @@ class TurnDispatcher:
                 held = self._hold_terminal_after_failure(
                     op.action, i, len(ops), results
                 )
+                if (
+                    not held
+                    and op.action == "complete"
+                    and self.state.ledger.answers_early(_claimed_ids(op.action_input))
+                ):
+                    return self._answer_and_go_on(llm_text, turn, i, results, outcome)
                 self._note_not_run_after_terminal(
                     op.action, ops[i + 1 :], len(ops), i, results
                 )
@@ -899,6 +910,27 @@ class TurnDispatcher:
             i += 1
         self._flush_op_results(turn.record, results)
         return _CONTINUE
+
+    def _answer_and_go_on(
+        self, llm_text: str, turn, at: int, results: list[dict], outcome: dict
+    ):
+        """여러 호출 가운데 ``at`` 째가 먼저 한 답이다 (F14) — 런이 이어지므로 뒤의 호출도 돈다. 한 응답을 앞의 호출·답·뒤의
+        호출로 나누어 따로 온 응답처럼 저마다 자기 기록을 남긴다(답의 관찰이 뒤의 호출보다 먼저 온다)."""
+
+        def part(ops: slice, thought: str):
+            record = {
+                **turn.record,
+                "thought": thought,
+                "ops": turn.record["ops"][ops],
+            }
+            return replace(turn, thought=thought, ops=turn.ops[ops], record=record)
+
+        thought = turn.record.get("thought") or ""
+        self._flush_op_results(part(slice(at), thought).record, results)
+        answer = part(slice(at, at + 1), "" if results else thought)
+        done = self._dispatch_op(llm_text, answer, turn.ops[at], outcome)
+        rest = part(slice(at + 1, None), "")
+        return self._dispatch_turn(llm_text, rest, outcome) if rest.ops else done
 
     def _stopped_before(self, op) -> bool:
         """이 op 를 실행하기 직전에 런이 멈췄는가 — main·상주·run 공통 규칙: **멈춘 뒤엔 도구를
@@ -1227,6 +1259,8 @@ class TurnDispatcher:
         # **지우기 전에** 뽑는다 — 정산이 주장분을 지우므로 그 뒤엔 이 답이 무엇에
         # 대한 답인지 알 수 없다.
         answered = ledger.claimed_requests(claimed)
+        # 여러 사람의 요청 중 하나에 먼저 답했다 (F14) — 끝내려던 것이 아니다: 되돌리지도 예산을 쓰지도 않는다
+        early = ledger.answers_early(claimed)
         still_open = ledger.settle(claimed)
         debts = ledger.debts()
         # 기다리는 회신 (v10.141.0) — 보낸 요청의 회신이 아직 안 왔다: 같은 예산으로 되돌린다
@@ -1237,10 +1271,16 @@ class TurnDispatcher:
         concurrency_metrics.requests_completed(
             [r["id"] for r in answered], turn=self.cfg.origin_turn
         )
-        nag = bool(still_open or debts or awaited) and ledger.spend()
+        nag = not early and bool(still_open or debts or awaited) and ledger.spend()
         show_open_items(self.cfg, self.state)  # 정산·예산 소진이 띠에 바로 선다
         # 종결 레코드의 "아직 열린 것" 은 되돌림이 보는 것과 같은 집합이다(감사 3-f).
         open_now = [*still_open, *debts, *awaited]
+        if early:
+            return self._go_on_after_early_answer(
+                self._terminal_record(turn, answer, claimed, open_now),
+                answered,
+                open_now,
+            )
         if nag:
             # 기록은 `_intervene` 이 한다 — 이 턴의 assistant 레코드(종결 모양)를
             # 관찰과 함께 저장한다. 따로 넣으면 같은 final 이 두 번 들어간다.
@@ -1469,6 +1509,21 @@ class TurnDispatcher:
             else [str(r.get("id")) for r in still_open],
         )
 
+    def _go_on_after_early_answer(self, record: dict, answered, open_now):
+        """요청 하나의 답이 먼저 나갔고 사람의 요청이 더 열려 있다 (F14) — 무엇이 닫혔고 무엇이 남았는지만 적고 런을
+        잇는다. 답마다 요청이 하나 이상 닫히므로 이 길은 요청 수만큼만 돈다."""
+        _append_observation(
+            self.state.messages,
+            self.ctx,
+            self.cfg.dialect,
+            record,
+            f"Observation: {early_answer_note(answered, open_now)}",
+            tool_name="complete",
+            success=True,
+            turn=self.state.turn,
+        )
+        return _CONTINUE
+
     def _nag_open_items(
         self, llm_text: str, turn, claimed, requests, debts, outcome, awaited=()
     ):
@@ -1501,13 +1556,19 @@ class TurnDispatcher:
             if self.cfg.kind.ports.mailbox.wake_sources(self.cfg.origin_turn)
             else ""
         )
+        how = (
+            "Close each one when it is ready: `complete` again with `answers` for the "
+            "items it covers."
+            if several_requests(requests)
+            else "Close them in that order — by action first, then `complete` again "
+            "with `answers` for the items it covers."
+        )
         return self._intervene(
             llm_text,
             (
                 f"Observation: your result is recorded, but {why}:\n"
                 f"{ledger.items_lines(requests, debts, awaited)}\n"
-                "Close them in that order — by action first, then `complete` again "
-                "with `answers` for the items it covers." + waiting_hint + " " + budget
+                f"{how}{waiting_hint} {budget}"
             ),
             "open items remain",
             outcome,

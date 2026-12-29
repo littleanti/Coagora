@@ -199,6 +199,20 @@ class TestAgentSamples:
         assert "[busy · 1 queued]" in tail and "[dead · resumable]" in tail
 
 
+class TestSeveralRequestsSamples:
+    """요청이 여럿인 런(web `--early-answers`)의 두 글도 표기·언어 가드가 본다."""
+
+    def test_the_tail_and_the_note(self, inv):
+        texts = {r["id"]: r["text"] for r in inv["dialects"]["json_fc"]["runtime"]}
+        tail = texts["open_items_several"]
+        assert tail.startswith("## Open Items — close each one when it is ready;")
+        assert '`complete` with only its id in `answers` ("u-5", "u-7")' in tail
+        assert texts["early_answer_note"].startswith(
+            "your answer to [u-7] is delivered and closed — "
+        )
+        assert "Still open: [u-5]." in texts["early_answer_note"]
+
+
 class TestTurnBlockSamples:
     """꼬리 `## Your turn` 의 네 꼴이 inventory 에 표본으로 실린다 — 표기 가드가 거기까지 보게."""
 

@@ -77,6 +77,7 @@ agent_cli/
 ├── token_estimator.py       토큰 추정(chars/4)과 `utf8_len` — import 없는 잎
 ├── instance_file.py         세션별 `web.json`·`status.json` 쓰기·읽기·지우기 — 서버와 렌더러가 같이 쓴다(`fsio` 만 import)
 ├── concurrency_metrics.py   동시성 계측 `--concurrency-metrics` — 프로세스 전역 `<session>/concurrency.jsonl` 기록(`emit`), main 앞 말의 단계 `turn` 줄, 계측 시계 `now_ms`(`fsio` 만 import)
+├── early_answers.py         먼저 한 답(`web --early-answers`)을 켰는지 — 프로세스 전역 스위치 하나(import 없는 잎)
 ├── main_input.py            main 앞 사람의 입력 `MainInput` — 창구의 main 상자에 봉투로 넣기·보이기·취소·런(병렬이면 턴)을 열 것 기다리기·턴 닫기
 ├── turns.py                 턴 장부 `TurnRegistry` — 창구의 턴 칸 위에 `t-N` id·동시 턴 상한, 다음 턴 열기·닫기·목록 (PORT_DESIGN F7)
 ├── item_ids.py              열린 항목 id `<접두>-<토큰>` 의 할당·해석 — 접두가 닫는 법을 말한다 (docs/ledger/DESIGN.md)
@@ -387,7 +388,7 @@ agent-cli.py                 하위 호환 래퍼 — `agent_cli.main.app` 실�
 | 3 | `render/` · `actor` |
 | 2 | `session/` · `snapshot` · `monitor/` · `main_input` · `wake` · `browser` |
 | 1 | `config` · `media` · `memory` · `schedule/` · `verbose` · `turns` · `constants` · `web_sources` · `instance_file` · `concurrency_metrics` · `snapshot_nested` |
-| 0 | `code_index/` · `jobs` · `knobs` · `paths` · `fsio` · `images` · `video` · `post/` · `agents/` · `item_ids` · `thinking_tags` · `net_errors` · `command_table` · `extras` · `model_check` · `resource_loader` · `token_estimator` · `agent_icon` · `speaker_name` · `session_slots` · `ctrl_c` · `terminate` · `snapshot_ignored` |
+| 0 | `code_index/` · `jobs` · `knobs` · `paths` · `fsio` · `early_answers` · `images` · `video` · `post/` · `agents/` · `item_ids` · `thinking_tags` · `net_errors` · `command_table` · `extras` · `model_check` · `resource_loader` · `token_estimator` · `agent_icon` · `speaker_name` · `session_slots` · `ctrl_c` · `terminate` · `snapshot_ignored` |
 
 `loop/`·`subagent/`·`recovery/`·`context/`·`prompts/`·`providers/` 는 패키지 단위로 서로를 모듈 수준에서 import 한다(모듈 단위로는
 순환이 없다). 그래서 한 층의 한 묶음으로 적는다. 이 표는 `tests/test_import_graph.py::test_layer_table_matches_the_imports` 가 지킨다.
@@ -684,6 +685,13 @@ provider.call() → 예외
     사람이 쓴 글·별명은 `> [` 로 시작하는 한 줄에만 든다. 남이 이 턴에 보낸 요청(항목의 `joins` → `Ledger.add_request(joined=)`)이
     열려 있는 동안만 끝의 두 문장이 바뀐다 — 장부에 열린 요청은 누가 썼든 이 턴의 일이다. 턴마다 달라 시스템 프롬프트에는 두지 않는다(모든 턴이 나눠 쓰는 접두).
     꼬리라 저장되지 않고, 압축 뒤에도 호출마다 장부에서 다시 짓는다.
+  - `## Open Items`(`Ledger.block`)의 머리와 `complete` 줄은 두 꼴이다. 열린 사람의 요청(`u-…`)이 하나 이하면 "행동으로 닫는 것
+    먼저, `complete` 는 마지막", 둘 이상이면(`several_requests`) "답이 선 요청에 지금 답하고 나머지로 이어 가라". 메일(`n-…`)과
+    갚을 회신(`r-…`)은 세지 않는다. 시스템 프롬프트 쪽인 `complete` 의 설명은 런 내내 하나라 두 경우를 함께 적는다.
+  - **먼저 한 답**: `complete` 가 사람의 요청을 하나 이상 닫고도 하나 이상 남기면(`Ledger.answers_early`, 정산 앞에서 묻는다) 답은 바로
+    나가고, 되돌림(`_nag_open_items`) 대신 무엇이 닫혔고 무엇이 남았는지 적은 성공 관찰이 붙고, 예산을 쓰지 않고 런이 이어진다
+    (`TurnDispatcher._go_on_after_early_answer`). 같은 응답의 뒤의 호출도 돈다 — `_answer_and_go_on` 이 응답을 앞의 호출·답·뒤의 호출로
+    나눠 저마다 자기 기록을 남긴다. 스위치는 `early_answers`(web `--early-answers`)이고, 끄면 두 갈래 모두 하나일 때의 길로 간다.
   - 병렬 턴의 요청은 마지막 레코드가 다른 턴의 assistant 일 수 있다 — 그때 꼬리는 user 메시지로 따로 붙는다
     (`ContextManager.get_messages`).
 - **관측**: 압축마다 `TurnRecorder.record_compaction` 이 turns.jsonl 에 `event: "compaction"` 줄을 쓴다 (§7.7).
@@ -1174,7 +1182,7 @@ OpenAIProvider 하나로 OpenAI·vLLM·LM Studio·omlx 를 `--base-url` 만 바�
 
 `lock` — 효과 락(§6.7)에 줄을 선 요청 하나가 끝나면 한 줄, 놓은 뒤에 쓴다. `stale_write` — `write_file` 이 남이 바꾼
 파일 위의 덮어쓰기를 거절할 때 한 줄(`owner`·`tool`·`reason` = `changed`·`blind`, 경로 없음 — §6.7). 범위 `off` 에는 관문이 없어 둘 다 없다.
-`room` — 웹 방의 배선이 끝나면 한 줄(`main._record_room`): 받은 옵션이 아니라 지어진 서버·펌프·관문·모델 바인딩에서 읽은 계약·락 범위·상한·턴 안내·대화 형식·모델 능력. `turn` — main
+`room` — 웹 방의 배선이 끝나면 한 줄(`main._record_room`): 받은 옵션이 아니라 지어진 서버·펌프·관문·모델 바인딩에서 읽은 계약·락 범위·상한·턴 안내·먼저 한 답·대화 형식·모델 능력. `turn` — main
 앞 사람의 말(`u-N`)이 지나는 단계마다 한 줄:
 
 | `phase` | 쓰는 자리 |

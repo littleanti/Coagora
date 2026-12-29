@@ -902,7 +902,7 @@ def _complete_all(result: str):
 
     def step(messages, kw):
         m = re.search(
-            r"listing in `answers` the ids it covers \(([^)]*)\)",
+            r"in `answers` (?:the ids it covers )?\(([^)]*)\)",
             str(messages[-1].get("content") or ""),
         )
         ids = re.findall(r'"([a-z]-\d+)"', m.group(1)) if m else []

@@ -426,6 +426,21 @@ def _apply_lock_scope(scope: str) -> None:
         raise typer.Exit(2) from None
 
 
+def _apply_early_answers(value: str) -> None:
+    """``--early-answers on|off`` 를 프로세스에 한 번 정한다(`agent_cli.early_answers`) — 모르는 값은 종료 코드 2."""
+    from agent_cli import early_answers
+
+    if value not in ("on", "off"):
+        console.print(
+            f"unknown --early-answers value {value!r} (expected: on | off)",
+            style=C["error"],
+            markup=False,
+            highlight=False,
+        )
+        raise typer.Exit(2)
+    early_answers.set_enabled(value == "on")
+
+
 #: ``web --concurrency-contract`` 의 값 — main 이 여러 사람의 요청을 받는 법(docs/parallel-turns/PORT_DESIGN.md F7)
 CONCURRENCY_CONTRACTS = ("serial", "reject", "parallel")
 
@@ -487,7 +502,7 @@ def _enable_concurrency_metrics(session_dir) -> None:
 def _record_room(server, pump, binding) -> None:
     """``room`` 줄 — 이 방이 실제로 어떤 방인가. 받은 옵션이 아니라 지어진 것(서버·펌프·락 범위·모델 바인딩)에서 읽는다: 기록을
     읽는 쪽이 "그 계약으로, 같은 모델 능력으로 돌았는가" 를 이것으로 확인한다. 꺼져 있으면 아무것도 하지 않는다."""
-    from agent_cli import __version__, concurrency_metrics
+    from agent_cli import __version__, concurrency_metrics, early_answers
     from agent_cli.providers.capabilities import caps_to_entry
     from agent_cli.pump import TurnsActor
     from agent_cli.tools import effect_lock
@@ -501,6 +516,7 @@ def _record_room(server, pump, binding) -> None:
         lock_scope=effect_lock.get_scope(),
         max_concurrent_turns=pump.max_concurrent if parallel else 1,
         turn_scoping=parallel and pump.deps.main.turn_scoping,
+        early_answers=early_answers.enabled(),
         dialect=binding.dialect.name,
         model_entry=caps_to_entry(binding.capabilities),
     )
@@ -1288,6 +1304,15 @@ _TURN_SCOPING_OPTION = typer.Option(
     "a turn whose turn it is and which request it answers, and that other "
     "people's requests are context. Guidance to the model, not a guarantee. "
     "No effect with serial and reject.",
+)
+_EARLY_ANSWERS_OPTION = typer.Option(
+    "on",
+    "--early-answers",
+    help="on | off. With 'on', a run that holds several people's requests is told to "
+    "answer each one as soon as it has that answer and to go on with the rest, and "
+    "such an answer does not count as an attempt to finish. 'off' leaves out that "
+    "text and that rule (a baseline for measurements). Applies to every "
+    "--concurrency-contract. Fixed at startup.",
 )
 _CONCURRENCY_METRICS_OPTION = typer.Option(
     False,
@@ -2486,6 +2511,7 @@ def web(
     concurrency_contract: str = _CONCURRENCY_CONTRACT_OPTION,
     max_concurrent_turns: int = _MAX_CONCURRENT_TURNS_OPTION,
     turn_scoping: bool = _TURN_SCOPING_OPTION,
+    early_answers: str = _EARLY_ANSWERS_OPTION,
 ) -> None:
     """Start a browser room for one agent session.
 
@@ -2498,6 +2524,7 @@ def web(
     if lock_scope is None:
         lock_scope = "conflict" if parallel_turns else "off"
     _apply_lock_scope(lock_scope)
+    _apply_early_answers(early_answers)
     view_token = _spectators_token(spectators, view_token, token)
     # Lazy imports — optional ``web`` extra. Surface a friendlier error
     # when the dependency is missing rather than a raw ImportError out

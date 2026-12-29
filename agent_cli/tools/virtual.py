@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from agent_cli import early_answers
 from agent_cli.tools.base import Tool
 from agent_cli.tools.result import ToolResult
 
@@ -31,9 +32,15 @@ class CompleteTool(Tool):
     # 형식을 따른다 — monitor 평평한 인자 A/B 와 같은 교훈).
     # v10.96.1: 사용자에게는 마크다운으로 그려진다(CLI rich·웹 final 카드) — 표·목록을
     # 써도 된다는 것을 알린다(사용자 요청 2026-11-01). 호출한 에이전트는 원문을 받는다.
-    description = (
-        "Call this tool when the task is done — always the last call. `result` "
-        "is your final answer for the person who asked you here, or for the "
+    #: 언제 부르나 — 첫 문장. 요청이 여럿이면 답마다 하나씩이라는 예외(F14)는 끈 방(`early_answers`)에 없다.
+    _WHEN = "Call this tool when the task is done — always the last call. "
+    _WHEN_EARLY = (
+        "Call this tool when the task is done — the last call. The one exception: "
+        "while `## Open Items` lists several user requests (`u-…`), answer each with "
+        "its own `complete` as soon as you have that answer, and go on with the rest. "
+    )
+    _WHAT = (
+        "`result` is your final answer for the person who asked you here, or for the "
         "caller that ran you inline (a skill or a harness job); what you wrote "
         "outside it is not. An agent that sent you a request gets only your "
         "`reply` — `result` does not reach it. The user "
@@ -48,6 +55,12 @@ class CompleteTool(Tool):
         "Ids you leave out stay open. Not for waiting — to pause until a job, "
         "monitor or agent reports back, call `wait`."
     )
+
+    @property
+    def description(self) -> str:
+        when = self._WHEN_EARLY if early_answers.enabled() else self._WHEN
+        return when + self._WHAT
+
     parameters: ClassVar[dict] = {
         "type": "object",
         "properties": {

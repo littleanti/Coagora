@@ -26,7 +26,7 @@ id 는 전부 ``<접두>-<토큰>``(`item_ids`) — 접두가 닫는 법을 말�
 
 from __future__ import annotations
 
-from agent_cli import item_ids
+from agent_cli import early_answers, item_ids
 
 #: 한 런이 쓰는 되돌림 예산 — 되묻기·독촉이 전부 나눠 쓴다(사용자 결정 8, 2026-10-18).
 #: 다 쓰면 남은 항목을 하니스가 닫는다: 요청은 최종 답에 미답으로, 빚은 런 끝의
@@ -34,6 +34,10 @@ from agent_cli import item_ids
 NAG_BUDGET = 8
 
 _HEAD = "## Open Items — close them in this order; `complete` is always the last step"
+#: 사람의 요청이 둘 이상 열려 있는 동안의 머리 (F14, `several_requests`) — 아는 답은 바로 보내고 런은 나머지로 이어진다.
+_HEAD_SEVERAL = (
+    "## Open Items — close each one when it is ready; the run goes on with the rest"
+)
 _TAIL = "  The run stays open until every item is closed."
 #: wait 가 있는 루프에만 (v10.67.1) — 열린 항목을 보며 `complete` 를 고민하는 바로
 #: 그 자리에 대안을 둔다. 도구 설명은 프롬프트 머리에 있어 그 순간 읽히지 않는다
@@ -107,14 +111,45 @@ RESULT_SHAPE_LINE = (
 )
 
 
-def complete_line(ids: list[str]) -> str:
+def is_person_request(item_id) -> bool:
+    """사람의 요청(``u-``)인가 — `complete` 의 ``answers`` 로 닫는 것 중 메일(``n-``)이 아닌 것."""
+    return item_ids.prefix_of(str(item_id)) == item_ids.USER
+
+
+def several_requests(requests: list[dict]) -> bool:
+    """사람의 요청이 둘 이상 열려 있는가 (F14) — 그때만 "아는 답은 지금 보내라" 고 적는다. 끈 방(`early_answers`)에서는
+    늘 거짓이다."""
+    several = sum(is_person_request(r.get("id")) for r in requests) > 1
+    return several and early_answers.enabled()
+
+
+def complete_line(ids: list[str], *, several: bool = False) -> str:
     """``complete`` 절의 마지막 줄 — **문장**이지 호출 모양이 아니다 (§11.6).
 
     방언마다 호출이 생긴 모양이 다르다(native_fc 는 서버 함수 호출, 텍스트
     문법이 없다). 꼬리에 ``complete(result=…)`` 같은 텍스트 호출을 그리면 그
     모양을 산문으로 베껴 쓰는 길을 연다 — 도구 이름과 id 만 말한다."""
     quoted = ", ".join(f'"{i}"' for i in ids)
+    if several:
+        return (
+            "     → you already have the answer to one of these? Send it now, before "
+            "any other call: `complete` with only its id in `answers` "
+            f"({quoted}). It is delivered at once and the run goes on with the "
+            "rest; do not keep a finished answer for the end"
+        )
     return f"     → then `complete`, listing in `answers` the ids it covers ({quoted})"
+
+
+def early_answer_note(answered: list[dict], still_open: list[dict]) -> str:
+    """먼저 한 답의 관찰 (F14) — 무엇이 닫혔고 무엇이 남았는지만. 되돌림이 아니라 예산을 말하지 않는다."""
+
+    def ids(items: list[dict]) -> str:
+        return ", ".join(f"[{i.get('id')}]" for i in items)
+
+    return (
+        f"your answer to {ids(answered)} is delivered and closed — do not repeat it in "
+        f"a later answer. Still open: {ids(still_open)}. Go on with what is left."
+    )
 
 
 def _head(text) -> str:
@@ -206,16 +241,12 @@ class Ledger:
 
     def human_request_ids(self) -> tuple[str, ...]:
         """이 작업 구간이 든 사람의 요청 번호(``u-``) — 오른 순서. 닫힌 것도 남는다(메일 항목은 뺀다)."""
-        return tuple(
-            rid for rid in self._opened if item_ids.prefix_of(rid) == item_ids.USER
-        )
+        return tuple(rid for rid in self._opened if is_person_request(rid))
 
     def unanswered_human_request_ids(self) -> list[str]:
         """아직 답하지 않은 사람의 요청 번호(``u-``) — 도착 순서. 메일 항목(``n-``)은 빼고 읽기만 한다."""
         return [
-            str(r.get("id"))
-            for r in self.requests
-            if item_ids.prefix_of(str(r.get("id"))) == item_ids.USER
+            str(r.get("id")) for r in self.requests if is_person_request(r.get("id"))
         ]
 
     def open_requests(self) -> tuple[dict, ...]:
@@ -241,6 +272,13 @@ class Ledger:
         if not claimed:
             return []
         return [r for r in self.requests if str(r.get("id")) in claimed]
+
+    def answers_early(self, claimed: set[str] | None) -> bool:
+        """``claimed`` 로 답하면 사람의 요청이 하나 이상 닫히고 하나 이상 남는가 (F14) — **정산 전에** 묻는다. 끝내려던
+        `complete` 가 아니라 여럿 중 하나에 먼저 한 답이다."""
+        asked = set(self.unanswered_human_request_ids())
+        answered = asked & (claimed or set())
+        return bool(answered) and answered != asked and several_requests(self.requests)
 
     def debts(self) -> list[dict]:
         """아직 갚지 않은 회신 빚(r-) — 포트가 없거나 깨지면 빈 목록."""
@@ -383,8 +421,10 @@ class Ledger:
         self, requests: list[dict], debts: list[dict], awaited: list[dict] = ()
     ) -> str:
         """열린 항목을 닫는 순서대로 — 꼬리와 되돌림 관찰이 같은 줄을 쓴다. 기다리는 회신이
-        있으면 행동(1) 다음 둘째 자리이고 `complete` 가 셋째로 밀린다."""
+        있으면 행동(1) 다음 둘째 자리이고 `complete` 가 셋째로 밀린다. 사람의 요청이 둘 이상이면(F14) `complete` 는
+        마지막이 아니다 — 답이 선 요청마다 하나씩이다."""
         out: list[str] = []
+        several = several_requests(requests)
         if debts:
             out.append("  1. by action")
             out += [_debt_line(d) for d in debts]
@@ -392,9 +432,12 @@ class Ledger:
             out.append(f"  2. {_AWAITED_HEAD}")
             out += [_awaited_line(r) for r in awaited]
         if requests:
-            out.append(f"  {3 if awaited else 2}. by `complete` (last)")
+            when = "one call per answer" if several else "last"
+            out.append(f"  {3 if awaited else 2}. by `complete` ({when})")
             out += [_request_line(r) for r in requests]
-            out.append(complete_line([str(r.get("id")) for r in requests]))
+            out.append(
+                complete_line([str(r.get("id")) for r in requests], several=several)
+            )
             out.append(RESULT_SHAPE_LINE)
         return "\n".join(out)
 
@@ -409,7 +452,8 @@ class Ledger:
             return ""
         tail = f"{_TAIL}\n{_TAIL_WAIT}" if can_wait else _TAIL
         lines = self.items_lines(self.requests, debts, awaited)
-        return f"{_HEAD}\n{lines}\n{tail}"
+        head = _HEAD_SEVERAL if several_requests(self.requests) else _HEAD
+        return f"{head}\n{lines}\n{tail}"
 
     def awaited_for_notice(self, awaited: list[dict]) -> str:
         """최종 답 말미의 "아직 안 온 회신" 목록 — 사람이 읽는 줄."""

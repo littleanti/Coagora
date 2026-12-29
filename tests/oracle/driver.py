@@ -259,7 +259,7 @@ def owed_id(messages) -> str:
 
 def closing_ids(messages) -> list[str]:
     m = re.search(
-        r"listing in `answers` the ids it covers \(([^)]*)\)",
+        r"in `answers` (?:the ids it covers )?\(([^)]*)\)",
         str(messages[-1].get("content") or ""),
     )
     return re.findall(r'"([a-z]-\d+)"', m.group(1)) if m else []

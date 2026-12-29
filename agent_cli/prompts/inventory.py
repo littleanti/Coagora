@@ -853,6 +853,28 @@ def _turn_block_samples() -> list[tuple[str, str, str]]:
     ]
 
 
+def _several_requests_samples() -> list[tuple[str, str, str]]:
+    """What a run that holds several people's requests reads (web --early-answers on)."""
+    from agent_cli.loop.ledger import Ledger, early_answer_note
+
+    ledger = Ledger()
+    ledger.add_request("u-5", "amy", "rename the parser module")
+    ledger.add_request("u-7", "bob", "in which file is Parser defined?")
+    asked = ledger.open_requests()
+    return [
+        (
+            "open_items_several",
+            "The tail while two or more requests of people are open",
+            ledger.block(can_wait=True),
+        ),
+        (
+            "early_answer_note",
+            "`complete` answered one of several open requests",
+            early_answer_note([asked[1]], [asked[0]]),
+        ),
+    ]
+
+
 def _runtime_texts(dialect) -> list[dict]:
     """Texts the harness injects mid-run. Hand-kept: add an entry when a new
     model-facing text is introduced outside the system prompt."""
@@ -892,6 +914,7 @@ def _runtime_texts(dialect) -> list[dict]:
         ("rules_header", "Opens the standing-rules part of that block", RULES_HEADER),
         ("tail_boundary", "Separates the tail block from the message", TAIL_BOUNDARY),
         *_turn_block_samples(),
+        *_several_requests_samples(),
         ("compaction_notice", "First turn after a compaction", COMPACTION_NOTICE),
         (
             "restart_notice",

@@ -126,6 +126,7 @@ class TestOneOrderEverywhere:
             requests=[_req(1, "A"), _req(2, "B", "ann")],
             debts=[_REPLY, _QUESTION],
         )
+        _complete(lp, result="A", answers=["u-1"])  # 먼저 한 답 (F14) — 되돌림이 아니다
         _out, obs = _complete(lp, result="A", answers=["u-1"])
         lines = obs.splitlines()
         assert lines.index("  1. by action") < lines.index("  2. by `complete` (last)")

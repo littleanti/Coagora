@@ -165,6 +165,7 @@ class TestProof:
         [
             {"contract": "serial"},
             {"turn_scoping": False},
+            {"early_answers": False},
             {"lock_scope": "off"},
             {"max_concurrent_turns": 2},
             {"model_entry": {**ENTRY, "supports_grammar": True}},

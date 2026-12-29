@@ -46,12 +46,23 @@ from mock_model import ENTRY, MODEL, MockModel
 
 #: contract → what its room row must say when no other option is given
 DEFAULTS = {
-    "serial": {"lock_scope": "off", "max_concurrent_turns": 1, "turn_scoping": False},
-    "reject": {"lock_scope": "off", "max_concurrent_turns": 1, "turn_scoping": False},
+    "serial": {
+        "lock_scope": "off",
+        "max_concurrent_turns": 1,
+        "turn_scoping": False,
+        "early_answers": True,
+    },
+    "reject": {
+        "lock_scope": "off",
+        "max_concurrent_turns": 1,
+        "turn_scoping": False,
+        "early_answers": True,
+    },
     "parallel": {
         "lock_scope": "conflict",
         "max_concurrent_turns": 4,
         "turn_scoping": True,
+        "early_answers": True,
     },
 }
 LAUNCH = Path(__file__).resolve().parent / "launch.py"

@@ -663,6 +663,31 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 - **남은 것**: 들어온 요청으로 시작한 백그라운드 작업의 보고는 턴의 사람에게 간다. 페이지를 새로 열면 고른 `Join` 은 풀린다. 모델이 두 요청을 다 하는지는 안내이지 보장이 아니다 — 다만 답하지 않은 요청이 있으면 런은 끝나지 않는다.
 - **테스트**: `tests/test_join_turn.py`, `tests/browser/test_parallel_turns.py::TestJoiningATurn`.
 
+### F14 — 답이 선 요청에 먼저 답한다 (`--early-answers`, `+pt.36`)
+
+- **까닭**: 한 런이 두 사람의 요청을 들면 짧은 질문의 답이 긴 일이 끝날 때까지 나오지 않았다. 실제 모델로 잰 직렬 방에서 82초, 다른 과제에서는
+  사용자가 "다른 일을 이어 하기 전에 바로 답해 달라" 고 써도 593초였다. 하니스가 그렇게 시키고 있었다 — 꼬리가 매 호출
+  "`complete` 는 언제나 마지막", 도구 설명도 "언제나 마지막 호출" 이라고 했다. 일부만 닫은 답은 전에도 바로 나갔지만 되돌림을 받고 예산을 썼다.
+- **내용**: 사람의 요청이 둘 이상 열린 동안 꼬리 `## Open Items` 의 머리와 `complete` 줄이 바뀐다. 그때 일부를 닫는 `complete` 는 끝내려던 것이 아니다.
+- **정한 것**:
+  - 세는 것은 사람의 요청(`u-…`)뿐이다. 메일과 갚을 회신은 답을 기다리는 사람이 아니고, 회신은 `reply` 로 닫는다. 요청이 하나인 런의 꼬리는 한 글자도
+    바뀌지 않는다.
+  - 직렬 방에도 적용한다 — 문제가 먼저 보인 곳이 직렬 방이다. "플래그를 주지 않으면 동작이 바뀌지 않는다" 의 예외다.
+  - 도구 설명은 캐시되는 접두라 상태마다 바꾸지 않고, 두 경우에 모두 참인 글 하나로 둔다("마지막 호출. 예외 하나: …").
+  - 먼저 한 답의 관찰은 되돌림이 아니라 사실이다(닫힌 번호·남은 번호·되풀이하지 말 것). 예산을 쓰지 않아도 끝없이 돌지 않는다 — 답마다 요청이 하나 이상
+    닫히고, 닫은 것이 없는 `complete` 는 되돌림이다.
+  - 같은 응답의 뒤의 호출은 돌린다. 런이 이어지므로 버릴 까닭이 없다. 관찰의 순서를 지키려고 응답 하나를 기록 셋(앞의 호출·답·뒤의 호출)으로 나눈다.
+  - 끄는 스위치 `--early-answers off` 는 측정용이다. 꼬리·도구 설명·되돌림 셋을 함께 되돌려 모델의 입력이 `+pt.35` 와 바이트까지 같다. 도구 설명을 모든 루프가
+    나눠 쓰므로 프로세스 전역이다. 켰는지는 `room` 줄의 `early_answers` 에 남는다.
+- **실제 모델 (한 번)**: 같은 모델·직렬 방에서 뒤에 온 질문을 읽고 17초 뒤에 그 번호만 닫는 `complete` 로 답했고, 먼저 온 일은 이어서 끝나 테스트를 통과했다.
+  글을 정하는 데 쓴 확인이지 측정값이 아니다.
+- **알려진 것 — 반대로 당기는 글이 남아 있다**: ① 모든 방언의 규칙 "When the task is done, end with a `complete` call carrying your final answer" 와 그 형식의
+  되돌림("To finish, call `complete`…"). ② 관찰 끝의 `(If nothing remains to do, call `complete`.)`(`context/manager.py`). ③ 회복 안내의 "Call `complete` only if the
+  task itself is finished"(`recovery/primitives.py`). ④ 상주 에이전트의 "`complete` … only ends your run"(`prompts/system_prompt.py`) — 에이전트의 런에는
+  사람의 요청이 둘 이상 드는 일이 드물다. 모두 요청이 하나인 런에서도 읽는 글이라 그대로 두었다.
+- **남은 것**: 디코딩 문법을 쓰는 서버는 종결 호출을 끝에만 허용하므로 거기서는 먼저 한 답 뒤의 호출이 다음 응답에서 온다. 모델이 따르는지는 안내이지 보장이 아니다.
+- **테스트**: `tests/test_early_answers.py`, 끈 방의 글은 `tests/test_ledger_golden.py`·`tests/oracle/`.
+
 ### 정리 — 측정 전에 고친 것 (`+pt.20`~`+pt.26`)
 
 - **정한 것**:
@@ -770,4 +795,5 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 | `--turn-local-context/--shared-inflight-context` | off | — | 보류 |
 | `--lock-scope {conflict\|workspace\|off}` | None → parallel 이면 conflict, 아니면 off | 잘못된 값이면 exit 2 | F2(run·web, 기본 off), F3.1 에서 기본 conflict |
 | `--turn-metrics/--no-turn-metrics` | off | — | F3(`--concurrency-metrics`, D8) |
+| `--early-answers {on\|off}` (연구 분기에 없음) | on | 모르는 값이면 exit 2 | F14 |
 | `--spectators` / `--view-token` | off / None | 보기 토큰이 `--token` 과 같거나 영문·숫자·`. _ ~ -` 밖의 글자가 있으면 exit 2. `--view-token` 은 `--spectators` 를 겸한다 | F11 |

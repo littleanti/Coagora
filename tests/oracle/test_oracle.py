@@ -7,6 +7,9 @@ vNEXT — 사라진 요청자의 줄 선 요청은 빚진 쪽 상자에서 빠�
 기대값(``expected/*.json``)은 다시 만들지 않는다: 구조를 바꾸는 커밋에서 이 파일들이 바뀌면 오라클이 구현과 함께
 움직인 것이다. ``SHA256SUMS`` 가 그 파일들을 고정하고, 드라이버의 import 목록이 "공개 표면만" 을 고정한다.
 의도된 변경(시안 §0 ①②③)은 이 파일을 고치지 않고 바뀐 줄을 PR 에 적는다.
+
+먼저 한 답(`agent_cli.early_answers`, F14)은 기대값이 만들어진 뒤에 생겼다 — 기대값과는 끈 채로 견주고, 켠 방(기본)이
+거기서 바꾸는 것은 `TestTheDefaultRoom` 이 따로 본다.
 """
 
 from __future__ import annotations
@@ -15,10 +18,12 @@ import ast
 import difflib
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
 
+from agent_cli import early_answers
 from tests.oracle import driver
 
 HERE = Path(__file__).parent
@@ -178,7 +183,11 @@ class TestNormalize:
 def produced(tmp_path_factory):
     out = tmp_path_factory.mktemp("oracle-out")
     work = tmp_path_factory.mktemp("oracle-work")
-    return out, driver.run_all(out, work=work)
+    early_answers.set_enabled(False)
+    try:
+        return out, driver.run_all(out, work=work)
+    finally:
+        early_answers.set_enabled(True)
 
 
 @pytest.mark.parametrize("name", sorted(driver.SCENARIOS))
@@ -205,3 +214,45 @@ def test_current_implementation_matches_the_oracle(produced, name):
             pytrace=False,
         )
     assert sums[name] == _sums()[f"{name}.json"]
+
+
+class TestTheDefaultRoom:
+    """먼저 한 답을 켠 방(기본, F14) — 사람의 요청이 둘 이상 열린 장면에서만, `## Open Items` 의 세 줄만 다르다."""
+
+    #: 꼬리에 사람의 요청이 둘 이상 서는 장면 전부
+    SEVERAL = (
+        "s13_wait",
+        "s24_commands_while_waiting",
+        "s29_words_before_wait",
+        "s30_slash_words_while_waiting",
+        "s31_schedule_while_waiting",
+    )
+
+    def test_the_list_is_every_scenario_with_several_requests(self):
+        two = re.compile(r"the ids it covers \([^)]*u-\d+[^)]*u-\d+[^)]*\)")
+        found = [
+            n
+            for n in driver.SCENARIOS
+            if two.search((EXPECTED / f"{n}.json").read_text(encoding="utf-8"))
+        ]
+        assert sorted(found) == sorted(self.SEVERAL)
+
+    def test_only_those_three_lines_differ(self, tmp_path):
+        driver.run_all(tmp_path / "out", only=list(self.SEVERAL), work=tmp_path)
+        for name in self.SEVERAL:
+            got = (tmp_path / "out" / f"{name}.json").read_text(encoding="utf-8")
+            want = (EXPECTED / f"{name}.json").read_text(encoding="utf-8")
+            assert "do not keep a finished answer for the end" in got, name
+            before = got.replace(
+                "close each one when it is ready; the run goes on with the rest",
+                "close them in this order; `complete` is always the last step",
+            ).replace("by `complete` (one call per answer)", "by `complete` (last)")
+            before = re.sub(
+                r"→ you already have the answer to one of these\? Send it now, before any "
+                r"other call: `complete` with only its id in `answers` \(([^)]*)\)\. It is "
+                r"delivered at once and the run goes on with the rest; do not keep a "
+                r"finished answer for the end",
+                r"→ then `complete`, listing in `answers` the ids it covers (\1)",
+                before,
+            )
+            assert before == want, name

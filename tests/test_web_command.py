@@ -183,6 +183,30 @@ class TestLockScopeOption:
             assert self._invoke(tmp_path, monkeypatch, *args).exit_code == 7
             assert effect_lock.get_scope() == "off"
 
+    def test_early_answers_is_set_before_boot(self, tmp_path, monkeypatch):
+        from agent_cli import early_answers
+
+        web = ("web", "--no-browser")
+        flag = "--early-answers"
+        for args, on in ((("off",), False), (("on",), True)):
+            r = self._invoke(tmp_path, monkeypatch, *web, flag, *args)
+            assert r.exit_code == 7, r.output
+            assert early_answers.enabled() is on
+        early_answers.set_enabled(False)
+        # 주지 않으면 on — 앞선 값이 남지 않는다
+        assert self._invoke(tmp_path, monkeypatch, *web).exit_code == 7
+        assert early_answers.enabled() is True
+        for bad in ("yes", "OFF", ""):
+            r = self._invoke(tmp_path, monkeypatch, *web, flag, bad)
+            assert r.exit_code == 2, r.output
+            assert f"unknown --early-answers value {bad!r} (expected: on | off)" in (
+                " ".join(r.output.split())
+            )
+            assert early_answers.enabled() is True
+        # `run` 에는 없다 — 기본(켬)이다
+        r = self._invoke(tmp_path, monkeypatch, "run", "hi", flag, "off")
+        assert r.exit_code == 2 and "No such option" in r.output
+
     def test_run_and_web_share_the_help(self):
         """web 은 같은 글에 기본값의 갈래 하나를 더한다 — 병렬 턴이면 conflict (``+pt.15``)."""
         assert _option_help("web", "--lock-scope") == _option_help(

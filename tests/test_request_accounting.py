@@ -295,7 +295,8 @@ class TestSchema:
         desc = TOOLS["complete"].description
         assert "list the ids your result covers" in desc, "무엇을 할지 안 말한다"
         assert "stay open" in desc, "빠뜨리면 어떻게 되는지 안 말한다"
-        assert "always the last call" in desc, "순서를 안 말한다"
+        assert "when the task is done — the last call." in desc, "순서를 안 말한다"
+        assert "answer each with its own `complete` as soon as" in desc, "예외(F14)"
 
 
 # ── ④ 모델이 id 를 볼 수 있어야 한다 ──────────────────
@@ -333,10 +334,7 @@ class TestIdsReachTheModel:
         assert "[u-1]" in blob and "[u-2]" in blob, "모델이 id 를 못 본다"
         assert "## Open Items" in blob
         # 단어가 아니라 **행동**을 고정한다 — 닫는 호출 모양 그대로
-        assert (
-            'then `complete`, listing in `answers` the ids it covers ("u-1", "u-2")'
-            in blob
-        )
+        assert '`complete` with only its id in `answers` ("u-1", "u-2")' in blob
 
     def test_single_request_run_also_shows_its_id(self):
         """**1건에도 싣는다** (사용자 지적) — 합쳐진 런에서만 보이면 모델이 id
@@ -601,7 +599,7 @@ class TestThroughRunLoop:
                 self._env(
                     [{"action": "complete", "result": "A done", "answers": ["u-1"]}]
                 )
-                for _ in range(NAG_BUDGET + 1)
+                for _ in range(1 + NAG_BUDGET + 1)
             ],
         )
         result = self._run(
@@ -609,7 +607,10 @@ class TestThroughRunLoop:
             request_id="u-1",
             pending=[None, {"id": "u-2", "nickname": "Ann", "text": "REQ-B"}],
         )
-        assert provider.call.call_count == NAG_BUDGET + 2, "예산이 끝나도 계속 독촉했다"
+        # shell, 먼저 한 답 하나(F14 — 되돌림이 아니다), 그 답을 되풀이한 되돌림 8번, 끝
+        assert provider.call.call_count == 1 + 1 + NAG_BUDGET + 1, (
+            "예산이 끝나도 계속 독촉했다"
+        )
         assert "were not closed" in result.output
         assert "REQ-B" in result.output
 
@@ -736,6 +737,8 @@ class TestOpenRequestsHoldTheLoop:
         )
         msgs = []
         loop._dispatch._intervene = lambda _t, m, *a, **k: msgs.append(m)
+        self._complete(loop, result="r", answers=["u-1"])
+        assert msgs == []  # 먼저 한 답 (F14) — 같은 답을 되풀이하면 독촉이다
         self._complete(loop, result="r", answers=["u-1"])
         (msg,) = msgs
         assert "[u-2] (Ann)" in msg, "무엇이 남았는지 안 보인다"

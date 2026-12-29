@@ -25,6 +25,9 @@ P1(v10.54.0, docs/ledger/DESIGN.md)은 흩어져 있던 회계(`run_requests`·�
 - v10.158.0: 빚 줄 "→ `reply` with `id`" → "→ when it is done, `reply` with `id`" —
   그 치환 하나로만 달라졌다(스크립트로 대조, 나머지 바이트 동일).
 
+- v10.189.0+pt.36: 먼저 한 답(F14)을 끈 방의 글은 얼린 그대로다. 켠 방(기본)에서 달라지는 장면은 그 몫만 ``early_answers``
+  아래에 따로 얼렸다. ``two_open_omitted`` 는 새 장면 — 끈 쪽의 글은 +pt.35 의 코드로 만들었다.
+
 빈 `answers: []` 를 되돌리는 정책은 `test_request_accounting` 이 따로 고정한다.
 """
 
@@ -38,6 +41,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from agent_cli import early_answers
 from agent_cli.providers.capabilities import ModelCapabilities
 from tests.loop_ports import make_ports, queue_inbox
 from tests.loopkit import make_loop
@@ -135,6 +139,12 @@ def s_two_partial_twice():
     return [*a, *b]
 
 
+def s_two_open_omitted():
+    lp = _loop([_req(1, "A 해줘"), _req(2, "B 해줘", nick="ann")], debts=[_REPLY_B])
+    t = _tail(lp)
+    return [t, *_complete(lp, result="A 했다")]
+
+
 def s_debts_not_user_run():
     lp = _loop(debts=[_REPLY, _REPLY_B], resident=True, user_run=False)
     outs = [_tail(lp)]
@@ -173,6 +183,7 @@ SCENARIOS = {
         s_single_omitted_twice,
         s_two_partial_then_rest,
         s_two_partial_twice,
+        s_two_open_omitted,
         s_debts_not_user_run,
         s_debts_user_run_main,
         s_request_and_debts_mixed,
@@ -192,9 +203,25 @@ def _no_render(monkeypatch):
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
-def test_matches_the_frozen_accounting(name):
+def test_matches_the_frozen_accounting(name, monkeypatch):
+    """먼저 한 답을 끈 방 — +pt.35 까지의 글 그대로."""
+    monkeypatch.setattr(early_answers, "_on", False)
     want = json.loads(_FIXTURE.read_text(encoding="utf-8"))[name]
     assert SCENARIOS[name]() == want
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_the_default_changes_only_runs_that_hold_several_requests(name):
+    frozen = json.loads(_FIXTURE.read_text(encoding="utf-8"))
+    changed = frozen["early_answers"]
+    assert set(changed) == {
+        "two_partial_then_rest",
+        "two_partial_twice",
+        "two_open_omitted",
+        "request_and_debts_mixed",
+    }
+    assert all(changed[n] != frozen[n] for n in changed)
+    assert SCENARIOS[name]() == changed.get(name, frozen[name])
 
 
 if __name__ == "__main__":
@@ -204,8 +231,12 @@ if __name__ == "__main__":
     import agent_cli.web_sources as _w
 
     _w.render = lambda *a, **k: ""
+    early_answers.set_enabled(False)
     out = {n: f() for n, f in SCENARIOS.items()}
+    early_answers.set_enabled(True)
+    on = {n: f() for n, f in SCENARIOS.items()}
+    out["early_answers"] = {n: v for n, v in on.items() if v != out[n]}
     Path(sys.argv[1]).write_text(
         json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8"
     )
-    print("scenarios", len(out))
+    print("scenarios", len(SCENARIOS))

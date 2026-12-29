@@ -877,6 +877,70 @@ class TestTerminalBookkeepingReachesTheModel:
         }
 
 
+class TestAnEarlyAnswerAmongOtherCalls:
+    """여러 요청 중 하나에 먼저 답한 `complete`(F14)가 다른 호출과 한 응답에 왔다 — 호출마다 결과가 하나씩 짝지어 간다."""
+
+    def test_every_call_is_answered_in_order(self, tmp_path, caps, wf):
+        from tests.loop_ports import make_ports
+
+        queue = [None, {"id": "u-2", "nickname": "Ann", "text": "REQ-B"}]
+        (tmp_path / "a.txt").write_text("AAA")
+        look = ("read_file", {"path": str(tmp_path / "a.txt")})
+
+        def resp(*calls, content=""):
+            return LLMResponse(
+                content=content,
+                tool_calls=[
+                    {"id": f"x{i}", "name": n, "input": a}
+                    for i, (n, a) in enumerate(calls)
+                ],
+                usage=TokenUsage(input_tokens=10, output_tokens=5),
+            )
+
+        provider = MagicMock()
+        provider.call.side_effect = [
+            resp(look),
+            resp(
+                look,
+                ("complete", {"result": "B done", "answers": ["u-2"]}),
+                ("shell", {"command": "echo later"}),
+                content="Ann first.",
+            ),
+            resp(("complete", {"result": "A done", "answers": ["u-1"]})),
+        ]
+        result = run_loop(
+            query="REQ-A",
+            query_author="Bob",
+            query_request_id="u-1",
+            provider=provider,
+            capabilities=caps,
+            model="m",
+            ctx=ContextManager(session_dir=tmp_path, dialect=wf),
+            max_turns=6,
+            dialect=wf,
+            ports=make_ports(
+                owner="main",
+                inbox=queue_inbox(lambda: queue.pop(0) if queue else None),
+            ),
+        )
+        assert result.output.strip() == "A done"
+        third = provider.call.call_args_list[2].kwargs["messages"]
+        assert _unpaired(third) == []
+        calls = [t for m in third for t in m.get("tool_calls") or []]
+        replies = [m for m in third if m["role"] == "tool"]
+        assert [t["function"]["name"] for t in calls] == [
+            "read_file",
+            "read_file",
+            "complete",
+            "shell",
+        ]
+        assert [t["id"] for t in calls] == [m["tool_call_id"] for m in replies]
+        assert replies[2]["content"].startswith("your answer to [u-2] is delivered")
+        assert "later" in replies[3]["content"]
+        # 함께 온 글은 한 번만 실린다
+        assert [m["content"] for m in third].count("Ann first.") == 1
+
+
 class TestMailAfterTerminalIsNotItsResult:
     """v10.55.0 (장부 P2): 깨우기 런이 시작 메시지 없이 열리면 메일 관찰이 직전 런
     `complete` 바로 뒤에 온다. 그 메일은 `complete` 의 결과가 아니다 — 하니스의 종결

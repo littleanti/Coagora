@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_cli import concurrency_metrics, item_ids
+from agent_cli import concurrency_metrics, early_answers, item_ids
 from agent_cli.loop.core import _why_unanswered
 from agent_cli.main_input import MainInput
 from agent_cli.providers.capabilities import caps_to_entry
@@ -401,11 +401,15 @@ class TestRoomRow:
     @pytest.mark.parametrize(
         ("args", "facts"),
         [
-            ((), ("serial", "off", 1, False)),
-            (("--concurrency-contract", "reject"), ("reject", "off", 1, False)),
+            ((), ("serial", "off", 1, False, True)),
+            (("--early-answers", "off"), ("serial", "off", 1, False, False)),
+            (
+                ("--concurrency-contract", "reject"),
+                ("reject", "off", 1, False, True),
+            ),
             (
                 ("--concurrency-contract", "parallel"),
-                ("parallel", "conflict", 4, True),
+                ("parallel", "conflict", 4, True, True),
             ),
             (
                 (
@@ -416,8 +420,10 @@ class TestRoomRow:
                     "2",
                     "--lock-scope",
                     "workspace",
+                    "--early-answers",
+                    "off",
                 ),
-                ("parallel", "workspace", 2, False),
+                ("parallel", "workspace", 2, False, False),
             ),
         ],
     )
@@ -437,9 +443,13 @@ class TestRoomRow:
 
         _boot(tmp_path, monkeypatch, scenario, METRICS, *args)
         effect_lock.set_scope("off")
+        early_answers.set_enabled(True)
         (row,) = seen["rows"]
         assert row["event"] == "room" and row["version"] == __version__
-        keys = ("contract", "lock_scope", "max_concurrent_turns", "turn_scoping")
+        keys = (
+            *("contract", "lock_scope", "max_concurrent_turns", "turn_scoping"),
+            "early_answers",
+        )
         assert tuple(row[k] for k in keys) == facts
         # 방이 쓰는 모델 능력 — 바인딩의 것이고, 이름·주소는 없다
         binding = seen["binding"]
