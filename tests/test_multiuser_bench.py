@@ -703,7 +703,27 @@ class TestSharedFiles:
         assert e3_same_file.reader_was_misled({**seen, "intact": 9, kind: 1})
 
     def test_writers_that_never_met_are_an_error(self, monkeypatch):
-        """관문을 거치지 않는 쓰기 — `_child` 가 오류 줄로 부모에게 보낸다."""
+        """관문을 거치지 않는 쓰기 — `_child` 가 오류 줄로 부모에게 보낸다. 쓰는 쪽은 읽는 쪽이 파일을 본 뒤에
+        끝나고(먼저 끝나면 다른 오류다), 시계는 서 있다(밀려난 스레드가 기다린 것으로 세이지 않는다)."""
+        looked, run, classify = (
+            threading.Event(),
+            WriteFileTool._run,
+            e3_same_file.classify,
+        )
+
+        def run_until_seen(tool, args, **more):
+            result = run(tool, args, **more)
+            assert looked.wait(10)
+            return result
+
+        def look(text):
+            looked.set()
+            return classify(text)
+
+        monkeypatch.setattr(WriteFileTool, "_run", run_until_seen)
+        monkeypatch.setattr(e3_same_file, "classify", look)
+        clock = SimpleNamespace(monotonic=lambda: 0.0, sleep=time.sleep)
+        monkeypatch.setattr(e3_same_file, "time", clock)
         monkeypatch.setattr(effect_lock, "hold", lambda *a, **k: nullcontext())
         sent = []
         pipe = SimpleNamespace(send=sent.append, close=lambda: None)
