@@ -308,7 +308,7 @@ header {
   font-family: "Jetendard", ui-monospace, SFMono-Regular, monospace;
 }
 .knob-pop input[type="text"] { width: 160px; }
-.knob-pop select { font-size: 12px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
+.knob-pop select { max-width: 100%; font-size: 12px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
 .knob-pop input:disabled, .knob-pop select:disabled { opacity: 0.4; cursor: not-allowed; }
 /* 설명 줄(서버의 note·묶음 note) — 팝업 폭 전체를 차지하는 마지막 줄 */
 .knob-note { flex-basis: 100%; grid-column: 1 / -1; color: var(--text-2); font-size: 11px; line-height: 1.5; }

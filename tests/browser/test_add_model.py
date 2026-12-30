@@ -145,3 +145,13 @@ def test_the_button_says_that_it_is_checking(room, other, page):
     held[0].abort()
     _says(page, "#add-model-said", "Could not reach the server.")
     assert page.inner_text("#add-model-go") == "Add and use"
+
+
+def test_a_long_model_name_stays_inside_the_popup(room, page):
+    _open(page, room)
+    page.click("#knob-model-chip")
+    long = "s => { s.options[0].text = 'm'.repeat(60) + ' @ ' + 'h'.repeat(40) }"
+    page.eval_on_selector("#knob-model", long)
+    inner = page.locator("#knob-model").bounding_box()
+    outer = page.locator(".knob-pop:visible").bounding_box()
+    assert inner["x"] + inner["width"] <= outer["x"] + outer["width"]
