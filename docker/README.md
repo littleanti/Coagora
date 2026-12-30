@@ -56,6 +56,7 @@ server that listens only on `127.0.0.1`. Docker Desktop (Windows, macOS) can.
 | `-e AGENT_CLI_BASE_URL=...` | the server's address, usually ending in `/v1`. `localhost` means the computer that runs Docker |
 | `-e AGENT_CLI_API_KEY=...` | the server's key, if it needs one |
 | `-e AGENT_CLI_MODEL=...` | the model's name. Not needed if the server has one model; with several, the start lists them |
+| `-e AGENT_CLI_REQUEST_FIELDS=...` | a JSON object with fields to add to every request to this model (OpenAI-compatible servers only). See below |
 | `-v "${PWD}:/workspace"` | work on your own folder instead of the sample. On Linux, also `--user $(id -u):$(id -g)`; in Git Bash on Windows, put `MSYS_NO_PATHCONV=1` before `docker` |
 | `-e GIT_AUTHOR_NAME=... -e GIT_AUTHOR_EMAIL=... -e GIT_COMMITTER_NAME=... -e GIT_COMMITTER_EMAIL=...` | who makes the commits in the room. Without them, and without `user.name` and `user.email` in the repository's own configuration, it is `Coagora room` |
 | `-p 8080:8080` | let others on a trusted network join: send them the link with this computer's IP address |
@@ -72,6 +73,17 @@ settings above, and win over them:
 The start guesses the *dialect*, the form in which a model writes tool calls, from the model's name: `glm_argkey` for
 GLM, `xml_fc` for Qwen3-Coder, otherwise `json_fc`. If the room shows format errors, try another one;
 `native_fc` uses the server's own function calling.
+
+`AGENT_CLI_REQUEST_FIELDS` is for what only your server knows. For example, this line in `coagora.env` keeps OpenRouter on
+one provider and turns the model's reasoning off:
+
+```
+AGENT_CLI_REQUEST_FIELDS={"provider": {"only": ["baidu"], "allow_fallbacks": false}, "reasoning": {"enabled": false}}
+```
+
+The fields also go with the questions that the start asks about the model. They do not go to a model that somebody adds in
+the room, nor to a profile or a skill whose `model:` names another model. A field that the room sets itself, such as
+`model` or `max_tokens`, stops the start with a message.
 
 OpenAI and Anthropic work too. Give a key, a model name, and these settings:
 

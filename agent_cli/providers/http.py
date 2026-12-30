@@ -607,6 +607,8 @@ class StreamEvent:
     tool_call_deltas: list[dict] | None = None
     #: v10.20.0: 서버가 스트림 안에 보낸 오류의 사유(``stop_reason`` 과 함께)
     stop_detail: str = ""
+    #: ``LLMResponse.served_by`` — 진전으로 세지 않는다(빈 조각에도 붙어 온다)
+    served_by: str = ""
 
 
 @dataclass
@@ -623,6 +625,7 @@ class StreamAccum:
     decode_ns: int = 0
     #: v10.1.5: index → {"id", "name", "arguments"(조각 이어붙임)} — 서버가 빼낸 호출
     tool_calls: dict = field(default_factory=dict)
+    served_by: str = ""
 
 
 class _Stopped(Exception):
@@ -947,6 +950,8 @@ def run_sse_stream(
         ):
             # 실제 진전 — keep-alive(빈 delta) 프레임은 여기 도달하지 못한다.
             clock.touch()
+        if ev.served_by:
+            acc.served_by = ev.served_by
         if ev.usage_fields:
             acc.usage_fields.update(ev.usage_fields)
         if ev.tool_call_deltas:

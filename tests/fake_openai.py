@@ -33,6 +33,8 @@ class FakeOpenAI:
         #: ``(경로, Authorization 헤더, 모델)`` — 받은 순서대로
         self.asked: list[tuple[str, str, str]] = []
         self.bodies: list[str] = []  # 대화 요청의 본문
+        self.probes: list[dict] = []  # 능력 탐지 요청의 본문
+        self.adds: dict = {}  # 스트림 조각마다 최상위에 더 싣는 것 (OpenRouter 의 provider·usage)
         self.breaks = False  # 스트림을 오류로 끝낸다 — 401 처럼 받은 키를 되풀이하며
         #: 스트림(= 방의 본 호출) 하나가 도착하면 서고, ``go`` 가 설 때까지 답하지 않는다
         self.arrived, self.go = threading.Event(), threading.Event()
@@ -89,6 +91,7 @@ class FakeOpenAI:
             _send(http, 404, {"error": {"message": "no such model"}})
             return
         if not body.get("stream"):  # 능력 탐지
+            self.probes.append(body)
             message = {"role": "assistant", "content": "Hello."}
             _send(http, 200, {"choices": [{"index": 0, "message": message}]})
             return
@@ -119,9 +122,8 @@ class FakeOpenAI:
             {"index": 0, "delta": delta},
             {"index": 0, "delta": {}, "finish_reason": "stop"},
         ):
-            http.wfile.write(
-                b"data: " + json.dumps({"choices": [choice]}).encode() + b"\n\n"
-            )
+            chunk = {"choices": [choice], **self.adds}
+            http.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
         http.wfile.write(b"data: [DONE]\n\n")
 
 

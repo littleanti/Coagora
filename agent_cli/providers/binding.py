@@ -119,8 +119,9 @@ class ModelBinding:
         from agent_cli.providers.capabilities import ModelEntryError, _build_from_entry
 
         entry = get_model_entry(model)
-        if entry is None and model == self.home.model:
-            self.target = self.home  # env·플래그로 시작한 모델은 models.json 에 없다
+        if model == self.home.model and (entry is None or not self.endpoint):
+            # env·플래그로 시작한 모델은 models.json 에 없다 — 패키지 표에 있어도 시작할 때의 것이 맞다(env 의 필드)
+            self.target = self.home
             return ""
         if entry is None:
             where = (

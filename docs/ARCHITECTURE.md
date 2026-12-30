@@ -425,6 +425,7 @@ class TokenUsage:
     cache_creation_input_tokens: int = 0
     cache_read_input_tokens: int = 0
     reasoning_tokens: int = 0             # output_tokens 안에 든 추론 몫
+    cost_usd: float | None = None         # usage.cost (OpenRouter)
     total_input_tokens (property)         # input + cache_creation + cache_read
 
 @dataclass
@@ -435,9 +436,10 @@ class LLMResponse:
     stop_reason: str | None = None        # 루프 어휘 (§7.2)
     stop_detail: str = ""                 # 잘린 이유·감지 규칙
     thinking: str = ""                    # provider-side reasoning 채널
+    served_by: str = ""                   # 중계 서버가 말한 실제 공급자 (응답 최상위 provider)
 ```
 
-`thinking` 채널: Anthropic 은 `thinking` 블록(스트리밍 `thinking_delta`), OpenAI 호환은 `reasoning_content`. 채널이 없으면 `""`.
+`thinking` 채널: Anthropic 은 `thinking` 블록(스트리밍 `thinking_delta`), OpenAI 호환은 `reasoning_content`, 없으면 `reasoning`(`capabilities.reasoning_text` — 프로브도 같은 함수). 채널이 없으면 `""`.
 content 안의 `<think>…</think>` 태그는 별개다 — 방언의 stage 0(`strip_thinking`, `thinking_tags.py` 단일 소스)이 `ParsedTurn.thinking` 으로 분리한다.
 
 토큰 칸: OpenAI 경로는 `providers/openai._usage_counts` 한 함수가 usage 를 읽는다 — `prompt_tokens` 에서 `cached_tokens` 를 뺀 것이 `input_tokens`,
@@ -455,7 +457,12 @@ class ModelCapabilities:
     supports_vision: bool | None = None   # 이미지를 보는가 (None = 미확인 — 처음 필요할 때 프로브)
     temperature: float | None = None      # 등록된 샘플링 값
     top_p: float | None = None
+    request_fields: dict | None = None    # 모든 대화 요청에 그대로 싣는 필드
 ```
+
+`request_fields` 를 요청에 얹는 자리는 둘이다 — 호출은 `OpenAIProvider.call`(본·옆 호출과 서브에이전트가 모두 `target.capabilities` 를 넘긴다), 프로브는
+`_OpenAITransport._post`. 값은 `_build_from_entry`(models.json)나 `request_fields_from_env`(이름 없는 서버의 시작 모델 — `main._setup_provider` 가 얹는다)가
+같은 검사(`_checked_request_fields`)를 거쳐 준다. 능력의 칸이므로 모델을 바꾸면 함께 바뀌고, 방에서 더한 모델(`room_model.connect`)에는 없다. 감지 결과에는 넣지 않는다.
 
 능력치 조회 우선순위 (`get_capabilities`):
 1. `models.json` 등록값
@@ -1163,6 +1170,8 @@ OpenAIProvider 하나로 OpenAI·vLLM·LM Studio·omlx 를 `--base-url` 만 바�
 | `reasoning_tokens` | `output_tokens` 안에 든 추론 몫 | usage 없으면 키 없음 |
 | `ttft_ms` | 요청 → 첫 토큰, 클라이언트 측정(스트리밍만) | 못 쟀으면 키 없음 |
 | `llm_ms` | `provider.call` 벽시계 — 공급자 안의 재시도·재연결 포함 | 항상(루프가 쓴 줄) |
+| `cost_usd` | 이 호출의 값 — 서버의 `usage.cost`(OpenRouter) | 서버가 말하지 않으면 키 없음 |
+| `served_by` | 실제로 답한 공급자 — 응답 최상위의 `provider`(OpenRouter) | 서버가 말하지 않으면 키 없음 |
 | `output_chars` · `thinking_chars` | 공급자가 돌려준 본문·사고 글자 수(서버가 구조로 준 `tool_calls` 인자는 세지 않는다) | 항상, 0 가능 |
 | `tool_ms` | 턴 디스패치 벽시계 — 사람의 승인 대기 포함 | 디스패치 없는 턴은 키 없음 |
 | `tools` | `[[이름, 성공, ms], …]` — 브리지를 거친 실행 한 번 = 한 줄(같은 파일 편집 묶음·`agent` 병렬 묶음도 한 줄) | 실행이 없던 턴은 키 없음 |
@@ -1238,7 +1247,7 @@ OpenAIProvider 하나로 OpenAI·vLLM·LM Studio·omlx 를 `--base-url` 만 바�
 
 1. 이름 고르기 — `config.pick_endpoint_name(flag, environ, recorded, default)` 하나: `--endpoint` > `AGENT_CLI_ENDPOINT` > 되살리는 세션 메타의 `endpoint` > config 의 `endpoint`.
 2. 값 읽기 — `config.endpoint_config(name)`(빈 값은 빼고 문자열로 접고, `extra_headers` 만 목록 그대로). 없는 이름은 `EndpointError`, 못 읽는 파일은 `ConfigError` — `main._select_endpoint` 가 둘 다 종료 코드 `2` 로 끝낸다(다른 서버로 넘어가지 않는다).
-   고른 이름이 없고 저장된 서버도 0개면 `config.env_endpoint_config()` — env `AGENT_CLI_PROVIDER`·`AGENT_CLI_BASE_URL`·`AGENT_CLI_API_KEY` 가 이름 없는 서버다. 서버는 있는데 고른 이름이 없으면(기본 없음 — 손으로 고친 파일) 종료 코드 `2`. 서버가 골라지면 env 는 쓰지 않는다.
+   고른 이름이 없고 저장된 서버도 0개면 `config.env_endpoint_config()` — env `AGENT_CLI_PROVIDER`·`AGENT_CLI_BASE_URL`·`AGENT_CLI_API_KEY` 가 이름 없는 서버다(시작 모델의 추가 필드는 `AGENT_CLI_REQUEST_FIELDS`). 서버는 있는데 고른 이름이 없으면(기본 없음 — 손으로 고친 파일) 종료 코드 `2`. 서버가 골라지면 env 는 쓰지 않는다.
 3. 세우기 — `config.use_endpoint(name)` 을 부트가 한 번 부른다(다른 이름으로 다시 부르면 `RuntimeError`). 그 뒤 모델 표 함수가 그 서버 칸을 본다(§8.1).
 4. 덮기 — `main._resolve_provider(provider, model, base_url, api_key, values, source)` 가 플래그를 필드 단위로 덮는다. 파일은 읽지 않는다.
 5. 기록 — 고른 이름은 `ModelBinding.endpoint` 로 나와 `main._apply_endpoint` 가 `SessionMeta.endpoint` 에 적는다(기록과 다르면 한 줄). `web.json` 의 `endpoint`, 웹 `ready` 이벤트의 `endpoint`(머리 줄 칩)도 이 값이다.
@@ -1275,7 +1284,7 @@ OpenAIProvider 하나로 OpenAI·vLLM·LM Studio·omlx 를 `--base-url` 만 바�
 
 모델 표는 서버별이다 — 같은 이름도 서버에 따라 방언이 다를 수 있다. `get_model_entry`·`model_names`·`save_model_entry`·`fill_model_entry`·`bind_user_dialect` 는 `current_endpoint()` 의 칸을 읽고 쓴다. 서버가 없는 실행(`use_endpoint(None)`)은 패키지 바닥만 읽고 아무것도 저장하지 않는다. 사용자 문구의 "어느 표" 는 `models_path_label()`(경로 + 서버 이름).
 
-능력치로 읽는 키는 `_build_from_entry` 가 정한다(`context_window`·`max_output_tokens`·`supports_thinking`·`supports_grammar`·`supports_vision`·`temperature`·`top_p`).
+능력치로 읽는 키는 `_build_from_entry` 가 정한다(`context_window`·`max_output_tokens`·`supports_thinking`·`supports_grammar`·`supports_vision`·`temperature`·`top_p`·`video_input`·`separate_media`·`request_fields`).
 `dialect` 는 `dialects.dialect_for_model` 이 읽는다 — 묶이지 않은 모델은 터미널이면 그 자리에서 묻고 저장한다(`config.bind_user_dialect`).
 
 ### 8.2 파일 위치 및 정책

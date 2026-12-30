@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 
 import requests
 
@@ -30,6 +31,7 @@ from agent_cli.providers.capabilities import (
     ModelCapabilities,
     kind_seen,
     output_limit_key,
+    reasoning_text,
 )
 from agent_cli.providers.credentials import Credentials
 from agent_cli.providers.http import (
@@ -131,6 +133,8 @@ class OpenAIProvider:
         # 🎲 샘플링 (v10.69.0): 세션 노브 > models.json 엔트리 > 미주입(서버 기본).
         # 정해진 키만 싣는다 — 같은 이름이라 번역이 없다.
         body.update(resolve_sampling(capabilities, settings.sampling))
+        # 마지막에 — 사용자가 적은 것은 언제나 그대로 간다 (``+pt.39``)
+        body.update(capabilities.request_fields or {})
 
         if on_chunk:
             body["stream"] = True
@@ -223,6 +227,7 @@ class OpenAIProvider:
             stop_reason=acc.stop_reason,
             stop_detail=acc.stop_detail,
             thinking=thinking,
+            served_by=acc.served_by,
         )
 
     def _parse_response(self, data: dict, *, thinking_stop=None) -> LLMResponse:
@@ -230,14 +235,12 @@ class OpenAIProvider:
         <think> 격리의 정지점(방언의 첫 구조 토큰) — 없으면 EOF 까지."""
         choice = data["choices"][0]
         message = choice["message"]
-        # 인라인 <think> 류 태그 격리 (MiMo 등 — 5.10.0) + vLLM 관례
-        # reasoning_content 필드. 둘 다 thinking 으로 합류.
+        # 인라인 <think> 류 태그 격리 (MiMo 등 — 5.10.0) + 사고 필드
+        # (``reasoning_text``). 둘 다 thinking 으로 합류.
         content, inline_think = strip_think_blocks(
             message.get("content") or "", stop=thinking_stop
         )
-        thinking = "\n\n".join(
-            x for x in (message.get("reasoning_content") or "", inline_think) if x
-        )
+        thinking = "\n\n".join(x for x in (reasoning_text(message), inline_think) if x)
 
         # Parse tool calls if present
         tool_calls = None
@@ -265,6 +268,7 @@ class OpenAIProvider:
             usage=usage,
             stop_reason=choice.get("finish_reason"),
             thinking=thinking,
+            served_by=_served_by(data),
         )
 
 
@@ -292,6 +296,12 @@ def _count(value) -> int:
     return 0
 
 
+def _served_by(data: dict) -> str:
+    """응답(조각)의 최상위 ``provider`` — OpenRouter 가 적는 실제 공급자 이름. 문자열만 믿는다."""
+    name = data.get("provider")
+    return name if isinstance(name, str) else ""
+
+
 def _usage_counts(usage_data: dict) -> dict:
     """OpenAI 모양 ``usage`` 블록 → :class:`TokenUsage` 의 토큰 필드 (v10.128.0).
 
@@ -304,6 +314,7 @@ def _usage_counts(usage_data: dict) -> dict:
     ``total_input_tokens`` 는 이전과 같은 ``prompt_tokens`` 이고(예산 재조정·ctx%·
     압축 트리거 불변), ``in_speed`` 는 캐시 아닌 토큰 기준의 참값이 된다. 추론분은
     ``output_tokens`` 안에 그대로 두고 따로 센다. 상세 값은 각자의 합계로 자른다.
+    ``cost`` (OpenRouter, ``+pt.39``)는 음 아닌 수일 때만 ``cost_usd`` 로 싣는다.
     """
     prompt = _count(usage_data.get("prompt_tokens"))
     completion = _count(usage_data.get("completion_tokens"))
@@ -320,11 +331,18 @@ def _usage_counts(usage_data: dict) -> dict:
         else 0
     )
     cached = min(cached, prompt)
+    cost = usage_data.get("cost")
+    priced = (
+        isinstance(cost, (int, float))
+        and not isinstance(cost, bool)
+        and 0 <= cost < math.inf
+    )
     return {
         "input_tokens": prompt - cached,
         "output_tokens": completion,
         "cache_read_input_tokens": cached,
         "reasoning_tokens": min(reasoning, completion),
+        **({"cost_usd": cost} if priced else {}),
     }
 
 
@@ -334,8 +352,9 @@ def _map_openai_payload(data: dict) -> StreamEvent | None:
     - 최종 chunk 의 ``usage``(stream_options.include_usage) → usage_fields
       (:func:`_usage_counts` — 캐시·추론 상세 포함)
     - ``choices[0].delta.content`` → text
-    - ``delta.reasoning_content`` → thinking (vLLM 관례 — qwen3/R1 계열;
-      OpenAI 호스티드는 미노출이라 자연 무시)
+    - ``delta.reasoning_content``·``delta.reasoning`` → thinking
+      (:func:`reasoning_text`; OpenAI 호스티드는 미노출이라 자연 무시)
+    - 최상위 ``provider`` → served_by (OpenRouter)
     - ``finish_reason`` → stop_reason
     - 스트림 안의 ``error`` → stop_reason (v10.19.1 / v10.20.0). omlx 는 출력이
       도구 호출 **도중에** 끝나면 finish_reason·usage 없이 오류
@@ -345,7 +364,7 @@ def _map_openai_payload(data: dict) -> StreamEvent | None:
       10런에서 124번). 도구 호출 중 끊김은 자기 코드를, 그 밖의 오류는
       ``server_error`` 를 stop_reason 으로, 서버의 문구를 stop_detail 로 올린다.
     """
-    ev = StreamEvent()
+    ev = StreamEvent(served_by=_served_by(data))
     err = data.get("error")
     if isinstance(err, dict):
         code = str(err.get("code") or err.get("type") or "")
@@ -363,7 +382,7 @@ def _map_openai_payload(data: dict) -> StreamEvent | None:
     choices = data.get("choices", [])
     if choices:
         delta = choices[0].get("delta", {})
-        ev.thinking = delta.get("reasoning_content", "") or ""
+        ev.thinking = reasoning_text(delta)
         ev.text = delta.get("content", "") or ""
         raw_tcs = delta.get("tool_calls")
         if isinstance(raw_tcs, list) and raw_tcs:
@@ -386,6 +405,7 @@ def _map_openai_payload(data: dict) -> StreamEvent | None:
         or ev.stop_reason
         or ev.usage_fields
         or ev.tool_call_deltas
+        or ev.served_by
     ):
         return None
     return ev

@@ -88,13 +88,13 @@ def _fields(u: TokenUsage) -> tuple[int, int, int, int]:
     )
 
 
-def _sse(usage: dict) -> MagicMock:
+def _sse(usage: dict, **top) -> MagicMock:
     lines = [
         b'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}',
         (
             "data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]})
         ).encode(),
-        ("data: " + json.dumps({"choices": [], "usage": usage})).encode(),
+        ("data: " + json.dumps({"choices": [], "usage": usage, **top})).encode(),
         b"data: [DONE]",
     ]
     resp = MagicMock()
@@ -104,13 +104,14 @@ def _sse(usage: dict) -> MagicMock:
     return resp
 
 
-def _json_resp(usage: dict) -> MagicMock:
+def _json_resp(usage: dict, **top) -> MagicMock:
     resp = MagicMock()
     resp.status_code = 200
     resp.raise_for_status.return_value = None
     resp.json.return_value = {
         "choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}],
         "usage": usage,
+        **top,
     }
     return resp
 
@@ -124,6 +125,50 @@ def _call(resp: MagicMock, *, stream: bool) -> LLMResponse:
         return provider.call(
             messages=[], system="", model="m", capabilities=_CAPS, **kwargs
         )
+
+
+@pytest.mark.parametrize("stream", [True, False])
+class TestCostAndServer:
+    """OpenRouter 가 말하는 값과 실제 공급자 (``+pt.39``)."""
+
+    @staticmethod
+    def _ask(stream, usage, **top):
+        reply = _sse if stream else _json_resp
+        return _call(reply(usage, **top), stream=stream)
+
+    def test_read(self, stream):
+        usage = {**CASES["details"][0], "cost": 0.00123}
+        result = self._ask(stream, usage, provider="Baidu")
+        assert (result.served_by, result.usage.cost_usd) == ("Baidu", 0.00123)
+        assert _fields(result.usage) == CASES["details"][1]
+
+    @pytest.mark.parametrize("cost", [0, 2])
+    def test_whole_numbers_and_zero_are_prices(self, stream, cost):
+        usage = {"prompt_tokens": 1, "completion_tokens": 1, "cost": cost}
+        assert self._ask(stream, usage).usage.cost_usd == cost
+
+    @pytest.mark.parametrize(
+        "odd", [None, "0.1", True, -1, float("nan"), float("inf"), {"usd": 1}]
+    )
+    def test_odd_types_are_ignored(self, stream, odd):
+        usage = {"prompt_tokens": 5, "completion_tokens": 1, "cost": odd}
+        name = odd if not isinstance(odd, str) else 7
+        result = self._ask(stream, usage, provider=name)
+        assert (result.served_by, result.usage.cost_usd) == ("", None)
+        assert result.usage.total_input_tokens == 5 and result.content == "hi"
+
+
+def test_the_name_of_the_server_is_no_progress(monkeypatch):
+    """빈 조각에도 붙어 온다 — 무진전 시계를 되감으면 멈춘 스트림을 못 알아본다."""
+    from agent_cli.providers import http
+
+    touched = []
+    monkeypatch.setattr(http.ProgressClock, "touch", lambda self: touched.append(1))
+    empty = b'data: {"provider":"Baidu","choices":[{"delta":{"content":""}}]}'
+    resp = _sse({})
+    resp.iter_lines.return_value = iter([empty, empty, empty])
+    assert _call(resp, stream=True).served_by == "Baidu"
+    assert touched == []
 
 
 @pytest.mark.parametrize("name", sorted(CASES))

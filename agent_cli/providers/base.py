@@ -36,6 +36,8 @@ class TokenUsage:
     # OpenAI 모양 ``completion_tokens_details.reasoning_tokens``; 주지 않는 서버와
     # Anthropic 경로는 0.
     reasoning_tokens: int = 0
+    #: 이 호출의 값(미국 달러) — ``usage.cost`` 를 주는 서버(OpenRouter)만, 그 밖은 None (``+pt.39``).
+    cost_usd: float | None = None
 
     @property
     def total_input_tokens(self) -> int:
@@ -71,6 +73,8 @@ class LLMResponse:
     # thinking blocks, OpenAI reasoning). Empty string when the provider
     # doesn't expose it or the model didn't produce any.
     thinking: str = ""
+    #: 실제로 답한 공급자 이름 — 중계 서버(OpenRouter)가 말할 때만, 그 밖은 "" (``+pt.39``).
+    served_by: str = ""
 
 
 @runtime_checkable

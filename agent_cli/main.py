@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -885,6 +886,7 @@ def _setup_provider(
     from agent_cli.providers.capabilities import (
         DEFAULT_CAPABILITIES,
         last_detection,
+        request_fields_from_env,
         set_progress_callback,
     )
     from agent_cli.render import (
@@ -922,8 +924,10 @@ def _setup_provider(
     if not quiet:
         set_progress_callback(lambda msg: render_status("running", msg))
     try:
+        # 저장된 서버의 모델은 models.json 의 ``request_fields`` 를 쓴다 — env 의 키가 그 서버로 가지 않는 것과 같다
+        env_fields = None if endpoint_name else request_fields_from_env()
         capabilities = get_capabilities(
-            resolved_model, provider, resolved_url, credentials
+            resolved_model, provider, resolved_url, credentials, env_fields
         )
     except UnsupportedModelError as e:
         # Context window below the agent's minimum — fail fast with a
@@ -933,7 +937,7 @@ def _setup_provider(
         )
         raise typer.Exit(2) from e
     except ModelEntryError as e:
-        # models.json 에 적은 값을 쓸 수 없다 — 설정 오류(2)
+        # models.json·env 에 적은 값을 쓸 수 없다 — 설정 오류(2)
         console.print(str(e), style=C["error"], markup=False, highlight=False)
         raise typer.Exit(2) from e
     finally:
@@ -947,6 +951,8 @@ def _setup_provider(
         user_caps = _prompt_model_capabilities(resolved_model)
         if user_caps:
             capabilities = user_caps
+    if env_fields is not None:
+        capabilities = replace(capabilities, request_fields=env_fields)
 
     if not quiet:
         detection = last_detection()

@@ -24,7 +24,8 @@ Timing and identity (v10.129.0): every row also carries ``harness_version``
 and ``dialect`` (per row, not session meta — sessions resume across
 versions), and the turn's client-measured times and sizes (``llm_ms``,
 ``ttft_ms``, ``tool_ms``, ``tools``, ``output_chars``, ``thinking_chars``,
-``reasoning_tokens``). A value that was not measured is an ABSENT key, never
+``reasoning_tokens``), and what the server said about the call (``served_by``,
+``cost_usd``). A value that was not measured is an ABSENT key, never
 0 — readers count ``n`` per field. Full table: docs/ARCHITECTURE.md
 "turns.jsonl".
 
@@ -128,6 +129,8 @@ class CallMetrics:
     #: 이 본 호출 앞에서 한 설명 호출들 (영상 입력 4단계, §18) — ``[종류, sha256 앞 16자, 결과, ms, 입력 토큰,
     #: 출력 토큰]``, 결과는 "ok"·"failed"·"stopped". 경로·글은 싣지 않는다.
     describes: tuple = ()
+    #: ``LLMResponse.served_by``
+    served_by: str = ""
 
 
 #: ``classify_output_cap`` 이 내는 값 전부 — ``agent-cli stats`` 의 ``stop_detail``
@@ -244,12 +247,16 @@ class TurnRecorder:
             row["reasoning_tokens"] = usage.reasoning_tokens
             if usage.ttft_ns > 0:
                 row["ttft_ms"] = round(usage.ttft_ns / 1e6)
+            if usage.cost_usd is not None:
+                row["cost_usd"] = usage.cost_usd
         if call is not None:
             row["llm_ms"] = call.llm_ms
             row["output_chars"] = call.output_chars
             row["thinking_chars"] = call.thinking_chars
             if call.describes:
                 row["describes"] = [list(d) for d in call.describes]
+            if call.served_by:
+                row["served_by"] = call.served_by
         if tool_ms is not None:
             row["tool_ms"] = tool_ms
         if tools:

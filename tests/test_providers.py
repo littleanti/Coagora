@@ -1037,6 +1037,48 @@ class TestThinkingSwitchGate:
         assert result.thinking == "Reasoning here."
         assert result.content == '{"action":"complete"}'
 
+    @pytest.mark.parametrize("stream", [True, False])
+    @pytest.mark.parametrize(
+        "fields, thinking",
+        [
+            ({"reasoning": "why"}, "why"),  # OpenRouter
+            ({"reasoning": "why", "reasoning_content": None}, "why"),
+            ({"reasoning": "why", "reasoning_content": "why"}, "why"),  # 한 번만
+            # OpenRouter 의 실제 모양 — 같은 글이 목록으로 한 번 더 온다
+            (
+                {
+                    "reasoning": "why",
+                    "reasoning_details": [{"type": "reasoning.text", "text": "why"}],
+                },
+                "why",
+            ),
+            ({"reasoning": None}, ""),
+            ({"reasoning": {"effort": "low"}}, ""),
+        ],
+    )
+    @patch("agent_cli.providers.openai.requests.post")
+    def test_openai_reads_reasoning_once(
+        self, mock_post, caps_structured, fields, thinking, stream
+    ):
+        said = {"content": "ok", **fields}
+        reply = _mock_response(
+            {"choices": [{"message": said, "finish_reason": "stop"}]}
+        )
+        chunk = _json.dumps({"choices": [{"delta": said}]})
+        reply.iter_lines.return_value = iter([f"data: {chunk}".encode()])
+        mock_post.return_value = reply
+        seen = []
+        shown = {"on_chunk": lambda _t: None, "on_thinking": seen.append}
+        result = OpenAIProvider("http://localhost:8000/v1", Credentials()).call(
+            messages=[{"role": "user", "content": "hi"}],
+            system="sys",
+            model="m",
+            capabilities=caps_structured,
+            **(shown if stream else {}),
+        )
+        assert (result.thinking, result.content) == (thinking, "ok")
+        assert "".join(seen) == (thinking if stream else "")
+
     @patch("agent_cli.providers.openai.requests.post")
     def test_openai_no_reasoning_content_returns_empty(
         self, mock_post, caps_structured

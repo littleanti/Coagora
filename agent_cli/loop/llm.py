@@ -494,6 +494,7 @@ class LLMCaller:
                 output_chars=len(response.content or ""),
                 thinking_chars=len(response.thinking or ""),
                 describes=tuple(self._describes),
+                served_by=response.served_by,
             )
             # flow 1 (part B) — re-anchor the cache to the server's actual
             # input count and refresh the tokens-per-byte ratio from it, so an

@@ -81,6 +81,8 @@ class TestRecorderRow:
             "tools",
             "output_chars",
             "thinking_chars",
+            "served_by",
+            "cost_usd",
         ):
             assert key not in row, key
         # 기존 토큰 넷은 모양 그대로(없으면 0)
@@ -112,6 +114,18 @@ class TestRecorderRow:
         row = _rows(tmp_path)[0]
         assert row["reasoning_tokens"] == 0
         assert "ttft_ms" not in row
+
+    def test_what_the_server_said_about_the_call(self, tmp_path):
+        """값과 공급자는 따로다 — 끊긴 스트림은 usage 없이 공급자만 안다. 0 은 잰 값이다."""
+        rec = TurnRecorder(tmp_path, dialect="json_fc")
+        said = CallMetrics(
+            llm_ms=1, output_chars=1, thinking_chars=0, served_by="Baidu"
+        )
+        rec.record(model="m", parse_stage=1, usage=TokenUsage(1, 1, cost_usd=0))
+        rec.record(model="m", parse_stage=1, call=said)
+        priced, named = _rows(tmp_path)
+        assert priced["cost_usd"] == 0 and "served_by" not in priced
+        assert named["served_by"] == "Baidu" and "cost_usd" not in named
 
 
 class TestLoopRows:

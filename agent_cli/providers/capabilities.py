@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -71,10 +73,65 @@ class ModelCapabilities:
     video_input: str | None = None
     #: 한 호출에 한 종류만 싣는가 — models.json ``separate_media: true`` (영상 입력 2단계 결정 7).
     separate_media: bool = False
+    #: 이 모델로 가는 모든 대화 요청(프로브 포함)에 그대로 싣는 필드 (``+pt.39``) — models.json ``request_fields``,
+    #: 이름 없는 서버의 시작 모델은 :func:`request_fields_from_env`. **탐지하지 않는다**. OpenAI 호환만 싣는다.
+    request_fields: dict | None = None
 
 
 class ModelEntryError(ValueError):
-    """models.json 엔트리의 값이 쓸 수 없다 — 문구는 사용자용(영어). 부트가 알리고 끝낸다."""
+    """models.json 엔트리나 ``AGENT_CLI_REQUEST_FIELDS`` 의 값을 쓸 수 없다 — 문구는 사용자용(영어). 부트가 알리고
+    끝낸다."""
+
+
+#: 요청 본문에서 프로그램이 정하는 키 — ``request_fields`` 로 덮지 못한다. ``models``·``preset`` 은 OpenRouter 의 것:
+#: 대신 답할 모델의 목록과, 그 목록을 품을 수 있는 저장된 설정 — 기록의 모델 이름이 거짓이 된다.
+_OWNED_FIELDS = (
+    "model",
+    "models",
+    "preset",
+    "n",
+    "messages",
+    "stream",
+    "stream_options",
+    "tools",
+    "tool_choice",
+    "max_tokens",
+    "max_completion_tokens",
+    "guided_grammar",
+)
+
+
+def _checked_request_fields(value, where: str) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ModelEntryError(
+            f"{where} must be a JSON object, got {type(value).__name__}"
+        )
+    owned = [name for name in _OWNED_FIELDS if name in value]
+    if owned:
+        raise ModelEntryError(
+            f"{where} must not hold {', '.join(owned)} (not allowed here)"
+        )
+    try:
+        json.dumps(value, allow_nan=False)
+    except ValueError:  # 파이썬은 읽지만 JSON 이 아니다 — 요청을 보낼 때에야 터진다
+        raise ModelEntryError(f"{where} must not hold NaN or Infinity") from None
+    return value
+
+
+def request_fields_from_env() -> dict | None:
+    """``AGENT_CLI_REQUEST_FIELDS`` — ``AGENT_CLI_BASE_URL`` 의 이름 없는 서버에서 시작하는 모델의
+    ``request_fields``. 비면 None, 쓸 수 없으면 :class:`ModelEntryError`."""
+    name = "AGENT_CLI_REQUEST_FIELDS"
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError as e:
+        raise ModelEntryError(f"{name} is not valid JSON: {e}") from None
+    return _checked_request_fields(value, name)
 
 
 # Fallback for a model we could neither look up (models.json) nor probe
@@ -143,11 +200,13 @@ def get_capabilities(
     provider: str | None = None,
     base_url: str | None = None,
     credentials: Credentials | None = None,
+    request_fields: dict | None = None,
 ) -> ModelCapabilities:
     """Look up capabilities with priority: models.json > runtime detection > defaults.
 
     ``credentials`` 는 런타임 감지(``provider``·``base_url`` 이 있을 때)에만 쓰인다 —
-    그 경로에서 빠뜨리면 TypeError(빈 키로 조용히 묻지 않는다)."""
+    그 경로에서 빠뜨리면 TypeError(빈 키로 조용히 묻지 않는다). ``request_fields`` 도 감지의
+    프로브에만 싣는다 — 결과에는 넣지 않는다(저장되면 사용자가 적은 키가 된다)."""
     global _last_detection
     _last_detection = None
 
@@ -164,7 +223,9 @@ def get_capabilities(
     if provider and base_url:
         if credentials is None:
             raise TypeError("get_capabilities: runtime detection needs credentials")
-        detected = _detect_runtime_capabilities(provider, base_url, model, credentials)
+        detected = _detect_runtime_capabilities(
+            provider, base_url, model, credentials, request_fields
+        )
         if detected is not None:
             _last_detection = _auto_save_detected(model, detected)
             return detected
@@ -198,6 +259,8 @@ def caps_to_entry(caps: ModelCapabilities, *, auto_detected: bool = False) -> di
         entry["video_input"] = caps.video_input
     if caps.separate_media:
         entry["separate_media"] = True
+    if caps.request_fields is not None:
+        entry["request_fields"] = caps.request_fields
     if auto_detected:
         entry["_auto_detected"] = True
     return entry
@@ -229,6 +292,9 @@ def _build_from_entry(entry: dict) -> ModelCapabilities:
         top_p=_optional_float(entry.get("top_p")),
         video_input=vi,
         separate_media=bool(entry.get("separate_media")),
+        request_fields=_checked_request_fields(
+            entry.get("request_fields"), "models.json: request_fields"
+        ),
     )
 
 
@@ -316,7 +382,9 @@ def vision_support(
     if hit is None:
         settled = True
         try:
-            hit = bool(transport_factory(base_url, model, credentials).vision_probe())
+            transport = transport_factory(base_url, model, credentials)
+            transport.request_fields = caps.request_fields
+            hit = bool(transport.vision_probe())
         except requests.HTTPError as exc:
             hit = False
             status = getattr(getattr(exc, "response", None), "status_code", 0) or 0
@@ -371,7 +439,11 @@ _THINKING_TAG_PATTERN = re.compile(
 
 
 def _detect_runtime_capabilities(
-    provider: str, base_url: str, model: str, credentials: Credentials
+    provider: str,
+    base_url: str,
+    model: str,
+    credentials: Credentials,
+    request_fields: dict | None = None,
 ) -> ModelCapabilities | None:
     """Detect model capabilities at runtime via provider API.
 
@@ -385,7 +457,10 @@ def _detect_runtime_capabilities(
     transport_factory = getattr(cls, "capability_transport", None)
     if transport_factory is None:
         return None
-    return _detect_capabilities(model, transport_factory(base_url, model, credentials))
+    transport = transport_factory(base_url, model, credentials)
+    if request_fields:
+        transport.request_fields = request_fields
+    return _detect_capabilities(model, transport)
 
 
 # Prompt whose natural answer is prose, not JSON. If the server does not
@@ -495,6 +570,9 @@ class _ProbeTransport:
     #: 탐지한 출력 상한을 이보다 크게 잡지 않는다 (0 = 제한 없음).
     output_cap: int = 0
 
+    #: ``ModelCapabilities.request_fields`` — 만든 쪽이 넣는다. OpenAI 전송만 싣는다.
+    request_fields: dict | None = None
+
     def __init__(self, base_url: str, model: str, credentials: Credentials):
         self.base = base_url.rstrip("/")
         self.model = model
@@ -542,12 +620,9 @@ class _ProbeTransport:
     def _post_headers(self) -> dict:
         return {"Content-Type": "application/json", **self._auth_headers()}
 
-    def _post(self, body: dict):
+    def _post(self, body: dict, timeout: float = DETECTION_PROBE_TIMEOUT):
         return requests.post(
-            self.chat_url,
-            json=body,
-            headers=self._post_headers(),
-            timeout=DETECTION_PROBE_TIMEOUT,
+            self.chat_url, json=body, headers=self._post_headers(), timeout=timeout
         )
 
     def context_window(self) -> int:
@@ -680,6 +755,13 @@ def output_limit_key(base_url: str) -> str:
     return "max_completion_tokens" if is_openai(base_url) else "max_tokens"
 
 
+def reasoning_text(message: dict) -> str:
+    """OpenAI 모양 답(조각)의 사고 글 — ``reasoning_content``(vLLM 관례), 없으면 ``reasoning``(OpenRouter, 새 vLLM).
+    둘 다 주는 서버에서는 같은 글이라 하나만 읽는다."""
+    text = message.get("reasoning_content") or message.get("reasoning")
+    return text if isinstance(text, str) else ""
+
+
 #: 모델을 띄우는 데 큰 모델은 1분을 넘긴다 — Ollama 자신도 5분까지 기다린다.
 _OLLAMA_LOAD_TIMEOUT = 300
 
@@ -700,6 +782,9 @@ class _OpenAITransport(_ProbeTransport):
     @property
     def output_cap(self) -> int:
         return _OPENAI_OUTPUT_CAP if is_openai(self.base) else 0
+
+    def _post(self, body: dict, timeout: float = DETECTION_PROBE_TIMEOUT):
+        return super()._post({**body, **(self.request_fields or {})}, timeout)
 
     def _body(
         self,
@@ -742,12 +827,7 @@ class _OpenAITransport(_ProbeTransport):
             r = requests.get(f"{root}/api/version", headers=headers, timeout=10)
             if r.status_code != 200 or "version" not in r.json():
                 return None
-            requests.post(
-                self.chat_url,
-                json=self._body("Say hello.", 1),
-                headers=self._post_headers(),
-                timeout=_OLLAMA_LOAD_TIMEOUT,
-            )
+            self._post(self._body("Say hello.", 1), _OLLAMA_LOAD_TIMEOUT)
             r = requests.get(f"{root}/api/ps", headers=headers, timeout=10)
             for m in r.json()["models"]:
                 if m["name"] in (self.model, f"{self.model}:latest"):
@@ -764,8 +844,7 @@ class _OpenAITransport(_ProbeTransport):
         return self._message(data).get("content") or ""
 
     def _thinking(self, data) -> str:
-        msg = self._message(data)
-        return msg.get("reasoning_content") or msg.get("reasoning") or ""
+        return reasoning_text(self._message(data))
 
     def _image_part(self, mime: str, b64: str) -> dict:
         from agent_cli import images

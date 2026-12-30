@@ -343,6 +343,7 @@ agent-cli run "task" -m Qwen3.6-35B-A3B-8bit
 | `AGENT_CLI_BASE_URL` | `base_url` | 저장된 서버가 없을 때의 API 엔드포인트 (설정 파일 없는 컨테이너·CI). 서버가 골라지면 쓰이지 않음 |
 | `AGENT_CLI_API_KEY` | `api_key` | 저장된 서버가 없을 때의 API 키. 서버가 골라지면 쓰이지 않음 |
 | `AGENT_CLI_MODEL` | — | 모델 ID — 노브 `model` 의 부팅값 (v10.43.0; `--model`/`-m`, 웹 🤖 칩 v10.45.0). 세션 도중 바꾸면 다음 LLM 호출부터 실린다. 서버의 `default_model` 위에 선다 |
+| `AGENT_CLI_REQUEST_FIELDS` | — | 저장된 서버가 없을 때, 시작 모델로 가는 모든 요청에 더 싣는 필드 — JSON 객체 하나 (`+pt.39`, [아래](#요청에-더-싣는-필드-pt39)). 서버가 골라지면 쓰이지 않음(그때는 `models.json` 의 `request_fields`). JSON 이 아니거나 쓸 수 없는 키면 종료 코드 `2` |
 | `ANTHROPIC_API_KEY` | — | Anthropic API 키 (기존 호환) |
 | `OPENAI_API_KEY` | — | OpenAI API 키 (기존 호환) |
 | `AGENT_CLI_LOCALHOST_AS` | — | 웹 🤖 의 "Add an OpenAI-compatible model" 폼에 적은 주소의 `localhost`·`127.0.0.1`·`::1` 을 이 이름으로 바꾼다(`+pt.37`). Docker 이미지가 `host.docker.internal` 로 준다 — 컨테이너의 localhost 는 컨테이너 자신이다. 다른 주소(환경변수·설정 파일)에는 쓰지 않는다. 비어 있으면 바꾸지 않는다 |
@@ -592,7 +593,7 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
   읽으세요.**
 - **`room` 줄**: `web` 방이 열릴 때 한 줄 — `version`, `contract`, `lock_scope`, `max_concurrent_turns`, `turn_scoping`,
   `early_answers`(`--early-answers`, 참·거짓),
-  `dialect`(대화 형식), `model_entry`(방이 아는 모델의 능력 — 문맥 창·출력 한도·사고·문법·비전, `models.json` 의 모양). 준 옵션이 아니라
+  `dialect`(대화 형식), `model_entry`(방이 아는 모델의 능력 — 문맥 창·출력 한도·사고·문법·비전, `models.json` 의 모양. [`request_fields`](#요청에-더-싣는-필드-pt39) 가 있으면 그 값까지 — 공급자를 고정했다는 증거입니다). 준 옵션이 아니라
   실제로 선 방의 값입니다. 모델 이름과 서버 주소는 없습니다. 재개한 방은 같은 파일에 이어 쓰고 `room` 줄로 시작합니다 — `mono_ms` 와 번호는 한 `room` 줄부터 다음
   `room` 줄까지에서만 견주세요.
 - 켜도 모델이 읽는 글과 대화 기록은 같습니다. 이 기록으로 계약과 락 범위를 재는 스크립트가 `bench/multiuser/` 에 있습니다.
@@ -1005,9 +1006,9 @@ agent-cli run "task description" [options]
 | `--result-file` | 최종 답변(원문)을 지정 경로에 기록 — 렌더러 장식 없는 기계 소비용(스크립팅). **argv 질의를 든 런의 답만** 씁니다 (v10.34.1 — 그 런이 질의의 요청 번호를 들었는가로 가립니다): 깨우기 런(에이전트 회신·모니터 보고/만료 통지)과 예약 발화 런의 답은 그 통지에 대한 반응이라 쓰지 않고, 질의 런이 실패했으면 파일을 만들지 않습니다(뒤 런의 답으로 채우지도 않음 — 실패가 성공으로 둔갑하는 것을 막기 위해). `@profile task` 는 관찰 래퍼(STATUS/RESULT)를 벗긴 원문, `/skill` 의 답도 기록(v10.34.1). 런이 성공으로 끝나는 즉시(v10.31.2) 같은 디렉터리의 temp 를 거쳐 원자적으로 쓰고, 빈 답은 쓰지 않습니다. 실패/무답 시 파일 미생성 — 종료 코드(아래 표, v10.124.0)가 **같은 판정**이라 "파일 없음 + 0" 은 빈 답, "파일 없음 + 1" 은 실패입니다. 실패한 `/skill` 의 오류문은 답이 아니라 쓰지 않습니다(v10.124.0) | (없음) |
 | `-v, --verbose` | 모든 LLM 호출을 세션 폴더의 `verbose.jsonl` 에 기록 (화면 출력 없음) — 아래 **verbose 기록** 참고 | |
 | `--style` | 렌더러 스타일 (minimal 또는 커스텀 — `agent_cli/render/<name>.py` 플러그인. 커스텀 렌더러의 필수 구현은 **9개**(출력 코어 7 + 입력 2, v4.50.0)로 축소 — 디버그/장식 메서드는 안전한 기본값) | `minimal` |
-| `--record-turns / --no-record-turns` | 세션 디렉토리에 `turns.jsonl` 기록 — 턴별 parse 결과·실패 신호·회복 primitive 에 더해 **프로바이더 토큰 사용량**(`input_tokens`/`output_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens`, `TokenUsage` 와 동일 의미 — 세션 비용·캐시 적중률은 행 합산으로 산출, v8.49.0). v10.129.0 부터 줄마다 `harness_version`·`dialect` 와 클라이언트가 잰 `llm_ms`·`ttft_ms`·`tool_ms`(사람 승인 대기 포함)·`tools`(`[이름, 성공, ms]`)·`output_chars`·`thinking_chars`·`reasoning_tokens` — 못 잰 값은 0 이 아니라 키가 없다(필드 표: docs/ARCHITECTURE.md §7.7). prompt·응답 본문·도구 인자·경로 미포함 | `--record-turns` |
+| `--record-turns / --no-record-turns` | 세션 디렉토리에 `turns.jsonl` 기록 — 턴별 parse 결과·실패 신호·회복 primitive 에 더해 **프로바이더 토큰 사용량**(`input_tokens`/`output_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens`, `TokenUsage` 와 동일 의미 — 세션 비용·캐시 적중률은 행 합산으로 산출, v8.49.0). v10.129.0 부터 줄마다 `harness_version`·`dialect` 와 클라이언트가 잰 `llm_ms`·`ttft_ms`·`tool_ms`(사람 승인 대기 포함)·`tools`(`[이름, 성공, ms]`)·`output_chars`·`thinking_chars`·`reasoning_tokens` — 못 잰 값은 0 이 아니라 키가 없다(필드 표: docs/ARCHITECTURE.md §7.7). `+pt.39` 부터 서버가 말하면 `served_by`(실제로 답한 공급자)·`cost_usd`(그 호출의 값)도 — OpenRouter 가 준다. **`cost_usd` 의 합은 청구액보다 작을 수 있다**: 끊겨 다시 보낸 스트림은 마지막 시도의 값만 있고, 멈춘 호출에는 값이 없고, 옆 호출(요약·매체 설명·✨ 지침 초안)은 줄에 들지 않는다. prompt·응답 본문·도구 인자·경로 미포함 | `--record-turns` |
 | `--lock-scope` | **부수효과 락** — 같은 작업공간을 만지는 루프(main·상주 에이전트) 사이에서 충돌하는 도구 효과만 차례로 돌린다. `off`·`conflict`·`workspace`, 시작할 때 고정(노브 아님). 모르는 값은 종료 코드 `2`. 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` |
-| `--concurrency-metrics` | **동시성 계측** — 부수효과 락 요청 하나가 끝날 때마다 세션 폴더의 `concurrency.jsonl` 에 한 줄(대기·보유·내려놓은 시간, 무엇이 막았나), 남이 바꾼 파일 위의 `write_file` 거절마다 한 줄, main 에게 온 말의 단계(대기열·꺼냄·첫 토큰·답)마다 한 줄. 구조 필드만 — 프롬프트·응답·도구 인자·경로 없음. `--lock-scope` 가 `off` 면 관문이 없어 락 줄이 없다. 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
+| `--concurrency-metrics` | **동시성 계측** — 부수효과 락 요청 하나가 끝날 때마다 세션 폴더의 `concurrency.jsonl` 에 한 줄(대기·보유·내려놓은 시간, 무엇이 막았나), 남이 바꾼 파일 위의 `write_file` 거절마다 한 줄, main 에게 온 말의 단계(대기열·꺼냄·첫 토큰·답)마다 한 줄. 구조 필드만 — 프롬프트·응답·도구 인자·경로 없음. 예외 하나: `room` 줄은 `request_fields` 의 **값**을 그대로 적는다(`+pt.39`). `--lock-scope` 가 `off` 면 관문이 없어 락 줄이 없다. 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
 
 **종료 코드 (v10.124.0)** — `--result-file` 과 **같은 판정**입니다(플래그를 줬는지와 무관):
 
@@ -1659,6 +1660,25 @@ System prompt에 자동으로 prompt cache(`cache_control: ephemeral`)가 적용
 
 `video_input`·`separate_media` (v10.180.0) — 영상을 받는가와 그 모양, 한 호출에 한 종류만 싣는가. **탐지하지 않는다** — 사용자(또는 보드)가 적는다. `video_input` 은 `"video_url"`(데이터 URI — **oMLX 로 확인**) · `"file"`(LiteLLM 의 Gemini·Vertex 문서의 모양) · `"input_video"`(llama.cpp 서버 문서의 모양, base64 원문을 `data` 하나로) 중 하나입니다. `"file"`·`"input_video"` 는 각 서버의 문서에서 가져온 모양이고 **살아 있는 서버로 확인하지 않았습니다**. 키가 없으면 영상을 못 받는 모델이고, 모르는 값이면 부팅이 `models.json: video_input "<값>" is not one of video_url, file, input_video` 로 끝납니다(종료 2). `separate_media: true` 는 서버가 그림과 영상을 한 요청에 받지 못할 때 적습니다(oMLX 의 Qwen3.6: `Video input cannot be combined with image or audio input in the same request.`).
 
+#### 요청에 더 싣는 필드 (`+pt.39`)
+
+`request_fields` — 그 모델로 가는 **모든** 대화 요청(본 호출·요약·매체 설명·서브에이전트)에 그대로 싣는 JSON 객체. 중계 서버에서 공급자를 하나로 고정할 때 씁니다. **탐지하지 않는다** — 사용자가 적는다. 예(OpenRouter):
+
+```json
+"request_fields": {
+  "provider": {"only": ["baidu"], "allow_fallbacks": false},
+  "reasoning": {"enabled": false}
+}
+```
+
+- 저장된 서버 없이 `AGENT_CLI_BASE_URL` 로 시작하면(Docker 이미지가 이렇게 쓴다) 같은 객체를 `AGENT_CLI_REQUEST_FIELDS` 로 줍니다. 방이 **시작한 모델**에만, 시작할 때의 능력 프로브까지 실립니다. 방에서 더한 모델과 프로파일·스킬의 `model:` 이 고른 다른 모델에는 가지 않습니다.
+- 둘은 섞이지 않습니다: 저장된 서버를 쓰면 `models.json` 의 키만, 아니면 env 만 봅니다(패키지 기본 표의 엔트리에 이 키가 있으면 env 가 통째로 갈음합니다).
+- **`models.json` 에는 다 갖춘 엔트리에 이 키를 더하세요.** 엔트리가 있으면 감지를 하지 않으므로, 이 키만 적은 엔트리는 창 262,144·출력 2,048·사고 없음으로 돕니다. 한 번 띄워 자동 저장된 엔트리에 더하는 것이 쉽습니다(그 첫 감지에는 필드가 실리지 않습니다).
+- **비밀을 적지 마세요.** 값은 요청에 실릴 뿐 아니라 `--concurrency-metrics` 의 `room` 줄에도 그대로 남습니다.
+- 최상위 키 단위로 마지막에 얹습니다 — `temperature`·`top_p`·`chat_template_kwargs` 를 적으면 🎲·🧠 의 값 대신 적은 것이 갑니다.
+- 프로그램이 정하는 키(`model`·`n`·`messages`·`stream`·`stream_options`·`tools`·`tool_choice`·`max_tokens`·`max_completion_tokens`·`guided_grammar`)와 다른 모델이 답하게 할 수 있는 OpenRouter 의 `models`·`preset` 을 적거나, 객체가 아니거나, `NaN`·`Infinity` 가 들어 있으면 부팅이 `models.json: request_fields must not hold model (set by agent-cli)` 처럼 말하고 끝납니다(종료 `2`).
+- OpenAI 호환 서버에만 실립니다. Anthropic(`provider: anthropic`)에는 적어도 싣지 않습니다.
+
 ### 파일 위치 및 정책
 
 | 우선순위 | 위치 | 역할 | 자동 저장 |
@@ -1669,7 +1689,8 @@ System prompt에 자동으로 prompt cache(`cache_control: ephemeral`)가 적용
 - 미등록 모델은 런타임 자동 감지 → `~/.agent-cli/models.json` 의 이 세션 서버 칸에 저장. 서버가 골라지지 않은 실행(env 만)은 패키지 기본 표만 읽고 저장하지 않습니다
   - OpenAI 호환: context window를 `/v1/models`의 `max_model_len`에서 읽고, 값이 없으면 Ollama 는 떠 있는 모델의 창을 `/api/ps` 에서(`+pt.37` — 넘친 글을 말없이 자르므로), 그 밖은 컨텍스트 오버플로 프로브로 추정. 추가로 thinking 지원 여부를 프로브.
   - Anthropic: 동일한 로직을 Anthropic API(`/messages`, `x-api-key`+`anthropic-version`)로 프로브 — context window는 `/models` 메타(omlx) → `/messages` 오버플로 프로브 → 128K 폴백, structured-output 은 프롬프트 기반 JSON 검사. (`/v1/models` 메타가 없는 실 Anthropic 모델은 레지스트리/폴백 사용.)
-  - Thinking 감지: 프로브 프롬프트 → `reasoning_content` 필드 또는 `<think>` 태그 확인 (하드코딩 없이 자동). **2단계(v8.22.0)**: 기본 프로브에서 미검출이면 사고 스위치를 켜고 재프로브 → Qwen 처럼 사고가 기본 OFF 인 모델도 감지. **v8.37.0 부터 두 transport 공통**: OpenAI 호환은 `enable_thinking=true`, Anthropic 호환은 `thinking` 블록으로 재프로브(재프로브 실패는 관용 → 미지원). (이미 저장된 엔트리는 재감지 전까지 갱신 안 됨 — 과거 `false` 로 잘못 저장됐으면 재감지/수동 수정 필요.)
+  - Thinking 감지: 프로브 프롬프트 → `reasoning_content`·`reasoning` 필드 또는 `<think>` 태그 확인 (하드코딩 없이 자동). **2단계(v8.22.0)**: 기본 프로브에서 미검출이면 사고 스위치를 켜고 재프로브 → Qwen 처럼 사고가 기본 OFF 인 모델도 감지. **v8.37.0 부터 두 transport 공통**: OpenAI 호환은 `enable_thinking=true`, Anthropic 호환은 `thinking` 블록으로 재프로브(재프로브 실패는 관용 → 미지원). (이미 저장된 엔트리는 재감지 전까지 갱신 안 됨 — 과거 `false` 로 잘못 저장됐으면 재감지/수동 수정 필요.)
+  - **서버가 `reasoning` 필드로 보낸 사고도 사고로 보입니다 (`+pt.39`)** — 아무것도 설정하지 않은 사람에게도 그렇습니다. OpenAI 호환 서버의 답에서 종전엔 `reasoning_content` 만 읽고 `reasoning`(OpenRouter 등)은 버렸습니다. 둘 다 오면 `reasoning_content` 하나만 읽습니다.
   - 자동 산출 규칙: `max_output = context_window // 4`. context window가 16K(`MIN_CONTEXT_WINDOW`) 미만이면 `UnsupportedModelError`로 거부.
 - 런타임 감지도 실패하면 사용자에게 대화형으로 context window, thinking 지원 여부, **dialect 바인딩**(등록된 방언 이름 중 하나 — 필수, v10.3.0; 오타는 재질문)을 질문 → `~/.agent-cli/models.json`에 저장
 - **방언이 안 묶인 엔트리(감지는 성공했거나 손으로 적었는데 `dialect` 가 없음)는 터미널의 `run` 이 그 자리에서 묻습니다 (v10.127.0)** — 선택지마다 한 줄 설명(방언 스펙의 `summary`; `run --help` 의 `--dialect` 설명도 같은 출처)을 보여 주고, 고른 이름을 `~/.agent-cli/models.json` 의 그 엔트리에 저장한 뒤 진행합니다(다음부터 안 묻습니다). 추천은 하지 않습니다 — 어느 방언이 맞는지는 서버·모델에 달렸습니다. 터미널이 아니면(보드·파이프·`AGENT_CLI_NO_INPUT=1`)과 `web` 은 `No dialect for model '…'` 와 종료 코드 `2`, `--dialect` 를 준 실행은 묻지 않습니다. 답을 저장할 수 없는 경우(엔트리가 사용자 파일에 없음 — 패키지 기본 표에만 있는 모델 등)는 묻지 않고 같은 오류 `2` 입니다. `"dialect": ""`·`null` 은 묶이지 않은 것으로 보고 묻습니다(값이 있는 `dialect` 는 덮어쓰지 않습니다).
@@ -1681,6 +1702,7 @@ System prompt에 자동으로 prompt cache(`cache_control: ephemeral`)가 적용
 | `context_window` | 컨텍스트 윈도우 크기 (토큰) |
 | `max_output_tokens` | 최대 출력 토큰 |
 | `supports_thinking` | Thinking/reasoning 지원 (단독 게이트, v8.21.0 — 이 키가 true 인 모델에만 🧠 스위치가 요청에 실린다; 정도는 서버 기본값, v10.72.0) |
+| `request_fields` | 모든 요청에 더 싣는 필드 (선택, `+pt.39` — [위](#요청에-더-싣는-필드-pt39)) |
 | `dialect` | **필수 (v10.3.0)** — 이 모델의 방언 바인딩 (`json_fc`, `xml_fc`, `hermes_json`, `glm_argkey`, `native_fc`; v10.4.0 부터 옛 키 `wire_format` 은 읽지 않음). 모델마다 학습된 tool-call 포맷 프라이어가 다를 때 사용 — 지정하면 `--dialect` 미지정 시 이 포맷으로 실행되고, **서브에이전트도 자기 모델의 바인딩을 따릅니다** (프로필 `model` 오버라이드 포함 — main 과 다른 포맷으로 도는 서브에이전트 가능). 미등록 이름은 부트/spawn 시 즉시 실패. 설정 경로: 손편집 / 터미널의 질문("Dialect (glm_argkey / hermes_json / json_fc / native_fc / xml_fc): " — 탐지 실패 뒤의 모델 등록과, 방언 없는 엔트리의 `run` 부트(v10.127.0); 기본값 없음) / agent-board ⚙ admin 모델 행 드롭다운. 자동 감지 refresh 에도 보존됩니다 |
 
 **설정 우선순위**: `~/.agent-cli/models.json` (유저) > `default_models.json` (패키지) > 런타임 감지 > 보수적 기본값
