@@ -409,7 +409,7 @@ def _caller(tmp_path, **cfg_kw):
     state = LoopState()
     # AgentLoop 이 하는 배선 그대로 — 장부가 빚을 이 포트로 읽는다 (P1)
     state.ledger.bind_questions(config.kind.ports.questions, origin_turn="")
-    return LLMCaller(config, state, ctx, provider=None, prompt=None), ctx
+    return LLMCaller(config, state, ctx, prompt=None), ctx
 
 
 class TestLoopAssembly:

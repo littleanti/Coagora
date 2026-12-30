@@ -154,7 +154,7 @@ class TestDispatcherIntegration:
             cfg,
             st,
             ctx=ctx,
-            tools=ToolBridge(cfg, st, ctx, None),
+            tools=ToolBridge(cfg, st, ctx),
             recorder=TurnRecorder(session_dir=None, enabled=False, dialect="json_fc"),
         )
 

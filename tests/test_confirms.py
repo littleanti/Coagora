@@ -599,7 +599,7 @@ def test_a_skill_runs_tool_confirm_is_its_callers_turn(monkeypatch, tmp_path):
     secret.parent.mkdir()
     secret.write_text("a\nb\n")
     bridge = ToolBridge(
-        replace(make_config(), origin_turn="t-4"), LoopState(), ctx=None, provider=None
+        replace(make_config(), origin_turn="t-4"), LoopState(), ctx=None
     )
     edits = [
         {"op": "replace", "pos": "1#zz", "lines": ["A"]},

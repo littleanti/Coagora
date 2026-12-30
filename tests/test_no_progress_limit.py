@@ -203,7 +203,7 @@ def _dispatcher() -> TurnDispatcher:
         cfg,
         state,
         ctx=None,
-        tools=ToolBridge(cfg, state, ctx=None, provider=None),
+        tools=ToolBridge(cfg, state, ctx=None),
         recorder=None,
     )
 

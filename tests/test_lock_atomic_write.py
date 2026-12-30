@@ -66,7 +66,7 @@ def _edit(path: str) -> str:
 
 def _batch(path: str) -> str:
     bridge = ToolBridge(
-        make_config(tools_list=list(TOOLS.keys())), LoopState(), ctx=None, provider=None
+        make_config(tools_list=list(TOOLS.keys())), LoopState(), ctx=None
     )
     edits = [
         {"op": "replace", "pos": _ref(2, "b"), "lines": ["B"]},

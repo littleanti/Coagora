@@ -138,6 +138,7 @@ class TestModels:
         guesses = {
             "org/GLM-5": "glm_argkey",
             "Qwen3-Coder-30B": "xml_fc",
+            "qwen2.5-coder:7b": "json_fc",
             "Qwen3-30B": "json_fc",
             "some-model": "json_fc",
         }
@@ -277,8 +278,10 @@ class TestWorkspace:
             start.fill(tmp_path)
 
     def test_the_sample_has_the_two_failures_it_promises(self, tmp_path):
-        start.fill(tmp_path)
-        run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        """From a folder above it, so that only its ``pytest.ini`` makes ``shop`` importable, as for a plain ``pytest``."""
+        (tmp_path / "work").mkdir()
+        start.fill(tmp_path / "work")
+        run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "work"]
         done = subprocess.run(
             run, cwd=tmp_path, capture_output=True, text=True, check=False
         )

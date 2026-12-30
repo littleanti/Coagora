@@ -14,6 +14,7 @@ import time
 import pytest
 
 from agent_cli import media
+from tests.binding_support import set_capabilities
 
 
 def _wait(cond, timeout=8.0, step=0.05):
@@ -130,8 +131,11 @@ def test_cards_draw_thumbnails_that_load(stack, page, ws):
 def test_text_only_model_hides_the_clip(stack, page, ws):
     from agent_cli.providers.capabilities import ModelCapabilities
 
-    stack.server.binding.capabilities = ModelCapabilities(
-        32768, 4096, True, supports_grammar=True, supports_vision=False
+    set_capabilities(
+        stack.server.binding,
+        ModelCapabilities(
+            32768, 4096, True, supports_grammar=True, supports_vision=False
+        ),
     )
     stack.emit_ready()
     page.goto(stack.url)
@@ -302,7 +306,7 @@ def test_image_only_message_opens_a_run_and_the_worker_lives_on(stack, page, ws)
     from tests.pump_support import make_pump
 
     caps = ModelCapabilities(32768, 4096, True, supports_vision=True)
-    stack.server.binding.capabilities = caps
+    set_capabilities(stack.server.binding, caps)
     spec = SimpleNamespace(
         binding=None,
         max_turns=0,

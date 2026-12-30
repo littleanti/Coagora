@@ -113,12 +113,13 @@ def generate_directive_section(
         raise ValueError("no LLM is wired")
 
     task = build_generation_task(audience, brief, current)
+    target = binding.target
     try:
-        resp = binding.provider.call(
+        resp = target.provider.call(
             messages=[{"role": "user", "content": task}],
             system=_WRITER_SYSTEM,
-            model=binding.model,
-            capabilities=binding.capabilities,
+            model=target.model,
+            capabilities=target.capabilities,
         )
     except Exception as e:  # provider/network — 전송 계층이 502 로
         raise RuntimeError(f"generation failed: {e}") from e

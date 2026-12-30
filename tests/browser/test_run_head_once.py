@@ -18,7 +18,7 @@ from agent_cli.pump import ForeverPolicy
 from agent_cli.subagent.agents_live import AgentRegistry
 from agent_cli.web.slash import WebDispatchOutput
 from agent_cli.web.surface import WebSurface
-from tests.binding_support import make_binding
+from tests.binding_support import make_binding, set_capabilities
 from tests.browser import test_image_attach as _ia
 from tests.pump_support import make_pump
 
@@ -43,7 +43,7 @@ def main_pump(stack, ws, monkeypatch, tmp_path):
     stack.server.agent_registry = reg
     caps = ModelCapabilities(32768, 4096, True, supports_vision=True)
     binding = make_binding(provider=MagicMock(), capabilities=caps)
-    stack.server.binding.capabilities = caps
+    set_capabilities(stack.server.binding, caps)
     spec = SimpleNamespace(
         binding=binding,
         max_turns=0,

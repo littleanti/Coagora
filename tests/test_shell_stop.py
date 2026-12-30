@@ -149,7 +149,7 @@ def test_bridge_context_reads_the_current_run_stop():
 
     cfg = make_config(tools_list=["shell", "complete"])
     st = LoopState(query="q")
-    bridge = ToolBridge(cfg, st, None, None)
+    bridge = ToolBridge(cfg, st, None)
     ctx = bridge._run_ctx()
     assert ctx.stopped() is False
     st.stop_event.set()

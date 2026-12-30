@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
 
 MODEL = "scripted-demo-no-ai"
-TITLE = "Demo with a scripted model (no AI)"
+TITLE = "Coagora demo"
 FIX = "Fix the failing tests"
 WHERE = "Which modules use average_price?"
 HINTS = "Add type hints to every function in shop/cart.py"
@@ -29,8 +29,9 @@ SEARCH = "grep -rnw average_price --include='*.py' ."
 NOTE = "\n\n(Scripted demo: no AI wrote this answer.)"
 
 CHUNK_S = 0.05
-#: The longest time from one step of the fix to its next edit. After that its turn was stopped.
-EDIT_WITHIN_S = 27.0
+#: The longest time from one step of the fix to its next edit, with a joined question answered in between. After that its
+#: turn was stopped.
+EDIT_WITHIN_S = 45.0
 
 _ITEM = re.compile(r'^\s*\[(u-\d+)\][^"\n]*"(.*)"\s*$', re.MULTILINE)
 _LINE = re.compile(r"^(\d+#[A-Z]{2}):(.*)$", re.MULTILINE)
@@ -134,7 +135,11 @@ class Script:
         if not items:  # the room asks what the model can do, or has nothing open
             call = next(self._other(""))
             return call, json.dumps(call.tools)
-        request, asked = items[0]
+        # a short question first: its answer need not wait for the rest of the turn that it joined
+        request, asked = next(
+            (item for item in items if self._steps_for(item[1]) == self._where),
+            items[0],
+        )
         if request not in self._runs:
             steps = self._steps_for(asked)(request)
             return self._sent(request, steps, next(steps), 1)
@@ -323,8 +328,8 @@ class Script:
         yield self._done(
             request,
             "This is a demo with a script, not a language model, so I cannot answer that. Send one of these messages:"
-            f"\n\n- `{FIX}`\n- `{WHERE}`\n- `{HINTS}`\n\nFor real answers, start the image with the address of a "
-            "model server.",
+            f"\n\n- `{FIX}`\n- `{WHERE}`\n- `{HINTS}`\n\nFor real answers, add a model: click the model's name at "
+            "the top of the page and fill in the form.",
             1,
         )
 

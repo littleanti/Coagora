@@ -187,7 +187,7 @@ class TestBuiltinHooksDir:
             route_message=None,
         )
         cfg = make_config(tools_list=["shell"], hook_runner=ports.hook_runner)
-        bridge = ToolBridge(cfg, LoopState(), ctx=None, provider=None)
+        bridge = ToolBridge(cfg, LoopState(), ctx=None)
         r = bridge._dispatch_tool_with_hooks("shell", {"command": "echo hi"})
         assert r.success
         assert seen.read_text().splitlines() == ["shell"]

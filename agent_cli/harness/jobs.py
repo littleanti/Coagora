@@ -197,10 +197,10 @@ class HarnessLoop(PrivateLoop):
         allowed_tools, model, _hooks = apply_role_overrides(
             meta,
             allowed_tools=None,
-            model=binding.model if binding is not None else "",
+            model="",
             hooks_config=None,
         )
-        if binding is not None and model and model != binding.model:
+        if binding is not None and model:
             binding = binding.pinned(model)  # 프로파일이 고정한 모델
         self.binding = binding
         self.tools = allowed_tools

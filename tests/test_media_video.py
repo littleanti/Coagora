@@ -456,6 +456,19 @@ class TestVideoRejection:
         assert left_out == [[], ["new.mp4"]]  # ① 은 이전 영상이 없어 건너뛴다
         assert _blocked_in_history(tmp_path / "s") == {"new.mp4": REASON}
 
+    def test_the_recorded_reason_has_no_key(self, tmp_path, monkeypatch):
+        """거절하며 요청의 키를 되풀이하는 서버 — 사유는 기록과 화면에 남는다."""
+        from types import SimpleNamespace
+
+        monkeypatch.chdir(tmp_path)
+        v = media.make_ref(write(tmp_path / "new.mp4", mp4_bytes()))
+        said = _400(f"{DECODE} key=long-enough-key")
+        sent = {"Authorization": "Bearer long-enough-key"}
+        said.response.request = SimpleNamespace(headers=sent)
+        result, _ = _run_video(tmp_path / "s", [said, DONE], query_media=[v.to_dict()])
+        assert result.success
+        assert _blocked_in_history(tmp_path / "s") == {"new.mp4": f"{REASON} key=***"}
+
     def test_step_one_succeeds(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         result, left_out = _two_runs(tmp_path, [_400(DECODE), DONE])
@@ -573,25 +586,21 @@ class TestCliVideo:
 
         from agent_cli.main import _require_video
         from agent_cli.providers.capabilities import ModelCapabilities
+        from tests.binding_support import make_binding
 
-        class _Binding:
-            capabilities = ModelCapabilities(10_000, 100, False)
-            provider_name = "openai"
-            model = "m"
+        def binding(video_input, provider_name="openai"):
+            caps = ModelCapabilities(10_000, 100, False, video_input=video_input)
+            return make_binding(capabilities=caps, provider_name=provider_name)
 
         with pytest.raises(typer.Exit):
-            _require_video(_Binding())
+            _require_video(binding(None))
         assert (
             "--video: model 'm' takes no video input (models.json video_input is not set)."
             in capsys.readouterr().out
         )
-        _Binding.capabilities = ModelCapabilities(
-            10_000, 100, False, video_input="video_url"
-        )
-        _require_video(_Binding())  # 통과
-        _Binding.provider_name = "anthropic"  # 영상 조각이 없는 공급자
-        with pytest.raises(typer.Exit):
-            _require_video(_Binding())
+        _require_video(binding("video_url"))  # 통과
+        with pytest.raises(typer.Exit):  # 영상 조각이 없는 공급자
+            _require_video(binding("video_url", "anthropic"))
 
     def test_echo_lines(self):
         from agent_cli.render.minimal import media_echo_line

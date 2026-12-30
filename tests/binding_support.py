@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
-from agent_cli.providers.binding import ModelBinding
+from dataclasses import replace
+
+from agent_cli.providers.binding import ModelBinding, ModelTarget
 from agent_cli.providers.credentials import Credentials
 
 
@@ -21,11 +23,18 @@ def make_binding(
 
         dialect = get_dialect(dialect) if dialect else get_dialect()
     return ModelBinding(
-        provider=provider,
-        provider_name=provider_name,
-        base_url=base_url,
-        credentials=credentials if credentials is not None else Credentials(),
-        model=model,
-        capabilities=capabilities,
+        ModelTarget(
+            provider=provider,
+            provider_name=provider_name,
+            base_url=base_url,
+            credentials=credentials if credentials is not None else Credentials(),
+            model=model,
+            capabilities=capabilities,
+        ),
         dialect=dialect,
     )
+
+
+def set_capabilities(binding: ModelBinding, capabilities) -> None:
+    """지금 모델의 능력만 바꾼다 — 방이 뜬 뒤 다른 능력의 모델인 척."""
+    binding.target = replace(binding.target, capabilities=capabilities)

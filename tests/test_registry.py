@@ -413,7 +413,7 @@ class TestSemanticValidationHook:
         )
         st = LoopState(query="q")
         d = TurnDispatcher(
-            cfg, st, ctx=None, tools=ToolBridge(cfg, st, None, None), recorder=None
+            cfg, st, ctx=None, tools=ToolBridge(cfg, st, None), recorder=None
         )
         turn = ParsedTurn(
             thought="t",

@@ -2246,7 +2246,7 @@ class WebRenderer(Renderer):
             grammar = bool(grammar_p.get("active")) if grammar_p is not None else None
             # v10.46.0 — 노브 현재 값 전부 (소유자 있는 것만; sticky 가 곧 최신값)
             knobs = {
-                p["name"]: p["value"]
+                p["name"]: p.get("restart_value", p["value"])
                 for key, p in sticky.items()
                 if key.startswith("knob:") and p.get("available")
             }

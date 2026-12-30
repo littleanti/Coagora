@@ -112,9 +112,7 @@ def _answer(monkeypatch, *answers, auto=False) -> _Scripted:
 
 
 def _bridge() -> ToolBridge:
-    return ToolBridge(
-        make_config(tools_list=list(TOOLS.keys())), LoopState(), ctx=None, provider=None
-    )
+    return ToolBridge(make_config(tools_list=list(TOOLS.keys())), LoopState(), ctx=None)
 
 
 def _call(name: str, args: dict):

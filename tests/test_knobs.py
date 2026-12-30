@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from typer.testing import CliRunner
 from agent_cli import knobs as K
 from agent_cli.context.manager import ContextManager
 from agent_cli.knobs import KNOB_BY_NAME, KNOBS, KnobSession, apply_all, resolve_all
+from tests.binding_support import set_capabilities
 from tests.endpoint_files import point_models
 
 _PKG = Path(__file__).resolve().parent.parent / "agent_cli"
@@ -507,9 +509,8 @@ class TestChipShapeIsDeclaredInTheTable:
         assert st["badge"] == "on" and st["group"] is None and st["ui"]["icon"] == "🧠"
         assert "server's default" in st["note"]
         s2 = self._session(tmp_path)
-        s2.binding.capabilities = s2.binding.capabilities.__class__(
-            32768, 4096, False, supports_grammar=True
-        )
+        no_thinking = replace(s2.binding.capabilities, supports_thinking=False)
+        set_capabilities(s2.binding, no_thinking)
         st2 = K.web_state(KNOB_BY_NAME["thinking"], s2)
         assert st2["badge"] == "unsupported" and st2["locked"]
         assert "thinking" not in K.KNOB_GROUPS
@@ -558,9 +559,11 @@ class TestChipShapeIsDeclaredInTheTable:
         point_models(monkeypatch, target)
         monkeypatch.setattr(_dialects, "_override", None)
         s = self._session(tmp_path)
-        assert K.web_state(KNOB_BY_NAME["model"], s)["options"] == ["a"]
+        start = s.binding.model  # 시작 모델은 등록이 없어도 늘 첫 항목 (+pt.37)
+        assert K.web_state(KNOB_BY_NAME["model"], s)["options"] == [start, "a"]
         monkeypatch.setattr(_dialects, "_override", "json_fc")  # --dialect 강제
         assert K.web_state(KNOB_BY_NAME["model"], s)["options"] == [
+            start,
             "a",
             "x",
         ]  # 강제면 전부

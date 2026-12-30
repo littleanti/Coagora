@@ -25,7 +25,7 @@ from agent_cli.config import (
     set_endpoint_value,
     use_endpoint,
 )
-from tests.endpoint_files import point_config
+from tests.endpoint_files import point_config, point_package
 
 
 def _models(path, name="home"):
@@ -33,21 +33,20 @@ def _models(path, name="home"):
 
 
 class TestGetModelEntry:
-    def test_known_model(self):
+    def test_known_model(self, tmp_path, monkeypatch):
         """Models from default_models.json should load."""
-        entry = get_model_entry("gpt-4o")
-        assert entry is not None
-        assert entry["provider"] == "openai"
-        assert entry["context_window"] == 128000
+        point_package(monkeypatch, tmp_path, {"floor": {"context_window": 128000}})
+        assert get_model_entry("floor") == {"context_window": 128000}
 
     def test_unknown_model(self):
         assert get_model_entry("nonexistent-model") is None
 
-    def test_anthropic_model(self):
-        entry = get_model_entry("claude-sonnet-4-20250514")
-        assert entry is not None
-        assert entry["provider"] == "anthropic"
-        assert entry["supports_thinking"] is True
+    def test_the_package_names_no_model(self):
+        """``+pt.37``: 배포본의 기본 표는 비어 있다 — 어느 회사의 모델도 기본값이 아니다."""
+        from agent_cli import config
+
+        shipped = json.loads(config._PACKAGE_MODELS_PATH.read_text(encoding="utf-8"))
+        assert shipped == {"models": {}}
 
 
 class TestNoGuessedDefaults:
@@ -217,6 +216,11 @@ class TestSaveModelEntry:
 
 
 class TestModelsPerServer:
+    @pytest.fixture(autouse=True)
+    def _floor(self, tmp_path, monkeypatch):
+        floor = {"gpt-4o": {"context_window": 128000}, "floor-only": {}}
+        point_package(monkeypatch, tmp_path, floor)
+
     def test_the_server_section_overlays_the_package_floor(self, tmp_path, monkeypatch):
         point_config(
             monkeypatch,
@@ -225,7 +229,7 @@ class TestModelsPerServer:
             use="home",
         )
         assert get_model_entry("gpt-4o")["context_window"] == 7
-        assert "mine" in model_names() and "claude-sonnet-4-20250514" in model_names()
+        assert "mine" in model_names() and "floor-only" in model_names()
 
     def test_another_server_does_not_see_the_entries(self, tmp_path, monkeypatch):
         point_config(monkeypatch, tmp_path, models={"home": {"mine": {}}}, use="work")

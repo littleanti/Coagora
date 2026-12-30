@@ -67,18 +67,17 @@ class ToolBridge:
     """도구 호출 브리지 — hooks·invoke(delegate/regular)·RunContext·
     결과→관찰 seam 의 소유자 (C1 PR-2 승격 클러스터).
 
-    의존은 명시 주입 4종뿐: ``cfg``(LoopConfig, 읽기전용)·``state``
-    (LoopState, 공유 가변)·``ctx``(ContextManager)·``provider``. 전유 상태
+    의존은 명시 주입 3종뿐: ``cfg``(LoopConfig, 읽기전용)·``state``
+    (LoopState, 공유 가변)·``ctx``(ContextManager). 전유 상태
     (``_oversized_cap``/``_run_ctx_cache``/``recent_tool_history``)는 이
     객체가 소유하고, AgentLoop 는 property/위임 메서드로 기존 표면을
     유지한다. 단독 생성 가능 = 단위 테스트에 AgentLoop 불필요.
     """
 
-    def __init__(self, config: LoopConfig, state: LoopState, ctx, provider) -> None:
+    def __init__(self, config: LoopConfig, state: LoopState, ctx) -> None:
         self.cfg = config
         self.state = state
         self.ctx = ctx
-        self.provider = provider
         # Oversized-observation cap: a single tool observation larger than this
         # many tokens is replaced (at the result→observation seam) by the
         # unified over-cap nudge — full body to a file, excerpt + how to mine it.

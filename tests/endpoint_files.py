@@ -53,6 +53,14 @@ def point_config(
     return cfg, mdl
 
 
+def point_package(monkeypatch, tmp_path: Path, models: dict) -> None:
+    """패키지 기본 표(``default_models.json`` — 배포본은 비어 있다)를 ``models`` 가 든 것으로."""
+    target = tmp_path / "package-models.json"
+    target.write_text(json.dumps({"models": models}), encoding="utf-8")
+    monkeypatch.setattr(config, "_PACKAGE_MODELS_PATH", target)
+    config.reload_registry()
+
+
 def point_models(monkeypatch, target: Path, endpoint: str = "t") -> None:
     """테스트가 쓴 새 모양 models.json(``{"endpoints": {endpoint: {"models": …}}}``) 하나만
     모델 표로 — 패키지 기본 표는 빼고, ``endpoint`` 를 이 프로세스의 서버로 세운다."""

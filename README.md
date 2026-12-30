@@ -1,179 +1,198 @@
-# Agent-CLI
+# Coagora
 
 ![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.10+-blue.svg)
 
-> **Coagora 포크** — 이 저장소는 [dujeonglee/agent-cli](https://github.com/dujeonglee/agent-cli) 의 포크입니다.
-> 여러 사람이 같이 쓰는 방(`web`)에 병렬 턴을 더합니다 — 이식 설계는 [docs/parallel-turns/PORT_DESIGN.md](docs/parallel-turns/PORT_DESIGN.md).
-> 포크 빌드의 버전은 `<upstream 버전>+pt.N` 이고, `agent-cli update` 는 이 포크의 릴리스만 봅니다.
+**Several developers share one live coding-agent session.** They see the same conversation, work in the same folder, and
+can each ask, watch, and stop the agent. [한국어 안내](README.ko.md)
 
-LLM 에게 도구를 쥐여 주고 일을 시키는 에이전트 하니스입니다.
-로컬·사내 LLM(omlx·vLLM·LM Studio 같은 OpenAI 호환 서버)과 OpenAI·Anthropic 을 씁니다.
-터미널에서 한 번 시키거나(`run`), 브라우저 방을 띄워 여럿이 같이 씁니다(`web`).
-모델은 파일 읽기·고치기·셸·웹 가져오기 같은 도구를 직접 씁니다.
-위험한 셸 명령이나 작업 폴더 밖 접근은 실행 전에 묻습니다.
+- **Join a running turn.** Your message enters the turn that is already at work. The agent answers it as soon as it can
+  and goes on with the rest.
+- **Or open a turn of your own.** It runs at the same time, in the same conversation and folder. A gate puts conflicting
+  file changes in order and refuses a write that is based on an outdated copy.
+- **Stay in control together.** Everybody sees every step, anybody can stop any turn, and the card shows who did.
 
-## 설치
+![A Coagora room: B's question joins A's turn and is answered there while the turn goes on](docs/images/coagora-room.png)
 
-Python 3.10 이상이 필요합니다.
+*Excerpts of a room: (1) the invitation link and the people, (2) A's turn, which B's question joined and which answers it,
+(3) B's own turn at the same time, (4) stop one turn, and who stopped it, (5) a message about to join, (6) changed files.*
 
-```bash
-# 기본 설치
-pip install "git+https://github.com/littleanti/Coagora.git"
+| you have | start here |
+| --- | --- |
+| Docker | [1. Try it without a model](#1-try-it-without-a-model): one command, no key |
+| Docker and an API key or a model server | [2. Use your own model](#2-use-your-own-model): type them into the room, or into one file |
+| Python, no Docker | [3. Install without Docker](#3-install-without-docker) |
 
-# 브라우저 방(web)까지
-pip install "agent-cli[web] @ git+https://github.com/littleanti/Coagora.git"
+There is no hosted demo: a room can run shell commands, so you run it on your own computer.
 
-# 새 릴리스로 업데이트
-agent-cli update
-```
+## 1. Try it without a model
 
-설치하면 `agent-cli` 명령이 생깁니다. 버전은 `agent-cli --version` 으로 봅니다.
-개발 모드 설치와 wheel 설치는 [레퍼런스의 설치 절](docs/REFERENCE.md#설치)에 있습니다.
-
-### Docker 로 바로 써 보기
-
-모델이 없어도 두 사람의 턴이 함께 도는 것을 볼 수 있습니다. AI 대신 정해진 대본이 답하고, 보낼 말 셋은 시작할 때 나옵니다.
+You need [Docker](https://docs.docker.com/get-started/get-docker/). No key, no account, no model.
 
 ```bash
 docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/littleanti/coagora --demo
 ```
 
-모델 서버가 있으면 그 주소만으로 설치 없이 방이 열립니다. 둘 다 연습용 프로젝트로 시작합니다([자세히, 영문](docker/README.md)).
+A script answers in this room, not an AI. The room, the tools, and the small sample project are real.
 
-```bash
-docker run --rm -it -p 127.0.0.1:8080:8080 --add-host host.docker.internal:host-gateway \
-  -e AGENT_CLI_BASE_URL=http://localhost:8000/v1 ghcr.io/littleanti/coagora
+Open the printed address (`UI: http://localhost:8080/?token=...`) in **two browser windows, one of them private**. You are
+now two people, A and B. Then:
+
+1. **A** sends `Fix the failing tests`. This turn takes about a minute.
+2. **B** presses **Join** on A's turn and sends `Which modules use average_price?`. The answer appears inside A's turn
+   after 10 to 25 seconds, and A's turn goes on.
+3. **B** sends `Add type hints to every function in shop/cart.py`, this time without *Join*. B gets a turn of B's own next
+   to A's. Both turns change the same file: B's write is refused because the file has changed since B's turn read it, and
+   B's turn makes the change again on the new version.
+
+The script knows only these three messages. To ask anything else, add a model [in the room](#in-the-room). Ctrl+C ends the
+room, and each start has a new copy of the sample.
+
+## 2. Use your own model
+
+Any server with an OpenAI-compatible API works: a hosted service with a key, or a server of your own. You need its address,
+the key if it asks for one, and the name of a model.
+
+| service | address | key | model |
+| --- | --- | --- | --- |
+| Google AI Studio | `https://generativelanguage.googleapis.com/v1beta/openai` | [free key](https://aistudio.google.com/apikey) | for example `gemini-3.1-flash-lite` |
+| OpenAI | `https://api.openai.com/v1` | your key | for example `gpt-6.2-sol` |
+| OpenRouter | `https://openrouter.ai/api/v1` | your key | a name from its [model list](https://openrouter.ai/models) |
+| vLLM, oMLX, LM Studio, llama.cpp | `http://localhost:<port>/v1` | only if the server asks for one | not needed if the server has one model |
+| Ollama | `http://localhost:11434/v1` | none | a name from `ollama list` |
+
+There are two ways to enter them.
+
+### In the room
+
+Start the room of [section 1](#1-try-it-without-a-model), press the model chip 🤖 at the top of the page, fill in the form
+**Add an OpenAI-compatible model**, and press **Add and use**. The next message goes to your model, for everybody in the
+room. The key stays in the memory of this room: it is not written to a file and not shown to anybody. When the room ends, it
+is gone.
+
+If the model server runs on the same computer and this is Linux, start the room with
+`--add-host host.docker.internal:host-gateway` after `docker run`.
+
+### In a file
+
+This is the way to go if you start rooms more than once. Make a text file `coagora.env`, with the values as they are,
+without quotes:
+
+```ini
+AGENT_CLI_BASE_URL=https://api.openai.com/v1
+AGENT_CLI_API_KEY=your-key
+AGENT_CLI_MODEL=gpt-6.2-sol
 ```
 
-## 첫 실행
-
-저장된 모델 서버가 없으면 터미널에서 처음 실행할 때 설정 마법사가 뜹니다.
-서버 이름, 프로바이더, 서버 주소와 키, 기본 모델을 차례로 묻습니다.
-답은 `~/.agent-cli/config.json` 에 그 이름의 서버로 저장되고, 다음부터는 묻지 않습니다.
-서버를 더 추가하거나 고치려면 `agent-cli setup` 을, 목록은 `agent-cli endpoints` 를 실행합니다.
-실행마다 다른 서버를 쓰려면 `--endpoint <이름>` 을 줍니다.
-
-> 서버 이름이 없던 옛 모양의 설정 파일은 읽지 않습니다. `agent-cli setup` 을 다시 하면 옛 파일은
-> `config.json.v1`·`models.json.v1` 로 남습니다. agent-board 는 서버별 설정을 아는 판과 함께 올립니다
-> ([레퍼런스의 설정 절](docs/REFERENCE.md#설정)).
-
-마법사 없이 바로 시작하려면 서버 주소와 모델을 플래그로 줍니다.
+Start the room in the folder that holds this file:
 
 ```bash
-agent-cli run "List files in the current directory" --base-url http://127.0.0.1:8000/v1 -m my-model
+docker run --rm -p 127.0.0.1:8080:8080 --add-host host.docker.internal:host-gateway --env-file coagora.env ghcr.io/littleanti/coagora
 ```
 
-OpenAI·Anthropic 은 `-p openai`·`-p anthropic` 으로 고르고, 키는 `--api-key` 나 `OPENAI_API_KEY`·`ANTHROPIC_API_KEY` 로 줍니다.
+The start first checks what the model can do, which can take a minute or two. Then open the printed address in two browser
+windows, one of them private, and send the three messages of
+[section 1](#1-try-it-without-a-model), or anything else. A real model takes its own time and its own way.
 
-모델에는 **방언(dialect)** 이 하나 정해져 있어야 합니다.
-방언은 그 모델이 도구 호출을 쓰는 모양입니다(JSON 배열, `<tool_call>` 태그, 서버의 함수 호출 등).
-방언이 없는 모델로 터미널에서 `run` 을 돌리면 방언 목록을 보여 주고 고르게 합니다.
-고른 방언은 `~/.agent-cli/models.json` 의 그 서버 칸에 저장되어 다음부터는 묻지 않습니다.
-`web` 은 묻지 않으므로, 처음에는 `run` 을 한 번 돌리거나 `--dialect <이름>` 을 줍니다.
-방언 목록은 `agent-cli run --help` 의 `--dialect` 설명에 있습니다.
-자세한 설정은 [레퍼런스의 첫 실행 절](docs/REFERENCE.md#첫-실행-setup-wizard)과 [모델 레지스트리 절](docs/REFERENCE.md#모델-레지스트리)을 봅니다.
-
-## 사용 예시
-
-### 터미널에서 한 번 — `run`
-
-테스트가 깨진 프로젝트 폴더에서 이렇게 시킵니다.
+To work on **your own project** instead of the sample, run this in the project's folder. It expects `coagora.env` in the
+folder above: the agent can read every file of the project, so keep the key out of it.
 
 ```bash
-agent-cli run "pytest is failing. Find the cause and fix it." --auto-approve
+docker run --rm -p 127.0.0.1:8080:8080 --add-host host.docker.internal:host-gateway --env-file ../coagora.env -v "${PWD}:/workspace" ghcr.io/littleanti/coagora
 ```
 
-<img src="docs/images/run-terminal.png" width="720" alt="agent-cli run 이 shell 로 pytest 를 돌리고, inventory.py 를 읽고, edit_file 로 한 줄을 고친 뒤 테스트 통과를 확인하고 답하는 터미널 화면">
+The room keeps its conversation in a new folder `.agent-cli` there; do not commit it. On Linux also add
+`--user $(id -u):$(id -g)`. In Git Bash on Windows, put `MSYS_NO_PATHCONV=1` before the command.
 
-그림 읽는 법:
+What to know about models:
 
-- 맨 위 세 줄은 모델과 그 능력, 쓰는 서버(`Server: omlx`), 되돌리기용 스냅샷 준비입니다.
-- `open: u-1` 은 아직 답하지 않은 요청의 번호입니다. 모델은 이 번호를 적어 답합니다.
-- `⚡ shell → {...}` 줄이 모델의 도구 호출이고, 바로 아래 `✓ shell success` 가 그 결과입니다.
-- `format error … retrying` 은 모델이 도구 인자를 틀린 모양으로 보낸 것입니다. 하니스는 실행하지 않고 이유를 돌려주고, 모델이 다음 호출에서 고칩니다.
-- `edit_file` 아래의 빨강·초록 줄이 실제로 고친 곳의 diff 입니다.
-- 회색 `ttft: … turn N` 줄은 턴마다의 응답 시간과 토큰 수입니다.
-- `✅` 뒤가 마지막 답입니다. 무엇을 확인했고 무엇을 확인하지 않았는지도 적고, `↳ answers [u-1]` 이 어느 요청의 답인지 가리킵니다.
-- `Total:` 줄은 이 실행 전체의 토큰·호출 수·모델 시간입니다.
-- 맨 아래 `Session … saved.` 줄의 id 로 나중에 이어서 할 수 있습니다.
+- **Size.** The agent needs a model that follows a format and works in several steps. Take a hosted model or an open
+  one of about 30B parameters or more. With models of 7B and 8B the room worked, but they guessed parts of their answers.
+- **Context.** The room asks the server for the model's context window and refuses one under 16K tokens; 64K or more is
+  better. If the server does not say it, the room sends one message that is far too long and reads the limit from the refusal.
+- **Ollama** often starts a model with a window of 4K. Set `OLLAMA_CONTEXT_LENGTH=64000` before `ollama serve`, or use the
+  slider in the app's settings. It also answers one request at a time, so two turns wait for each other;
+  `OLLAMA_NUM_PARALLEL=2` changes that and needs more memory. On Linux with Docker it needs `OLLAMA_HOST=0.0.0.0`, too.
+  Ollama's [FAQ](https://docs.ollama.com/faq) says where to set these.
+- **Cost.** With a paid service, every step of every turn sends the conversation again. Set a spending limit first. The
+  free tier of Google AI Studio is enough for the three messages, but Google may
+  [use what you send](https://ai.google.dev/gemini-api/docs/pricing) to improve its products: keep it to the sample.
+- **What we tested.** The paper's measurements used oMLX. This image we also ran with Google AI Studio
+  (`gemini-3.1-flash-lite`, all conditions of the table below) and with Ollama. For OpenAI and OpenRouter we followed
+  their documentation and did not test with a live account.
 
-`--auto-approve` 는 확인 질문을 모두 건너뛰고 허락합니다. 스크립트·CI 처럼 물어볼 사람이 없는 실행에서도 같습니다.
-빼면 위험한 셸 명령(`rm` 등)이나 작업 폴더 밖 경로를 쓰기 전에 번호(`c-3`)를 단 확인을 띄웁니다. `/approve c-3`(이번만)·`/allow c-3`(이 세션 내내)·`/deny c-3 <이유>` 로 답합니다.
+All settings, and how to let others on your network join, are in [docker/README.md](docker/README.md).
 
-스크립트에서 쓸 때는 종료 코드를 봅니다: `0` 답함 · `1` 실패 · `2` 설정·사용법 오류 · `130` 중단.
+## 3. Install without Docker
 
-### 브라우저 방 — `web`
+You need Python 3.10 or newer and git, on Linux or macOS. On Windows use Docker or WSL.
 
 ```bash
-agent-cli web
+git clone https://github.com/littleanti/Coagora.git
+python3 -m venv coagora-env
+source coagora-env/bin/activate
+pip install "./Coagora[web]" pytest
+agent-cli setup
 ```
 
-터미널에 토큰이 붙은 주소(`UI: http://127.0.0.1:…/?token=…`)가 찍히고 브라우저가 열립니다.
-브라우저가 열리지 않으면 그 주소를 직접 엽니다.
-
-![agent-cli web 방에서 모델이 data/orders.csv 를 읽고 report.md 를 쓴 뒤 매출 표로 답한 화면](docs/images/web-room.png)
-
-그림 읽는 법:
-
-- 맨 위 칩 줄은 서버, 컨텍스트 사용량, 작업 폴더, 모델, 그리고 세션 노브(사고·문법·샘플링·에이전트 상한 등)입니다. 노브 칩을 눌러 이 방의 값을 바꿉니다.
-- `⚡ no confirmations` 는 확인 질문 없이 실행 중이라는 표시입니다. 눌러서 끄고 켭니다.
-- `Context` 띠는 지금 모델에 들어가는 글이 창의 얼마인지 나눠 보여 줍니다.
-- `Head`·`Tail` 은 대화 앞뒤에 모델이 함께 받는 글(시스템 프롬프트·도구 설명, 매 턴의 상태)입니다. 눌러서 펼쳐 봅니다.
-- `⚡ read_file`·`write_file` 줄이 도구 호출이고, 오른쪽 `✓` 가 성공입니다.
-- `✔ complete` 아래가 답이고, `Answered request` 는 어느 요청에 대한 답인지 가리킵니다.
-- `Δ 1 file changed · View changes` 로 이 요청이 바꾼 파일의 diff 를 봅니다.
-- 맨 아래 입력창에서 다음 요청을 보냅니다. 모델이 일하는 중에 보내도 다음 턴에 합류합니다.
-
-한 방에 여러 사람이 들어와 닉네임으로 말할 수 있습니다.
-다른 사람을 부르려면 🔗 버튼으로 토큰이 담긴 링크를 복사해 건넵니다.
-📎 로 그림(영상을 받는 모델이면 영상도)을 붙이고, 📁 로 작업 폴더의 파일을 내려받거나 올립니다.
-
-기본으로는 이 컴퓨터(`127.0.0.1`)에서만 열립니다.
-같은 네트워크의 다른 컴퓨터에서 들어오게 하려면 `--host 0.0.0.0` 을 줍니다. 웹 방은 셸을 돌릴 수 있으니 믿을 수 있는 네트워크에서만 씁니다.
-
-### 그림·영상 보여 주기
-
-그림을 볼 수 있는 모델이면 요청에 파일을 붙입니다. 웹 방에서는 📎 나 끌어다 놓기로 붙입니다.
+The command is called `agent-cli`, after the tool that Coagora builds on. `agent-cli setup` asks for a name for the server
+(yours to choose, in lowercase letters, digits, and `-`), the kind of server (`1`, OpenAI compatible), its address from the
+table above, the key, and the model, and saves them in `~/.agent-cli/config.json`. If it says `Could not list models`, check
+the address. Then start a room, here with a copy of the sample project, or in the folder of your own:
 
 ```bash
-agent-cli run "What does this error dialog say?" --image shot.png
-agent-cli run "Describe what happens in this clip." --video demo.mp4   # 영상을 받는 모델만
+cp -r Coagora/docker/sample shop
+cd shop
+agent-cli web --concurrency-contract parallel --dialect json_fc
 ```
 
-모델이 볼 수 없는 종류면 서버에 보내기 전에 그 자리에서 알려 주고 멈춥니다.
-영상을 받으려면 `models.json` 의 그 모델 칸에 `video_input` 을 적습니다 ([레퍼런스](docs/REFERENCE.md#모델-레지스트리)).
+The browser opens. Copy the link with 🔗 into a second, private window. Here the agent's commands run on your computer
+itself, not in a container.
 
-### 이어서 하기
+## The paper's conditions
 
-세션은 작업 폴더의 `.agent-cli/sessions/` 에 저장됩니다.
+| in the paper | how to get it |
+| --- | --- |
+| *Join*: every message enters the running turn | `--concurrency-contract serial`; this is the default of `agent-cli web` |
+| *Own*: every message opens its sender's own turn, or enters it while it runs | `--concurrency-contract parallel`; the Docker image starts with it |
+| *Choice*: the sender picks for each message | the same, and press **Join** on a turn |
+| *Late*: *Join* without early answers | `--concurrency-contract serial --early-answers off`; needs a real model, because the script of `--demo` always answers early |
 
-```bash
-agent-cli sessions                                   # 이 폴더의 세션 목록
-agent-cli run --resume <id> "Now add a test for it." # 이어서 한 번 더 시키기
-agent-cli web --resume <id>                          # 그 세션을 브라우저 방으로
-```
+With Docker, write these options after the image's name. The harness, the tasks, and the published data are in
+[coagora-pair-bench](https://github.com/littleanti/coagora-pair-bench); the scripts for the other measurements are in
+[bench/multiuser](bench/multiuser).
 
-### 더 해 보기
+## If something does not work
 
-| 해 보기 | 하는 일 |
-|------|------|
-| `agent-cli run /help` | 채팅에서 쓰는 명령 목록 ([레퍼런스](docs/REFERENCE.md#run--단발-실행)) |
-| `agent-cli run "/sh ls -la"` | 모델을 거치지 않고 셸 명령을 바로 실행 ([레퍼런스](docs/REFERENCE.md#run--단발-실행)) |
-| `/skills`, `/plan <기능>` | 저장해 둔 프롬프트 스킬을 보고 부르기 ([레퍼런스](docs/REFERENCE.md#스킬-prompt-skills)) |
-| `@agents`, `@<에이전트> <작업>` | 전문 에이전트에게 일을 맡기기 ([레퍼런스](docs/REFERENCE.md#agent--서브에이전트-run--상주-spawn)) |
-| 웹 방의 ⏰ | 정해진 시각마다 요청을 자동으로 넣기 ([레퍼런스](docs/REFERENCE.md#-schedule--예약-실행)) |
-| `agent-cli stats` | 턴 기록을 숫자로만 요약 ([레퍼런스](docs/REFERENCE.md#stats--본문-없는-집계-v101300)) |
-| `agent-cli knobs` | 세션 노브의 플래그·환경변수·웹 칩을 한 표로 ([레퍼런스](docs/REFERENCE.md#knobs--노브-표)) |
-| `agent-cli mcp` | MCP 서버 등록과 점검 ([레퍼런스](docs/REFERENCE.md#mcp-model-context-protocol-지원)) |
+| what you see | what to do |
+| --- | --- |
+| `port is already allocated`, `ports are not available` | write `-p 127.0.0.1:9090:8080` and change the port in the printed address to 9090, too |
+| `Cannot reach the model server`, `Cannot reach a model server`, `Cannot connect to the server` | check the address. On Linux, a server on the same computer must listen on `0.0.0.0`, not only on `127.0.0.1` |
+| `refused the key`, `refused the API key` | check the key. In `coagora.env` it has no quotes and no spaces |
+| `The server has several models` | in the room, open the list ▼ in the field **Model**; in `coagora.env`, set `AGENT_CLI_MODEL` to one of the printed names |
+| `404 Client Error` after each message | the address is probably wrong: compare it with the table above; most end in `/v1` |
+| `context window 4,096 is below the 16,384 minimum` | with Ollama, set `OLLAMA_CONTEXT_LENGTH` as described [above](#in-a-file) and restart it |
+| `No dialect for model` | add `--dialect json_fc` |
+| `No progress: the last 10 responses produced nothing new` | the model does not write tool calls in the form that the room expects. Try a larger model, or start the room with your model ([in a file](#in-a-file)) and one of these at the end of the command: `--dialect native_fc` (the server's own function calling), `xml_fc` (Qwen3-Coder), or `glm_argkey` (GLM) |
+| `LLM request failed (ReadTimeout)` | the server did not begin to answer within two minutes. It may be busy with another turn; the room tries again |
+| the second window is the same person | it must be a private window or another browser |
 
-## 더 보기
+## Security
 
-- [docs/REFERENCE.md](docs/REFERENCE.md) — 설정·명령·도구·스킬·훅·모델 레지스트리·환경변수 전부
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 내부 구조
-- [agent-board](https://github.com/dujeonglee/agent-board) — 여러 방을 게시판 하나로 띄우고 관리
-- [bench/harbor/README.md](bench/harbor/README.md) — 벤치마크 실행
+**Coagora is not a sandbox.** Everybody who has the link can run shell commands where the room runs and can read its
+environment, including the key. The link and the traffic are not encrypted. The commands above open the room only to your own
+computer. Open it to others only on a network that you trust.
 
-## 라이선스
+## More
 
-Apache License 2.0 — [LICENSE](LICENSE), 고지 사항은 [NOTICE](NOTICE).
+- [docker/README.md](docker/README.md): all settings of the image
+- [docs/parallel-turns/PORT_DESIGN.md](docs/parallel-turns/PORT_DESIGN.md): how simultaneous turns, joining, and early
+  answers work (Korean)
+- [docs/REFERENCE.md](docs/REFERENCE.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): every command and option, and the
+  structure of the code (Korean)
+
+Coagora is a fork of [dujeonglee/agent-cli](https://github.com/dujeonglee/agent-cli). From it come the agent, its tools, and
+a shared room with a queue. Coagora adds early answers, simultaneous turns with the choice to join, the gate for conflicting
+changes, and a card and a stop button for each turn. Versions are `<agent-cli version>+pt.<N>`.
+
+Apache License 2.0: [LICENSE](LICENSE), [NOTICE](NOTICE).

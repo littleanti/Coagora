@@ -690,9 +690,7 @@ def conflict(tmp_path, monkeypatch):
 
 
 def _bridge(kind_cfg, origin_turn: str = "") -> ToolBridge:
-    return ToolBridge(
-        replace(kind_cfg, origin_turn=origin_turn), LoopState(), ctx=None, provider=None
-    )
+    return ToolBridge(replace(kind_cfg, origin_turn=origin_turn), LoopState(), ctx=None)
 
 
 class TestSeenPerTurn:

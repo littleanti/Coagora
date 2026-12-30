@@ -6,6 +6,7 @@
 // 새 노브는 표에 선언 한 줄이면 칩이 생긴다. 종전 칩별 IIFE 일곱(🗜️ 👥 ⏳ 🧠
 // 📐 🔎 ⚡)을 대체. id 는 규칙적이다: 칩 `knob-<chip>-{wrap,chip,pop,badge,note}`
 // (chip = 묶음 이름 또는 노브 이름), 컨트롤 `knob-<노브 이름>`.
+import { addModelForm } from "./add_model.js";
 import { attachMessage } from "./attach.js";
 import { KNOBS } from "./knobs_client.js";
 
@@ -253,6 +254,7 @@ if ($chips && $header) {
       ctl = chip.members[d.name] = makeControl(d);
       ctl.nodes.forEach((n) => chip.pop.appendChild(n));
       chip.pop.appendChild(chip.note); // 설명 줄은 항상 맨 아래
+      if (d.name === "model") chip.pop.appendChild(addModelForm()); // 그 아래 모델을 더하는 폼 (+pt.37)
     }
     ctl.write(d, force);
     ctl.disable(!!d.locked);

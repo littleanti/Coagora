@@ -1101,17 +1101,19 @@ def _bootstrap_provider(
             highlight=False,
         )
         raise typer.Exit(2)
-    from agent_cli.providers.binding import ModelBinding
+    from agent_cli.providers.binding import ModelBinding, ModelTarget
 
     # 세션이 드는 모델 하나 (v10.43.0) — 루프·ctx·팀원·web 은 이 객체를 참조만
     # 한다. 한도는 모델의 창 하나다(v10.185.0).
     return ModelBinding(
-        provider=llm_provider,
-        provider_name=name,
-        base_url=resolved_url,
-        credentials=credentials,
-        model=resolved_model,
-        capabilities=capabilities,
+        ModelTarget(
+            provider=llm_provider,
+            provider_name=name,
+            base_url=resolved_url,
+            credentials=credentials,
+            model=resolved_model,
+            capabilities=capabilities,
+        ),
         dialect=dialect_plugin,
         endpoint=endpoint_name or "",
     )

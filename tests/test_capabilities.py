@@ -17,6 +17,17 @@ from agent_cli.providers.capabilities import (
     set_progress_callback,
 )
 from agent_cli.providers.credentials import Credentials
+from tests.endpoint_files import point_package
+
+#: 등록된 모델 — 배포본의 기본 표는 비어 있다(``+pt.37``)
+REGISTERED = {
+    "thinker": {
+        "context_window": 200000,
+        "max_output_tokens": 8192,
+        "supports_thinking": True,
+    },
+    "gpt-4o": {"context_window": 128000, "max_output_tokens": 4096},
+}
 
 
 def _chat_resp(content: str) -> MagicMock:
@@ -28,15 +39,15 @@ def _chat_resp(content: str) -> MagicMock:
 
 
 @pytest.fixture(autouse=True)
-def _clear_cache():
-    reload_registry()
+def _clear_cache(monkeypatch, tmp_path):
+    point_package(monkeypatch, tmp_path, REGISTERED)
     yield
     reload_registry()
 
 
 class TestGetCapabilities:
     def test_registered_model(self):
-        caps = get_capabilities("claude-sonnet-4-20250514")
+        caps = get_capabilities("thinker")
         assert caps.context_window == 200000
         assert caps.max_output_tokens == 8192
         assert caps.supports_thinking is True
@@ -558,7 +569,7 @@ class TestProgressCallback:
         messages: list[str] = []
         set_progress_callback(messages.append)
         try:
-            caps = get_capabilities("gpt-4o")  # in default_models.json
+            caps = get_capabilities("gpt-4o")  # registered
         finally:
             set_progress_callback(None)
         assert caps.context_window == 128000  # came from registry
@@ -1050,10 +1061,6 @@ class TestVisionSupport:
         assert none.supports_vision is None
         assert "supports_vision" not in caps_to_entry(none)
 
-    def test_builtin_models_declare_vision(self):
-        assert get_capabilities("claude-sonnet-4-20250514").supports_vision is True
-        assert get_capabilities("gpt-4o").supports_vision is True
-
     def test_registered_value_short_circuits_the_probe(self):
         from agent_cli.providers.capabilities import ModelCapabilities, vision_support
 
@@ -1198,6 +1205,8 @@ class TestSamplingDefaultsInTheEntry:
         from agent_cli.providers.capabilities import _detect_capabilities
 
         class T:
+            output_cap = 0
+
             def context_window(self):
                 return 65536
 
@@ -1212,3 +1221,63 @@ class TestSamplingDefaultsInTheEntry:
 
         caps = _detect_capabilities("m", T())
         assert caps is not None and caps.temperature is None and caps.top_p is None
+
+
+class TestTheWindowOfOllama:
+    """Ollama 는 창을 ``/models`` 에 싣지 않고 넘친 글을 말없이 자른다 — 자기 API 에서 읽는다 (``+pt.37``)."""
+
+    @staticmethod
+    def _window(url, version, running):
+        from unittest.mock import MagicMock
+
+        from agent_cli.providers.capabilities import _OpenAITransport
+
+        got, sent = [], []
+
+        def get(url, headers=None, timeout=None):
+            got.append(url)
+            if url.endswith("/v1/models"):
+                return MagicMock(
+                    status_code=200, json=lambda: {"data": [{"id": "qwen3"}]}
+                )
+            if url.endswith("/api/version"):
+                status, data = (200, version) if version else (404, {})
+                return MagicMock(status_code=status, json=lambda: data)
+            return MagicMock(status_code=200, json=lambda: {"models": running})
+
+        def post(url, json=None, headers=None, timeout=None):
+            sent.append(len(str(json["messages"])))
+            data = {"choices": [{"message": {"content": "Hello."}}]}
+            return MagicMock(status_code=200, json=lambda: data)
+
+        with (
+            patch("agent_cli.providers.capabilities.requests.get", get),
+            patch("agent_cli.providers.capabilities.requests.post", post),
+        ):
+            window = _OpenAITransport(url, "qwen3", Credentials()).context_window()
+        return window, got, sent
+
+    def test_the_window_of_the_running_model(self):
+        running = [
+            {"name": "other:7b", "context_length": 4096},
+            {"name": "qwen3:latest", "context_length": 32768},
+        ]
+        window, got, sent = self._window(
+            "http://h:11434/v1", {"version": "0.40"}, running
+        )
+        assert window == 32768
+        assert got[1:] == ["http://h:11434/api/version", "http://h:11434/api/ps"]
+        assert len(sent) == 1 and sent[0] < 200  # 상한 초과 프로브를 보내지 않는다
+
+    @pytest.mark.parametrize(
+        "url, version, running",
+        [
+            ("http://h/v1", None, []),  # Ollama 가 아니다
+            ("http://h/v1", {"version": "0.1"}, [{"name": "qwen3:latest"}]),  # 옛 판
+            ("https://api.openai.com/v1", {"version": "1"}, []),
+        ],
+    )
+    def test_otherwise_the_overflow_probe(self, url, version, running):
+        window, got, sent = self._window(url, version, running)
+        assert (window, sent[-1] > 1_000_000) == (131072, True)
+        assert any("/api/" in g for g in got) == ("openai" not in url)

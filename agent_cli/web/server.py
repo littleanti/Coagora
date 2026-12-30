@@ -85,9 +85,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, SimpleQueue
+from typing import Annotated
 from weakref import WeakKeyDictionary
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -1590,6 +1591,36 @@ def create_app(server: WebServer) -> FastAPI:
         # 멤버는 묶음 배지를. 전부 다시 계산해 sticky 를 맞춘다 (열 장, 싸다).
         server.broadcast_knobs()
         return {"ok": True, **state}
+
+    @app.post("/api/models")
+    def add_model(body: Annotated[object, Body()] = None):
+        """🤖 의 "Add an OpenAI-compatible model" (``+pt.37``) — ``{base_url, api_key, model}`` 을 확인해
+        (`providers.room_model.connect`) 이 방의 메모리에만 더하고 그 모델로 바꾼다. 다른 뷰어는 sticky
+        ``knob:model`` 로 안다. 키는 어디로도 돌려주지 않는다.
+
+        거부는 4xx ``{detail, models}`` — 이름을 골라야 하면 409 에 서버의 모델 이름들, 그 밖(주소·키·창 크기)은
+        400 에 빈 목록. ``dict`` 로 받지 않는 것은 모양이 틀린 요청의 422 가 본문(키)을 되돌려 주어서다. **Sync ``def`` 가 의도다** (`stop_job` 과 같다): 능력 탐지가 수십 초 막는다."""
+        from agent_cli.knobs import KNOB_BY_NAME, web_state
+        from agent_cli.providers.room_model import CannotAdd, connect
+
+        if server.binding is None:
+            raise HTTPException(status_code=503, detail="LLM not available")
+        body = body if isinstance(body, dict) else {}
+        try:
+            target = connect(
+                *(str(body.get(k) or "") for k in ("base_url", "api_key", "model"))
+            )
+        except CannotAdd as why:
+            return JSONResponse(
+                {"detail": str(why), "models": list(why.models)},
+                status_code=409 if why.models else 400,
+            )
+        server.binding.add(target)
+        server.broadcast_knobs()
+        return {
+            "ok": True,
+            **web_state(KNOB_BY_NAME["model"], server.knob_session()),
+        }
 
     @app.post("/api/directives/generate")
     async def directives_generate(body: dict):

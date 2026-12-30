@@ -1,6 +1,6 @@
 # Agent-CLI 레퍼런스
 
-처음이면 [README](../README.md) 부터 읽는다.
+처음이면 [README.ko.md](../README.ko.md)(영문은 [README.md](../README.md)) 부터 읽는다.
 
 ReAct 패턴 기반 에이전트 CLI. 멀티 프로바이더(OpenAI, Anthropic) 지원, on-premise LLM 최적화.
 
@@ -40,11 +40,14 @@ GitHub CLI(`gh`)로 최신 릴리스 태그를 확인하고(private repo 인증�
 `ghcr.io/littleanti/coagora` 는 병렬 턴을 켠 방 하나를 엽니다. 필요한 것은 모델 서버의 주소(`AGENT_CLI_BASE_URL`)뿐이고(`--demo` 는 그것도 필요 없습니다), 쓰는 법은 [docker/README.md](../docker/README.md)(영문)에 있습니다.
 
 - 시작 프로그램(`docker/start.py`)이 하는 일: 주소의 `localhost` 를 Docker 를 돌리는 컴퓨터(`host.docker.internal`)로 바꾸고, 서버의 모델 목록에서 모델을 정하고(하나면 그것, 여럿이면 목록을 보여 주고 종료 코드 `1`), 비어 있는 `/workspace` 에 연습용 프로젝트를 넣은 뒤 `agent-cli web --host 0.0.0.0 --no-browser --port 8080 --concurrency-contract parallel --dialect <이름으로 어림>` 이 됩니다.
+- 방의 폼(🤖 → "Add an OpenAI-compatible model")에 적는 주소의 `localhost` 도 같은 컴퓨터를 뜻합니다(`+pt.37`) — 시작 프로그램이 `AGENT_CLI_LOCALHOST_AS=host.docker.internal` 을 프로그램에 줍니다(이미 있으면 그대로).
 - 이미지 이름 뒤에 적은 옵션은 그대로 `agent-cli web` 에 가고, 위의 기본값을 이깁니다. `--base-url`·`--model`·`--api-key`·`--provider` 도 환경변수보다 먼저이고, 주소의 `localhost` 는 여기서도 같게 바뀝니다.
 - 주소가 `http://`·`https://` 로 시작하지 않거나, 사용자 이름·비밀번호(`user:pass@`)가 들었거나, 포트가 숫자가 아니면 까닭 한 줄과 종료 코드 `1` 입니다. 주소와 키는 그 줄에 나오지 않습니다.
 - `AGENT_CLI_PROVIDER=anthropic` 이면 주소 `AGENT_CLI_BASE_URL=https://api.anthropic.com/v1` 도 주어야 합니다. 모델 목록은 시작 프로그램이 묻지 않습니다.
-- **`--demo`**: 모델 서버 없이 방을 엽니다. 컨테이너 안의 대본(`docker/demo_model.py`)이 모델 자리에서 답합니다 — AI 가 아니라는 것은 시작할 때의 첫 줄, 방 제목 `Demo with a scripted model (no AI)`(`--title` 을 주면 그것), 모델 이름 `scripted-demo-no-ai`, 답마다의 끝줄이 말합니다. 다른 모델 설정(환경변수와 옵션)은 쓰지 않습니다. 도구 호출은 진짜이고, 대본의 다음 걸음은 그 결과를 보고 정합니다.
+- **`--demo`**: 모델 서버 없이 방을 엽니다. 컨테이너 안의 대본(`docker/demo_model.py`)이 모델 자리에서 답합니다 — AI 가 아니라는 것은 시작할 때의 첫 줄, 모델 이름 `scripted-demo-no-ai`, 답마다의 끝줄이 말합니다(방 제목은 `Coagora demo`, `--title` 을 주면 그것). 다른 모델 설정(환경변수와 옵션)은 쓰지 않습니다. 도구 호출은 진짜이고, 대본의 다음 걸음은 그 결과를 보고 정합니다.
   - 아는 말은 셋입니다: `Fix the failing tests`(읽고, 고치고, 테스트를 돌린다 — 1분쯤), `Which modules use average_price?`(찾아서 답한다 — 10초쯤), `Add type hints to every function in shop/cart.py`(첫 말과 같은 파일을 고친다 — 첫 턴의 다음 편집을 기다렸다가 쓰므로 `write_file` 의 거절("남이 바꾼 파일 위의 `write_file` 은 거절합니다")이 보인다). 낱말로 맞추고, 다른 말에는 대본이라고 답합니다.
+  - 진짜 모델은 그 방에서 더합니다(`+pt.37`): 🤖 칩의 "Add an OpenAI-compatible model"([모델 레지스트리](#방에서-모델-더하기-pt37)). 같은 방, 같은 대화가 그 모델로 이어집니다.
+  - 한 턴에 여러 말이 들어 있으면 찾는 질문부터 답합니다(`+pt.37`): 첫 턴의 `Join` 을 누르고 질문을 보내면 그 턴 안에서 먼저 답이 나오고 고치기는 이어집니다.
   - 이미 고친 연습용 프로젝트면 고칠 것이 없다고 답하고, 사람이 멈춘 턴 뒤에 다시 시키면 남은 것만 고칩니다.
 - 방에서 하는 커밋의 이름은 따로 정하지 않으면 `Coagora room <room@coagora.invalid>` 입니다(`git config --system`). 저장소나 사용자의 git 설정과 `GIT_AUTHOR_*`·`GIT_COMMITTER_*` 가 이깁니다.
 - 방에 들어온 사람은 컨테이너 안에서 셸을 돌리고 환경변수(키 포함)를 읽을 수 있습니다. 컨테이너가 닿는 네트워크에는 Docker 를 돌리는 컴퓨터의 서비스도 들어 있습니다. 믿는 사람에게만 포트를 엽니다.
@@ -56,7 +59,7 @@ GitHub CLI(`gh`)로 최신 릴리스 태그를 확인하고(private repo 인증�
 agent-cli run "List files in the current directory"
 
 # 특정 모델 지정
-agent-cli run "Read README.md" -m gpt-4o
+agent-cli run "Read README.md" -m Qwen3.6-27B-MLX-8bit
 
 # OpenAI
 agent-cli run "Analyze this project" -p openai
@@ -115,7 +118,7 @@ No model server is set up. Starting setup wizard...
    [1] OpenAI compatible (OpenAI, vLLM, LM Studio, omlx) — default
    [2] Anthropic
 3. Connection → base URL, API key (고치는 서버면 빈 입력 = 저장된 키 유지)
-4. Default Model → OpenAI 호환·Anthropic 모두 `/v1/models`(provider별 인증 헤더)로 자동 탐색 및 목록 선택, 실패 시 직접 입력
+4. Default Model → OpenAI 호환·Anthropic 모두 `/v1/models`(provider별 인증 헤더)로 자동 탐색 및 목록 선택, 실패 시 직접 입력(기본 이름은 없다, +pt.37)
 5. Review → 확인 후 저장. 첫 서버는 기본 서버가 되고, 그 뒤 서버는 기본으로 할지 묻는다
 ```
 
@@ -291,9 +294,9 @@ agent-cli run "hello" --base-url http://127.0.0.1:8000/v1 -m Qwen3.6-35B-A3B-8bi
 
 `--base-url` 로 주소만 덮으면 그 서버의 키·헤더가 새 주소로 갑니다(종전과 같은 동작). 프로젝트별로 다른 서버나 모델을 고정하려면 `AGENT_CLI_ENDPOINT`·`AGENT_CLI_MODEL`(direnv 등)을 쓰세요 — v9.0.0 부터 프로젝트 `config.json` 은 읽지 않습니다.
 
-예: `~/.agent-cli/config.json`에 `gpt-4o`가 기본이지만 `-m gpt-4o-mini`로 임시 실행:
+예: `~/.agent-cli/config.json`에 `Qwen3.6-27B-MLX-8bit`가 기본이지만 `-m Qwen3.6-35B-A3B-8bit`로 임시 실행:
 ```bash
-agent-cli run "task" -m gpt-4o-mini
+agent-cli run "task" -m Qwen3.6-35B-A3B-8bit
 ```
 
 ### DIRECTIVE.md — 프로젝트 지시사항
@@ -342,6 +345,7 @@ agent-cli run "task" -m gpt-4o-mini
 | `AGENT_CLI_MODEL` | — | 모델 ID — 노브 `model` 의 부팅값 (v10.43.0; `--model`/`-m`, 웹 🤖 칩 v10.45.0). 세션 도중 바꾸면 다음 LLM 호출부터 실린다. 서버의 `default_model` 위에 선다 |
 | `ANTHROPIC_API_KEY` | — | Anthropic API 키 (기존 호환) |
 | `OPENAI_API_KEY` | — | OpenAI API 키 (기존 호환) |
+| `AGENT_CLI_LOCALHOST_AS` | — | 웹 🤖 의 "Add an OpenAI-compatible model" 폼에 적은 주소의 `localhost`·`127.0.0.1`·`::1` 을 이 이름으로 바꾼다(`+pt.37`). Docker 이미지가 `host.docker.internal` 로 준다 — 컨테이너의 localhost 는 컨테이너 자신이다. 다른 주소(환경변수·설정 파일)에는 쓰지 않는다. 비어 있으면 바꾸지 않는다 |
 | `AGENT_CLI_NO_INPUT` | — | 비어 있지 않으면 터미널에서도 묻지 않는다 — 비대화식으로 다룸(설정 마법사·모델 고르기·탐지 실패 질문·방언 질문 모두 건너뛰고 오류로). 테스트·자동화용 |
 | `AGENT_CLI_WORKSPACE_CONFINE` | — | 워크스페이스 경로 봉쇄 + 민감 경로 사전 (기본 on). `0` 으로 끄면 둘 다 없음. [아래 참고](#워크스페이스-경로-봉쇄) |
 | `AGENT_CLI_WORKSPACE_ROOT` | — | 봉쇄 기준 루트 경로 override (기본: 프로세스 실행 디렉토리) |
@@ -371,7 +375,7 @@ agent-cli run "task" -m gpt-4o-mini
 | `AGENT_CLI_RECORD_EMISSIONS` | — | `1` 이면 모델이 낸 텍스트를 파싱 전에 `<세션>/emissions.jsonl` 에 한 줄씩 남긴다 (기본 꺼짐) — 파서 코퍼스·진단용 |
 | `AGENT_CLI_SESSIONS_DIR` | — | 세션 루트 override (기본: 작업 디렉토리의 `.agent-cli/sessions`). 작업 트리에 세션을 남기지 않을 곳 — 헤드리스/CI 자동화, 읽기 전용·공유 체크아웃, 벤치 컨테이너. `run`·`web`·`sessions`·`--resume`·`history` 가 모두 같은 루트를 봄 (v8.50.0) |
 
-> **LLM 요청 재시도**는 고정 상수로 동작한다(더 이상 env 로 조정 불가). 네트워크 에러(Timeout / ConnectionError)는 최대 10회, 일시적 게이트웨이 5xx(**502/503/504**)는 **독립 카운터**로 최대 3회, 재시도 간격 1초. **속도 제한(429, Anthropic 의 529)은 기다렸다 다시 보낸다 (v10.25.0)**: 또 하나의 독립 카운터로 최대 8회, 응답에 `Retry-After` 가 있으면 그만큼(상한 120초), 없으면 2·4·8·…·64초로 늘려 가며 기다린다(헤더 없이 다 쓰면 약 3분). 회사 게이트웨이(LiteLLM 등) 뒤에서 여러 사람이 한 벤더 키를 나눠 쓸 때 맞는 오류다. 기다리는 동안 상태 줄에 `LLM rate limited (HTTP 429) — retrying in 17s (2/8)` 가 뜬다. 그 밖의 4xx·bare 500 은 무재시도. 스트리밍은 헤더 대기를 30초로 바운드하고, body 가 10분 연속 침묵하면 연결을 끊고 재전송한다 — **총 4회**(첫 전송 포함)까지, 즉 최장 40분 뒤 실패. 이 두 축만은 고정이 아니라 세션 노브다: 한도는 `--stall`, 횟수는 `--stall-attempts`(웹은 ⏳ 칩 하나에 두 입력, 팝업이 곱한 최대 대기를 같이 보여준다). 대기 중에는 남은 시간과 `시도 n/4` 가 웹·CLI 양쪽에 표시되고, 반복되는 대기는 한 줄을 제자리 갱신하며 재전송·실패만 기록으로 남는다. 스트림이 **중간에 끊긴 경우**(서버가 종결 청크 없이 연결을 닫음 — 재시작·프록시 끊김·OOM)도 재전송한다: 고정 10회, 1초 간격, 무진전 예산과 **별개**(즉시 실패라 공유하면 순식간에 소진된다). 재전송 전에는 항상 부분 출력을 걷는다 — 재전송은 생성을 처음부터 다시 하므로 남겨두면 새 출력이 옛 부분 뒤에 이어붙어 보인다. **정지가 서면(■·Ctrl+C·`agent` `kill`·세션 종료) 더 보내지 않는다 (v10.177.9)**: 보내기 전마다 정지를 보고, 재시도 사이의 쉼(1초·`Retry-After`·백오프)도 0.2초마다 정지를 봐서 바로 끝난다 — 스트림 도중 정지와 같은 길로 런이 멈춘다. 이미 보낸 요청이 응답 머리를 기다리는 동안(최장 30초)은 끊지 않는다. 압축 요약 호출(두 모양 모두)은 정지를 받지 않아 그 재시도는 종전대로다. 자세한 동작은 `agent_cli/providers/http.py` 참고.
+> **LLM 요청 재시도**는 고정 상수로 동작한다(더 이상 env 로 조정 불가). 네트워크 에러(Timeout / ConnectionError)는 최대 10회, 일시적 게이트웨이 5xx(**502/503/504**)는 **독립 카운터**로 최대 3회, 재시도 간격 1초. **속도 제한(429, Anthropic 의 529)은 기다렸다 다시 보낸다 (v10.25.0)**: 또 하나의 독립 카운터로 최대 8회, 응답에 `Retry-After` 가 있으면 그만큼(상한 120초), 없으면 2·4·8·…·64초로 늘려 가며 기다린다(헤더 없이 다 쓰면 약 3분). 회사 게이트웨이(LiteLLM 등) 뒤에서 여러 사람이 한 벤더 키를 나눠 쓸 때 맞는 오류다. 기다리는 동안 상태 줄에 `LLM rate limited (HTTP 429) — retrying in 17s (2/8)` 가 뜬다. 그 밖의 4xx·bare 500 은 무재시도. 스트리밍은 헤더 대기를 120초로 바운드하고(`+pt.37`, 전에는 30초 — 한 번에 하나만 답하고 첫 토큰까지 헤더를 안 보내는 Ollama·llama.cpp 에서 둘째 턴이 매번 끊겨 맨 뒤에 다시 섰다. 기다리는 동안에도 ■ 는 바로 듣는다), body 가 10분 연속 침묵하면 연결을 끊고 재전송한다 — **총 4회**(첫 전송 포함)까지, 즉 최장 40분 뒤 실패. 이 두 축만은 고정이 아니라 세션 노브다: 한도는 `--stall`, 횟수는 `--stall-attempts`(웹은 ⏳ 칩 하나에 두 입력, 팝업이 곱한 최대 대기를 같이 보여준다). 대기 중에는 남은 시간과 `시도 n/4` 가 웹·CLI 양쪽에 표시되고, 반복되는 대기는 한 줄을 제자리 갱신하며 재전송·실패만 기록으로 남는다. 스트림이 **중간에 끊긴 경우**(서버가 종결 청크 없이 연결을 닫음 — 재시작·프록시 끊김·OOM)도 재전송한다: 고정 10회, 1초 간격, 무진전 예산과 **별개**(즉시 실패라 공유하면 순식간에 소진된다). 재전송 전에는 항상 부분 출력을 걷는다 — 재전송은 생성을 처음부터 다시 하므로 남겨두면 새 출력이 옛 부분 뒤에 이어붙어 보인다. **정지가 서면(■·Ctrl+C·`agent` `kill`·세션 종료) 더 보내지 않는다 (v10.177.9)**: 보내기 전마다 정지를 보고, 재시도 사이의 쉼(1초·`Retry-After`·백오프)도 0.2초마다 정지를 봐서 바로 끝난다 — 스트림 도중 정지와 같은 길로 런이 멈춘다. 이미 보낸 요청이 응답 머리를 기다리는 동안(최장 30초)은 끊지 않는다. 압축 요약 호출(두 모양 모두)은 정지를 받지 않아 그 재시도는 종전대로다. 자세한 동작은 `agent_cli/providers/http.py` 참고.
 >
 > **세션 노브의 수명**: 웹 헤더의 🤖 🧠 📐 👥 🗜️ ⏳ 🔎 ⚡ 는 전부 **세션 한정**(서버 메모리)이다. 칩은 손으로 그린 것이 아니라 노브 표(`agent_cli/knobs.py`, `agent-cli knobs` 로 출력)에서 나온다 (v10.45.0): 표의 선언 한 줄이 `run`/`web` 플래그·env·칩 하나를 함께 만들고, 배지 글자·설명·잠김 사유는 서버가 계산해 보낸다. 브라우저 창을 닫거나 다른 기기로 다시 붙어도 값은 유지되지만(sticky 스냅샷), **프로세스를 재시작하면 기본값으로 돌아간다** — `--resume` 으로도 복원되지 않는다(세션 메타에 담지 않는다; 특히 ⚡ 자동 승인처럼 안전 게이트를 끄는 설정이 재시작을 넘어 살아남으면 위험하다). 재시작 후에도 값을 유지하려면 위 env 또는 CLI 인자로 부팅 시점에 지정한다. 🎨 테마·닉네임만 브라우저 localStorage 라 예외적으로 계속 남는다.
 >
@@ -986,7 +990,7 @@ agent-cli run "task description" [options]
 | `--stall-attempts` | 무진전 시 **총** 전송 횟수(첫 전송 포함, 1~10). 최대 대기 = `--stall` × 이 값 (env `AGENT_CLI_STREAM_MAX_ATTEMPTS`, 웹 ⏳ 칩의 둘째 입력; 한도 0 이면 잠김) | `4` |
 | `--compaction-ratio` | 컨텍스트 압축 목표 비율 (0.5~1.0). 1.0 = 생성이 창에 잘릴 때만 압축. 낮을수록 일찍 압축 (env `AGENT_CLI_COMPACTION_RATIO`, 웹 🗜️ 슬라이더) | `1.0` |
 | `--max-agents` | 동시 생존 서브에이전트 상한 (0 = 무제한) (env `AGENT_CLI_MAX_AGENTS`, 웹 👥 칩) | `10` |
-| `--model` / `-m` | 모델 ID — 노브이기도 하다 (v10.43.0): 세션 도중 바꾸면 다음 LLM 호출부터 (이 세션 서버의 models.json 칸에 등록되고 이 세션의 방언에 묶인 모델만; env `AGENT_CLI_MODEL`, 웹 🤖 칩 — 같은 서버·같은 방언의 모델 목록에서 고른다, v10.45.0) | 서버의 `default_model` |
+| `--model` / `-m` | 모델 ID — 노브이기도 하다 (v10.43.0): 세션 도중 바꾸면 다음 LLM 호출부터 (이 세션 서버의 models.json 칸에 등록되고 이 세션의 방언에 묶인 모델만; env `AGENT_CLI_MODEL`, 웹 🤖 칩 — 같은 서버·같은 방언의 모델 목록에서 고른다, v10.45.0; 그 칩에서 [다른 서버의 모델을 더할](#방에서-모델-더하기-pt37) 수도 있다, `+pt.37`) | 서버의 `default_model` |
 | `--thinking` | 사고 `off`·`on` — 다음 LLM 요청부터 (v10.43.0; env `AGENT_CLI_THINKING`, 웹 🧠 노브). 정도는 서버 기본값(v10.72.0: `auto`·`--reasoning-effort` 제거) | `off` |
 | `--grammar` | 디코딩 문법 제약 `auto`(지원 기록된 모델에서 켬)·`on`·`off` (env `AGENT_CLI_GRAMMAR`, 웹 📐 노브) | `auto` |
 | `--temperature` | 샘플링 temperature 0~2 또는 `auto`(기본 — 보내지 않음: `models.json` 엔트리 → 서버 기본) — 다음 LLM 요청부터 (v10.69.0; env `AGENT_CLI_TEMPERATURE`, 웹 🎲 칩의 첫 입력) | `auto` |
@@ -1144,7 +1148,7 @@ agent-cli 인스턴스 하나를 단일 세션으로 브라우저 UI 에 노출.
 
 > 브라우저 자동 오픈은 **로컬 bind 일 때만** 일어납니다 — 기본 `127.0.0.1`(과 `0.0.0.0`/`localhost`/`::`/`::1`)처럼 *이 머신에서 localhost 로 접속 가능한* 경우. `--host <원격IP>` 처럼 특정 IP 에 바인드하면(원격 서버) 자동 오픈을 생략하고 접속 URL 만 출력합니다(서버에서 브라우저를 띄워봐야 소용없으므로). `--no-browser` 는 로컬에서도 끄고 싶을 때.
 
-> **상태 사이드카(`status.json`)에는 v10.46.0부터 세션 노브의 현재 값이 `knobs: {이름: 값}` 으로 실립니다** — 노브가 바뀔 때마다(칩·`/api/knobs`) 다시 씁니다. 보드가 방의 값을 거울처럼 기록해 다음 재시작에 같은 플래그로 돌려주는 소스입니다(방에서 🤖 로 바꾼 모델이 재시작 뒤에도 남는다). 소유자 없는 노브는 빠집니다. v10.119.0 부터는 열린 항목이 있을 때 `open_items: {count, ids, oldest_turns, budget_left}` 도 실립니다(`/api/health` 도 같은 요약 — 보드 카드의 📋 칩 소스, 없으면 생략). v10.120.0 부터는 제자리 고리 띠가 떠 있는 동안 `stuck: {turns, since_turn, asking}` 도 실립니다 — `asking` 은 런이 멈춰 Continue/Stop 을 기다리는 중(`awaiting_input` 도 참). `/api/health` 도 같은 요약, 없으면 생략. v10.165.0 부터는 기다림을 따로 말합니다: main 이 제자리에서 기다리는 동안 `waiting: true` 가 실립니다 — 받아들여진 `wait` 의 대기 줄과 함께 서고 내립니다(`busy` 도 참입니다 — 기다림은 작업 구간 안입니다; 기다리지 않으면 생략). `agents` 에는 `waiting`(기다리는 에이전트 수)과 `list[].waiting` 이 더해지고, `agents.working` 은 기다리는 에이전트를 세지 않습니다(작업 상태 `state` 는 그대로 `busy`). 에이전트의 기다림은 우편의 기다림 표시에서 읽습니다. `/api/health` 의 `agents` 도 같습니다.
+> **상태 사이드카(`status.json`)에는 v10.46.0부터 세션 노브의 현재 값이 `knobs: {이름: 값}` 으로 실립니다** — 노브가 바뀔 때마다(칩·`/api/knobs`) 다시 씁니다. 보드가 방의 값을 거울처럼 기록해 다음 재시작에 같은 플래그로 돌려주는 소스입니다(방에서 🤖 로 바꾼 모델이 재시작 뒤에도 남는다; 방에서 **더한** 모델은 재시작이 모르므로 그동안은 시작 모델의 이름이 실린다, `+pt.37`). 소유자 없는 노브는 빠집니다. v10.119.0 부터는 열린 항목이 있을 때 `open_items: {count, ids, oldest_turns, budget_left}` 도 실립니다(`/api/health` 도 같은 요약 — 보드 카드의 📋 칩 소스, 없으면 생략). v10.120.0 부터는 제자리 고리 띠가 떠 있는 동안 `stuck: {turns, since_turn, asking}` 도 실립니다 — `asking` 은 런이 멈춰 Continue/Stop 을 기다리는 중(`awaiting_input` 도 참). `/api/health` 도 같은 요약, 없으면 생략. v10.165.0 부터는 기다림을 따로 말합니다: main 이 제자리에서 기다리는 동안 `waiting: true` 가 실립니다 — 받아들여진 `wait` 의 대기 줄과 함께 서고 내립니다(`busy` 도 참입니다 — 기다림은 작업 구간 안입니다; 기다리지 않으면 생략). `agents` 에는 `waiting`(기다리는 에이전트 수)과 `list[].waiting` 이 더해지고, `agents.working` 은 기다리는 에이전트를 세지 않습니다(작업 상태 `state` 는 그대로 `busy`). 에이전트의 기다림은 우편의 기다림 표시에서 읽습니다. `/api/health` 의 `agents` 도 같습니다.
 >
 > **v10.121.0부터 돌고 있는 백그라운드 작업도 실립니다** — `jobs: {count, list: [{id, pid, owner, command, started_at}]}` (additive; 작업이 없으면 생략, `started_at` 은 epoch 초 — 파일은 쓰는 순간부터 낡으므로 경과는 읽는 쪽이 계산). `/api/health` 도 같은 요약. 보드 카드의 🧵 칩, "뷰어 0 인데 안 꺼지는 방" 의 이유입니다.
 >
@@ -1279,7 +1283,7 @@ work  openai  gateway.example.com
 agent-cli sessions
 
 # 이전 세션 이어서 작업
-agent-cli web -p openai -m gpt-4o --resume <session_id>
+agent-cli web -p openai -m Qwen3.6-27B-MLX-8bit --resume <session_id>
 ```
 
 각 세션은 id·시각과 함께 **마지막 사용자 요청(↳)** 과 **마지막 결과(→)** 를 한눈에 보여줍니다 (답이 없는 세션은 그 세션을 연 프로세스가 지금 살아 있으면 `→ (in progress)`, 아니면 `→ (no answer)` — v10.127.2; 판정은 세션 폴더의 `session.lock` 잠금으로 합니다). 이 요약은 세션의 `history.jsonl` 에서 마지막 user↔complete 페어를 읽어 만듭니다 (별도의 `query` 메타 필드는 제거됨).
@@ -1611,8 +1615,10 @@ agent-cli run "task" --base-url http://127.0.0.1:8000/v1 -m my-model
 
 # 호스티드 OpenAI
 export OPENAI_API_KEY="sk-..."
-agent-cli run "task" -p openai --base-url https://api.openai.com/v1 -m gpt-4o
+agent-cli run "task" -p openai --base-url https://api.openai.com/v1 -m <model>
 ```
+
+출력 상한은 `max_tokens` 로 보냅니다. OpenAI 자신의 서버(`*.openai.com`)에만 `max_completion_tokens` 로 보냅니다(`+pt.37`) — 추론 모델은 옛 키를 400 으로 거절합니다. 이 서버에는 능력 탐지도 표준 필드만 보내고, 탐지한 출력 상한은 32,768 을 넘기지 않습니다(그 모델들의 출력 상한은 창과 따로입니다). 더 크게 쓰려면 `models.json` 의 `max_output_tokens` 에 적습니다.
 
 ### Anthropic
 
@@ -1635,7 +1641,7 @@ System prompt에 자동으로 prompt cache(`cache_control: ephemeral`)가 적용
   "endpoints": {
     "home": {
       "models": {
-        "gpt-4o": {
+        "Qwen3.6-27B-MLX-8bit": {
           "provider": "openai",
           "context_window": 32768,
           "max_output_tokens": 4096,
@@ -1658,10 +1664,10 @@ System prompt에 자동으로 prompt cache(`cache_control: ephemeral`)가 적용
 | 우선순위 | 위치 | 역할 | 자동 저장 |
 |---------|------|------|----------|
 | 1 | `~/.agent-cli/models.json` 의 `endpoints.<이 세션의 서버>.models` | 유저 설정 (v9.0.0 — 프로젝트 `models.json` 은 읽지 않음) | 새 모델 자동 저장 (그 서버 칸에) |
-| 2 | `agent_cli/default_models.json` | 패키지 기본값 — 서버와 무관한 바닥 | 안 함 (읽기만) |
+| 2 | `agent_cli/default_models.json` | 패키지 기본값 — 서버와 무관한 바닥. 배포본은 비어 있다(`+pt.37` — 종전의 `claude-sonnet-4-20250514`·`gpt-4o` 는 내려갔거나 내려가는 모델이다) | 안 함 (읽기만) |
 
 - 미등록 모델은 런타임 자동 감지 → `~/.agent-cli/models.json` 의 이 세션 서버 칸에 저장. 서버가 골라지지 않은 실행(env 만)은 패키지 기본 표만 읽고 저장하지 않습니다
-  - OpenAI 호환: context window를 `/v1/models`의 `max_model_len`에서 읽고, 값이 없으면 컨텍스트 오버플로 프로브로 추정. 추가로 thinking 지원 여부를 프로브.
+  - OpenAI 호환: context window를 `/v1/models`의 `max_model_len`에서 읽고, 값이 없으면 Ollama 는 떠 있는 모델의 창을 `/api/ps` 에서(`+pt.37` — 넘친 글을 말없이 자르므로), 그 밖은 컨텍스트 오버플로 프로브로 추정. 추가로 thinking 지원 여부를 프로브.
   - Anthropic: 동일한 로직을 Anthropic API(`/messages`, `x-api-key`+`anthropic-version`)로 프로브 — context window는 `/models` 메타(omlx) → `/messages` 오버플로 프로브 → 128K 폴백, structured-output 은 프롬프트 기반 JSON 검사. (`/v1/models` 메타가 없는 실 Anthropic 모델은 레지스트리/폴백 사용.)
   - Thinking 감지: 프로브 프롬프트 → `reasoning_content` 필드 또는 `<think>` 태그 확인 (하드코딩 없이 자동). **2단계(v8.22.0)**: 기본 프로브에서 미검출이면 사고 스위치를 켜고 재프로브 → Qwen 처럼 사고가 기본 OFF 인 모델도 감지. **v8.37.0 부터 두 transport 공통**: OpenAI 호환은 `enable_thinking=true`, Anthropic 호환은 `thinking` 블록으로 재프로브(재프로브 실패는 관용 → 미지원). (이미 저장된 엔트리는 재감지 전까지 갱신 안 됨 — 과거 `false` 로 잘못 저장됐으면 재감지/수동 수정 필요.)
   - 자동 산출 규칙: `max_output = context_window // 4`. context window가 16K(`MIN_CONTEXT_WINDOW`) 미만이면 `UnsupportedModelError`로 거부.
@@ -1678,6 +1684,20 @@ System prompt에 자동으로 prompt cache(`cache_control: ephemeral`)가 적용
 | `dialect` | **필수 (v10.3.0)** — 이 모델의 방언 바인딩 (`json_fc`, `xml_fc`, `hermes_json`, `glm_argkey`, `native_fc`; v10.4.0 부터 옛 키 `wire_format` 은 읽지 않음). 모델마다 학습된 tool-call 포맷 프라이어가 다를 때 사용 — 지정하면 `--dialect` 미지정 시 이 포맷으로 실행되고, **서브에이전트도 자기 모델의 바인딩을 따릅니다** (프로필 `model` 오버라이드 포함 — main 과 다른 포맷으로 도는 서브에이전트 가능). 미등록 이름은 부트/spawn 시 즉시 실패. 설정 경로: 손편집 / 터미널의 질문("Dialect (glm_argkey / hermes_json / json_fc / native_fc / xml_fc): " — 탐지 실패 뒤의 모델 등록과, 방언 없는 엔트리의 `run` 부트(v10.127.0); 기본값 없음) / agent-board ⚙ admin 모델 행 드롭다운. 자동 감지 refresh 에도 보존됩니다 |
 
 **설정 우선순위**: `~/.agent-cli/models.json` (유저) > `default_models.json` (패키지) > 런타임 감지 > 보수적 기본값
+
+### 방에서 모델 더하기 (`+pt.37`)
+
+웹 방에서 🤖 칩을 누르면 모델 목록 아래에 **Add an OpenAI-compatible model** 폼이 있습니다. `Address`(예: `http://localhost:8000/v1`), `API key`(없어도 됨), `Model`(없어도 됨)을 적고 `Add and use` 를 누르면 그 서버의 모델이 이 방의 목록에 `<모델> @ <host:port>` 로 더해지고, 다음 LLM 호출부터 그 모델이 답합니다. 모두에게 같은 방이므로 참여하는 사람 누구나 더할 수 있고 모두의 칩이 함께 바뀝니다(보기 링크로 온 관전자는 못 합니다).
+
+- **이 방의 메모리에만 있습니다.** `config.json`·`models.json` 에 아무것도 쓰지 않고, 프로세스가 끝나면 사라집니다. 환경변수나 저장된 서버로 시작하는 기본은 그대로입니다. 늘 쓸 서버는 `agent-cli setup` 으로 저장하세요.
+- **키는 다시 나오지 않습니다** — 응답·이벤트·상태 파일·기록·로그·오류 문구 어디에도. 사용자 이름·비밀번호가 든 주소(`user:pass@`)와 `?`·`#` 이 든 주소는 받지 않습니다.
+- **모델 이름**: 비우면 서버의 `/models` 가 하나뿐일 때 그것을 씁니다. 여럿이거나 적은 이름이 목록에 없으면 목록을 `Model` 칸에 채워 주고 고르게 합니다. 목록을 주지 않는 서버면 이름을 적어야 합니다.
+- **확인이 먼저입니다**: 능력(창 크기·사고·문법·그림)을 위의 런타임 감지로 알아보고(수십 초 걸릴 수 있습니다 — 단추가 `Checking...`), 그동안 방은 앞의 모델로 돕니다. 서버에 닿지 못함·키 거절·시험 요청에 답하지 않음·창 16K 미만은 까닭을 말하고 아무것도 바꾸지 않습니다. 영상(`video_input`)은 감지하지 않으므로 더한 모델은 영상을 받지 않습니다.
+- **턴이 도는 중에도 바꿀 수 있습니다.** 서버·키·모델·능력은 한꺼번에 바뀌고, 이미 나간 호출은 앞의 모델이 끝까지 답하고, 같은 턴의 다음 호출부터 새 모델이 받습니다.
+- **방의 방언은 그대로입니다** — 더한 모델도 방의 방언으로 도구를 부릅니다(칩의 설명 줄에 이름이 있습니다). `native_fc` 방에서도 됩니다.
+- **되돌리기**: 방이 시작한 모델은 목록의 맨 위에 늘 있습니다(환경변수로 시작해 `models.json` 에 없어도). 같은 주소·모델을 다시 더하면 앞의 것을 새 키로 갈음합니다.
+- 프로파일·스킬의 `model:` 은 방이 시작한 서버의 모델 이름입니다(지금 쓰는 모델과 이름이 같으면 방을 따라갑니다).
+- API: `POST /api/models` `{base_url, api_key, model}` → 노브 `model` 의 상태 한 장. 거부는 `{detail, models}` — 이름을 골라야 하면 409 와 이름들, 그 밖은 400. 서버가 오류 문구에 키를 되풀이해도 카드·기록에는 `***` 로 남습니다.
 
 ## 도구
 

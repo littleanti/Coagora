@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.binding_support import set_capabilities
 from tests.test_media_video import mp4_bytes
 
 #: 브라우저가 실제로 푸는 1초짜리 64×48 VP8 WebM(3,059 바이트). 만든 법:
@@ -63,8 +64,11 @@ def _video_room(stack):
     """영상을 받는 방 — models.json ``video_input`` 이 있는 OpenAI 호환 모델."""
     from agent_cli.providers.capabilities import ModelCapabilities
 
-    stack.server.binding.capabilities = ModelCapabilities(
-        32768, 4096, True, supports_grammar=True, video_input="video_url"
+    set_capabilities(
+        stack.server.binding,
+        ModelCapabilities(
+            32768, 4096, True, supports_grammar=True, video_input="video_url"
+        ),
     )
 
 
@@ -288,8 +292,11 @@ def test_resumed_blocked_media_show_the_reason_for_both_kinds(stack, page, ws):
 def test_room_that_cannot_see_a_kind_marks_it_not_shown(stack, page, ws):
     from agent_cli.providers.capabilities import ModelCapabilities
 
-    stack.server.binding.capabilities = ModelCapabilities(
-        32768, 4096, True, supports_grammar=True, supports_vision=False
+    set_capabilities(
+        stack.server.binding,
+        ModelCapabilities(
+            32768, 4096, True, supports_grammar=True, supports_vision=False
+        ),
     )
     _open(stack, page)
     stack.renderer.push_user_message("look", media=[_image_ref(), _video_ref()])

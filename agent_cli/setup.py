@@ -251,26 +251,15 @@ class SetupWizard:
         # both APIs; real Anthropic has GET /v1/models too) — list them so the
         # user picks a real id instead of typing. Falls back to manual entry
         # when listing fails (no key / unsupported endpoint).
-        if provider == "anthropic":
-            return self._select_model_from_list(
-                base_url, credentials, "anthropic", "claude-sonnet-4-20250514"
-            )
-        return self._select_model_from_list(base_url, credentials, "openai", "gpt-4o")
-
-    def _select_model_from_list(
-        self,
-        base_url: str,
-        credentials: Credentials,
-        provider: str,
-        manual_default: str,
-    ) -> str:
+        # The name is never guessed (v9.5.0): the server need not have it.
         models = _list_models(base_url, credentials, provider)
         if not models:
             self.console.print(
                 "   [yellow]Could not list models from /models. "
                 "Enter model name manually.[/]"
             )
-            model = Prompt.ask("   Model name", default=manual_default)
+            while not (model := Prompt.ask("   Model name").strip()):
+                pass
             self.console.print()
             return model
 

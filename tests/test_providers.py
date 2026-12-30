@@ -1,9 +1,11 @@
 """Tests for provider adapters (mocked HTTP)."""
 
+import json as _json
 import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from agent_cli.providers import create_provider
 from agent_cli.providers.anthropic import AnthropicProvider
@@ -381,6 +383,87 @@ class TestDegenerationTrigger:
         )
         assert result.stop_reason == "degenerate_runaway"
         assert "NEVER_READ" not in result.content
+
+
+class TestOutputLimitKey:
+    """``+pt.37``: OpenAI 의 추론 모델은 ``max_tokens`` 를 400 으로 거절한다 — OpenAI 자신의 서버에만 새 키."""
+
+    @pytest.mark.parametrize(
+        "url, key",
+        [
+            ("https://api.openai.com/v1", "max_completion_tokens"),
+            ("https://eu.api.openai.com/v1", "max_completion_tokens"),
+            ("https://openrouter.ai/api/v1", "max_tokens"),
+            ("http://127.0.0.1:8000/v1", "max_tokens"),
+            ("https://notopenai.com/v1", "max_tokens"),
+            ("https://openai.com.example/v1", "max_tokens"),
+        ],
+    )
+    @patch("agent_cli.providers.openai.requests.post")
+    def test_call_and_probe_send_one_key(self, mock_post, caps_basic, url, key):
+        from agent_cli.providers.capabilities import _OpenAITransport
+
+        mock_post.return_value = _mock_response(
+            {"choices": [{"message": {"content": "[]"}, "finish_reason": "stop"}]}
+        )
+        provider = OpenAIProvider(url, Credentials(api_key="k"))
+        for limit in (None, 77):
+            provider.call(
+                messages=[{"role": "user", "content": "hi"}],
+                system="s",
+                model="m",
+                capabilities=caps_basic,
+                settings=CallSettings(max_output_tokens=limit),
+            )
+            body = mock_post.call_args.kwargs["json"]
+            sent = {k: v for k, v in body.items() if k.startswith("max_")}
+            assert sent == {key: limit or caps_basic.max_output_tokens}
+        probe = _OpenAITransport(url, "m", Credentials())._body("hi", 16)
+        ours = 4096 if key == "max_completion_tokens" else 16
+        assert {k: v for k, v in probe.items() if k.startswith("max_")} == {key: ours}
+
+    @pytest.mark.parametrize(
+        "url, output, sees",
+        [
+            ("https://api.openai.com/v1", 32_768, True),
+            ("http://127.0.0.1:8000/v1", 262_500, True),
+        ],
+    )
+    def test_detection_against_the_rules_of_openai(self, url, output, sees):
+        """창 1,050,000 에 출력 128,000, 모르는 필드와 ``temperature`` 는 400 — 그 규칙의 서버에서 그림을 보는
+        모델로 탐지되고, 달라는 출력이 상한 안이다. 같은 규칙의 다른 서버(Google AI Studio)도 그림을 보는 줄 안다."""
+        from agent_cli.providers.capabilities import (
+            _detect_capabilities,
+            _OpenAITransport,
+        )
+
+        known = {"model", "messages", "max_completion_tokens", "max_tokens"}
+
+        def reply(data, status=200):
+            r = requests.Response()
+            r.status_code, r._content = status, _json.dumps(data).encode()
+            return r
+
+        def answer(url, headers=None, json=None, timeout=None):
+            content = json["messages"][0]["content"]
+            if len(content) > 1_000_000:
+                text = "maximum context length is 1050000 tokens, you sent 2000000"
+                return reply({"error": {"message": text}}, 400)
+            if set(json) - known:
+                return reply({"error": {"message": "Unknown parameter"}}, 400)
+            said = "Hello." if isinstance(content, str) else "green, blue"
+            return reply({"choices": [{"message": {"content": said}}]})
+
+        with (
+            patch("agent_cli.providers.capabilities.requests.post", answer),
+            patch(
+                "agent_cli.providers.capabilities.requests.get",
+                return_value=reply({"data": [{"id": "m"}]}),
+            ),
+        ):
+            caps = _detect_capabilities("m", _OpenAITransport(url, "m", Credentials()))
+        assert caps.context_window == 1_050_000
+        assert (caps.max_output_tokens, caps.supports_vision) == (output, sees)
 
 
 class TestOpenAIProvider:

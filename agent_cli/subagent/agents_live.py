@@ -1214,14 +1214,16 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
 
         if binding is None:
             binding = (self.runtime or {}).get("binding")
-        if binding is None or not binding.base_url:
+        # 역할의 이름은 시작 서버의 것이다 (`ModelBinding.pinned`)
+        home = binding.home if binding is not None else None
+        if home is None or not home.base_url:
             return ""  # 확인할 수단이 없으면 막지 않는다 (부팅 정책과 동일)
         try:
             verify_model(
                 model,
-                binding.base_url,
-                binding.credentials,
-                binding.provider_name or "openai",
+                home.base_url,
+                home.credentials,
+                home.provider_name or "openai",
             )
         except ModelNotFound as e:
             near = e.listing.suggest(model)
@@ -1319,7 +1321,10 @@ class AgentRegistry(QuestionsMixin, ConfirmsMixin):
         description = ""
         config: dict = {}
         binding = rt.get("binding")
-        model = binding.model if binding is not None else ""
+        # 방에서 더한 모델은 이 프로세스만 안다 — 그 이름을 명단에 적으면 되살릴 때 시작 서버에서 찾는다. 빈 값은
+        # "방의 모델을 따른다".
+        target = binding.target if binding is not None else None
+        model = target.model if target is not None and not target.label else ""
         hooks_config = rt.get("hooks_config")
         if profile:
             from agent_cli.subagent.profiles import load_profile

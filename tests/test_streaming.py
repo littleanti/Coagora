@@ -717,3 +717,105 @@ class TestProgressClockIdle:
             idle_timeout_s=0,  # 감지 끔 — 예외 없이 스트림 종료까지 소진
         )
         assert acc.content == ""
+
+
+class TestStopWhileTheServerHoldsTheHeaders:
+    """``+pt.37``: 차례를 기다리는 요청(Ollama 는 한 번에 하나만 답하고 첫 토큰까지 헤더를 안 보낸다)."""
+
+    @staticmethod
+    def _call(post, stop):
+        from agent_cli.providers.http import stream_with_reconnect
+
+        with patch("agent_cli.providers.http.requests.post", post):
+            return stream_with_reconnect(
+                "http://x/v1/chat/completions",
+                headers={},
+                body={},
+                handle_stream=lambda r, attempt, attempts: r,
+                interrupt_check=stop.is_set,
+            )
+
+    def test_a_stop_ends_the_wait_and_the_late_response_is_closed(self):
+        import threading
+        import time
+
+        stop, answer, closed = (threading.Event() for _ in range(3))
+        r = MagicMock(status_code=200)
+        r.close.side_effect = closed.set
+
+        def post(url, **kwargs):
+            stop.set()  # 헤더를 기다리는 중에 정지가 선다
+            answer.wait(20)
+            return r
+
+        started = time.monotonic()
+        response = self._call(post, stop)
+        assert time.monotonic() - started < 5
+        assert (response.stop_reason, response.content) == ("interrupted", "")
+        assert not closed.is_set()
+        answer.set()
+        assert closed.wait(5)  # 서버가 버려진 생성을 그만둔다
+
+    def test_the_wait_is_long_enough_for_a_second_turn(self):
+        """차례를 기다리는 요청을 일찍 끊으면 매번 맨 뒤에 다시 선다."""
+        import threading
+
+        seen = {}
+        r = MagicMock(status_code=200)
+
+        def post(url, **kwargs):
+            seen.update(kwargs)
+            return r
+
+        assert self._call(post, threading.Event()) is r
+        assert seen["timeout"][1] >= 120 and seen["stream"] is True
+        r.close.assert_not_called()
+
+    def test_a_stop_cuts_the_connection(self):
+        """한 번에 하나만 답하는 서버가 버려진 요청을 끝까지 풀고 나서야 다음 것을 받으면 정지할수록 느려진다."""
+        import socket
+        import threading
+        import time
+
+        from agent_cli.providers.http import stream_with_reconnect
+
+        stop, left = threading.Event(), threading.Event()
+        server = socket.create_server(("127.0.0.1", 0))
+
+        def serve():
+            conn, _ = server.accept()
+            conn.settimeout(20)
+            conn.recv(65536)
+            stop.set()  # 요청을 받았고 헤더를 보내지 않는다
+            while conn.recv(65536):
+                pass
+            left.set()
+            conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        started = time.monotonic()
+        response = stream_with_reconnect(
+            f"http://127.0.0.1:{server.getsockname()[1]}/x",
+            headers={},
+            body={},
+            handle_stream=lambda r, attempt, attempts: r,
+            interrupt_check=stop.is_set,
+        )
+        assert response.stop_reason == "interrupted"
+        assert left.wait(5) and time.monotonic() - started < 8
+        server.close()
+
+
+def test_a_dummy_key_does_not_garble_an_error():
+    from types import SimpleNamespace
+
+    from agent_cli.providers.http import without_key
+
+    def sent(key):
+        headers = {"Authorization": f"Bearer {key}"}
+        return SimpleNamespace(request=SimpleNamespace(headers=headers))
+
+    text = "maximum context length; key long-enough-key"
+    assert without_key(text, sent("x")) == text
+    assert without_key(text, sent("long-enough-key")).endswith("key ***")
+    assert without_key(text, MagicMock()) == text

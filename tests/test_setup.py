@@ -135,6 +135,21 @@ class TestSelectModelRouting:
             selected = wiz._select_model("anthropic", "http://x/v1", Credentials())
         assert selected == "claude-typed"
 
+    def test_the_manual_prompt_offers_no_name(self):
+        """목록이 없으면 이름을 적을 때까지 묻는다 — 어떤 모델 이름도 기본으로 내밀지 않는다 (+pt.37)."""
+        for provider in ("openai", "anthropic"):
+            with (
+                patch("agent_cli.setup._list_models", return_value=[]),
+                patch(
+                    "agent_cli.setup.Prompt.ask", side_effect=["", " ", " m "]
+                ) as ask,
+            ):
+                selected = SetupWizard()._select_model(
+                    provider, "http://x/v1", Credentials()
+                )
+            assert selected == "m"
+            assert all("default" not in call.kwargs for call in ask.call_args_list)
+
 
 class TestSetupWizardConfig:
     def test_build_config(self):

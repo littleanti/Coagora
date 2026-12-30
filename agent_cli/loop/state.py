@@ -69,6 +69,12 @@ class LoopConfig:
     # 세션의 모델 바인딩(v10.43.0, providers/binding)은 종류의 것이다. 값을 복사해 두지 않으므로
     # `binding.switch()` 가 바꾼 모델은 다음 LLM 호출부터 실린다.
     @property
+    def target(self):
+        """지금 쓰는 `ModelTarget` — LLM 호출은 이것을 한 번 읽어 서버·모델·능력을 함께 쓴다."""
+        b = self.kind.binding
+        return b.target if b is not None else None
+
+    @property
     def model(self) -> str:
         b = self.kind.binding
         return b.model if b is not None else ""
@@ -82,11 +88,6 @@ class LoopConfig:
     def dialect(self):
         b = self.kind.binding
         return b.dialect if b is not None else None
-
-    @property
-    def provider(self):
-        b = self.kind.binding
-        return b.provider if b is not None else None
 
     @property
     def provider_name(self) -> str:

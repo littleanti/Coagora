@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import requests
 
@@ -247,29 +248,34 @@ _vision_probed: dict[tuple[str, str], bool] = {}
 
 
 def binding_sees_images(binding) -> bool:
-    """세션 바인딩(`ModelBinding`)의 모델이 이미지를 보는가 — :func:`vision_support`
-    를 바인딩의 값으로 (run 의 부트 검사와 web 표면의 런 시작 알림이 같이 쓴다)."""
-    return vision_support(
-        binding.capabilities,
-        binding.provider.capability_transport,
-        binding.base_url,
-        binding.model,
-        binding.credentials,
-    )
+    """세션 바인딩(`ModelBinding`)의 모델이 이미지를 보는가 (run 의 부트 검사와 web 표면의 런 시작 알림이 같이
+    쓴다)."""
+    return target_sees_kind(binding.target, "image")
 
 
 def binding_sees_kind(binding, kind: str) -> bool:
-    """세션 바인딩의 모델이 그 매체 종류를 볼 수 있는가 — 그림은 :func:`binding_sees_images`, 영상은 models.json
+    """세션 바인딩의 모델이 그 매체 종류를 볼 수 있는가 — :func:`target_sees_kind` 를 지금의 모델로."""
+    return target_sees_kind(binding.target, kind)
+
+
+def target_sees_kind(target, kind: str) -> bool:
+    """이 `ModelTarget` 이 그 매체 종류를 볼 수 있는가 — 그림은 :func:`vision_support`, 영상은 models.json
     ``video_input`` 이 있고 공급자가 영상 조각을 가진 OpenAI 호환일 때(탐지 없음). 루프의 도구 광고(`view_video`),
     `run --video` 의 부트 검사, 설명 호출의 판정이 같이 쓴다."""
     if kind == "image":
-        return binding_sees_images(binding)
+        return vision_support(
+            target.capabilities,
+            target.provider.capability_transport,
+            target.base_url,
+            target.model,
+            target.credentials,
+        )
     if kind == "video":
-        caps = binding.capabilities
+        caps = target.capabilities
         return (
             caps is not None
             and caps.video_input is not None
-            and binding.provider_name == "openai"
+            and target.provider_name == "openai"
         )
     return False
 
@@ -279,7 +285,8 @@ def binding_knows_kind(binding, kind: str) -> bool | None:
     (모르면 ``None``), 영상은 :func:`binding_sees_kind` (탐지가 없어 늘 안다). 웹 첨부(📎)와 카드의 "못 봄" 표시가
     쓴다(``GET /api/media/support``)."""
     if kind == "image":
-        return vision_known(binding.capabilities, binding.base_url, binding.model)
+        target = binding.target
+        return vision_known(target.capabilities, target.base_url, target.model)
     return binding_sees_kind(binding, kind)
 
 
@@ -427,6 +434,8 @@ def _detect_capabilities(model: str, transport) -> ModelCapabilities | None:
                 f"{MIN_CONTEXT_WINDOW:,} minimum — too small to run the agent."
             )
         max_output = context_window // _OUTPUT_TOKEN_DIVISOR
+        if transport.output_cap:
+            max_output = min(max_output, transport.output_cap)
 
         _emit_progress(f"Probing decoding-grammar support ({model})")
         try:
@@ -482,6 +491,9 @@ class _ProbeTransport:
 
     #: 요청 헤더의 프로바이더 이름(:meth:`Credentials.headers`) — 서브클래스가 정한다.
     provider_name: str = ""
+
+    #: 탐지한 출력 상한을 이보다 크게 잡지 않는다 (0 = 제한 없음).
+    output_cap: int = 0
 
     def __init__(self, base_url: str, model: str, credentials: Credentials):
         self.base = base_url.rstrip("/")
@@ -542,7 +554,7 @@ class _ProbeTransport:
         """3단: 메타데이터 → 상한 초과 프로브 → ``_DEFAULT_CONTEXT_FALLBACK``
         (128K — 낮게 잡아 그 자체로 400 을 내지 않고, 실제가 더 작으면 flow 2
         런타임 복구가 고친다)."""
-        ctx = self._metadata_window()
+        ctx = self._metadata_window() or self._ollama_window()
         if ctx:
             return ctx
         # 메타데이터에 없다(omlx 등, 실 Anthropic 도) — 상한 초과로 묻는다.
@@ -551,6 +563,10 @@ class _ProbeTransport:
         if probed:
             return probed
         return _DEFAULT_CONTEXT_FALLBACK
+
+    def _ollama_window(self) -> int | None:
+        """Ollama 만의 끝점에서 읽는 창 — :class:`_OpenAITransport`."""
+        return None
 
     def _metadata_window(self) -> int | None:
         """``GET {base}/models`` 에서 이 모델 항목의 ``max_model_len``(vLLM)
@@ -643,8 +659,35 @@ class _ProbeTransport:
             self._image_part(mime, b64),
         ]
         r = self._post(self._body(content, max_tokens=64, probe=True))
+        if r.status_code == 400:
+            # 덧붙인 결정성 필드를 거절하는 서버(Google AI Studio)가 있다 — 표준 필드만으로, 사고할 몫을 넉넉히
+            r = self._post(self._body(content, max_tokens=_STRICT_PROBE_TOKENS))
         r.raise_for_status()
         return images.probe_answer_ok(self._text(r.json()))
+
+
+def is_openai(base_url: str) -> bool:
+    """OpenAI 자신의 서버인가 — 호환 서버가 아니라. 이 서버만 모르는 필드를 400 으로 거절한다."""
+    return f".{urlsplit(base_url).hostname or ''}".endswith(".openai.com")
+
+
+def output_limit_key(base_url: str) -> str:
+    """OpenAI 모양의 요청에 출력 상한을 싣는 키 (``+pt.37``).
+
+    OpenAI 자신의 서버만 ``max_completion_tokens`` — 추론 모델은 옛 키 ``max_tokens`` 를 400 으로 거절하고,
+    옛 키를 받던 모델(gpt-4o·gpt-4.1)은 2027-01-14 에 내려간다. 호환 서버들은 새 키를 모르는 것이 있어 그대로
+    ``max_tokens`` 다."""
+    return "max_completion_tokens" if is_openai(base_url) else "max_tokens"
+
+
+#: 모델을 띄우는 데 큰 모델은 1분을 넘긴다 — Ollama 자신도 5분까지 기다린다.
+_OLLAMA_LOAD_TIMEOUT = 300
+
+#: OpenAI 자신의 서버에 쓰는 값 (``+pt.37``). 그 모델들의 출력 상한은 창과 따로라(창 1,050,000 에 출력 128,000,
+#: gpt-4.1 은 32,768) 창의 1/4 을 달라면 모든 호출이 400 이다.
+_OPENAI_OUTPUT_CAP = 32_768
+#: 사고를 끄는 필드를 못 보내는 서버의 프로브 몫 — 사고 토큰도 이 안에서 쓴다.
+_STRICT_PROBE_TOKENS = 4096
 
 
 class _OpenAITransport(_ProbeTransport):
@@ -653,6 +696,10 @@ class _OpenAITransport(_ProbeTransport):
 
     chat_path = "/chat/completions"
     provider_name = "openai"
+
+    @property
+    def output_cap(self) -> int:
+        return _OPENAI_OUTPUT_CAP if is_openai(self.base) else 0
 
     def _body(
         self,
@@ -665,8 +712,12 @@ class _OpenAITransport(_ProbeTransport):
         body: dict = {
             "model": self.model,
             "messages": [{"role": "user", "content": content}],
-            "max_tokens": max_tokens,
+            output_limit_key(self.base): max_tokens,
         }
+        if is_openai(self.base):
+            # 아래의 필드는 이 서버가 거절한다 (추론 모델은 ``temperature`` 도)
+            body[output_limit_key(self.base)] = max(max_tokens, _STRICT_PROBE_TOKENS)
+            return body
         # 기본 OFF 모델(Qwen 등)을 재프로브할 때 사고 스위치를 켠다.
         if enable_thinking:
             body["chat_template_kwargs"] = {"enable_thinking": True}
@@ -676,6 +727,34 @@ class _OpenAITransport(_ProbeTransport):
             body["temperature"] = 0
             body["chat_template_kwargs"] = {"enable_thinking": False}
         return body
+
+    def _ollama_window(self) -> int | None:
+        """Ollama 가 이 모델을 띄운 창 (``+pt.37``).
+
+        Ollama 는 창을 ``/models`` 에 싣지 않고, 넘친 글을 거절하지 않고 **말없이 자른다** — 상한 초과 프로브는
+        200 을 받아 128K 로 잘못 안다(기본 창은 흔히 4K). 떠 있는 모델의 창은 자기 API ``/api/ps`` 에 있으므로 한
+        토큰을 물어 띄우고 읽는다. Ollama 가 아니거나 옛 판이면 None."""
+        if is_openai(self.base):
+            return None
+        root = self.base.removesuffix("/v1")
+        headers = self._auth_headers()
+        try:
+            r = requests.get(f"{root}/api/version", headers=headers, timeout=10)
+            if r.status_code != 200 or "version" not in r.json():
+                return None
+            requests.post(
+                self.chat_url,
+                json=self._body("Say hello.", 1),
+                headers=self._post_headers(),
+                timeout=_OLLAMA_LOAD_TIMEOUT,
+            )
+            r = requests.get(f"{root}/api/ps", headers=headers, timeout=10)
+            for m in r.json()["models"]:
+                if m["name"] in (self.model, f"{self.model}:latest"):
+                    return int(m["context_length"]) or None
+        except Exception:
+            return None
+        return None
 
     @staticmethod
     def _message(data) -> dict:

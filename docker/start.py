@@ -34,9 +34,10 @@ Set AGENT_CLI_BASE_URL to the address of an OpenAI-compatible model server, for 
 
 Add -e AGENT_CLI_API_KEY=... if the server needs a key, and -e AGENT_CLI_MODEL=... if it has several models.
 For Anthropic: -e AGENT_CLI_PROVIDER=anthropic -e AGENT_CLI_BASE_URL=https://api.anthropic.com/v1, a key, and a model.
-No model server? Try the room with a script in place of a model:
+Or start with --demo, where a script answers, and add your model in the room with the model chip:
 
-  docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/littleanti/coagora --demo"""
+  docker run --rm -p 127.0.0.1:8080:8080 --add-host host.docker.internal:host-gateway \\
+    ghcr.io/littleanti/coagora --demo"""
 
 
 class CannotStart(Exception):
@@ -119,7 +120,7 @@ def dialect_for(model: str) -> str:
     name = model.lower()
     if "glm" in name:
         return "glm_argkey"
-    if "qwen" in name and "coder" in name:
+    if "qwen" in name and "coder" in name and "2.5" not in name:  # 2.5 writes JSON
         return "xml_fc"
     return "json_fc"
 
@@ -222,6 +223,8 @@ def real_model(options: list[str]) -> tuple[list[str], str]:
 def main(options: list[str]) -> None:
     if given(options, "--help") is not None:
         os.execvp("agent-cli", ["agent-cli", "web", "--help"])
+    # what ``localhost`` means in an address that a person types in the room (see seen_from_container)
+    os.environ.setdefault("AGENT_CLI_LOCALHOST_AS", HOST_NAME)
     if "--demo" in options:
         options, model = demo(options), ""
     else:
@@ -234,6 +237,9 @@ def main(options: list[str]) -> None:
         "Open the address below in two browser windows, one of them private, to be two people."
     )
     sys.stdout.flush()
+    if model:
+        print("First it checks what the model can do. This can take a minute or two.")
+        sys.stdout.flush()
     line = command(options, model)
     os.execvp(line[0], line)
 

@@ -166,7 +166,6 @@ def _bridge(**kw) -> ToolBridge:
         make_config(tools_list=list(TOOLS.keys()), **kw),
         LoopState(),
         ctx=None,
-        provider=None,
     )
 
 

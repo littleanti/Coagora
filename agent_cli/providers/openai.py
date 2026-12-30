@@ -26,7 +26,11 @@ from agent_cli.providers.base import (
     strip_think_blocks,
     thinking_switch,
 )
-from agent_cli.providers.capabilities import ModelCapabilities, kind_seen
+from agent_cli.providers.capabilities import (
+    ModelCapabilities,
+    kind_seen,
+    output_limit_key,
+)
 from agent_cli.providers.credentials import Credentials
 from agent_cli.providers.http import (
     StreamEvent,
@@ -98,9 +102,10 @@ class OpenAIProvider:
         # 빈 시스템은 보내지 않는다 — 설명 호출(영상 입력 4단계)은 시스템 프롬프트 없이 그 매체와 지침만(측정과 같다)
         msgs = ([{"role": "system", "content": system}] if system else []) + messages
 
+        limit = output_limit_key(self.base_url)
         body: dict = {
             "model": model,
-            "max_tokens": capabilities.max_output_tokens,
+            limit: capabilities.max_output_tokens,
             "messages": msgs,
         }
 
@@ -114,7 +119,7 @@ class OpenAIProvider:
         # 한도·요청-시 클램프 max_tokens 가 한 컨테이너로 온다.
         settings = kwargs.get("settings") or CallSettings()
         if settings.max_output_tokens is not None:
-            body["max_tokens"] = settings.max_output_tokens
+            body[limit] = settings.max_output_tokens
         switch = thinking_switch(capabilities, settings.thinking)
         if switch is not None:
             body["chat_template_kwargs"] = {"enable_thinking": switch}

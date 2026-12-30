@@ -245,9 +245,7 @@ class TestObservedAtPlumbing:
         from agent_cli.loop.tool_bridge import ToolBridge
         from tests.loopkit import make_config
 
-        bridge = ToolBridge(
-            make_config(tools_list=["shell"]), LoopState(), ctx=None, provider=None
-        )
+        bridge = ToolBridge(make_config(tools_list=["shell"]), LoopState(), ctx=None)
         ctx = bridge._run_ctx()
         assert ctx.observed_at() is None
         before = time.time()

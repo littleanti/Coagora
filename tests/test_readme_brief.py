@@ -9,8 +9,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
-README = ROOT / "README.md"
+#: 영문(저장소 첫 화면)과 한국어 — 같은 규칙을 지킨다.
+READMES = (ROOT / "README.md", ROOT / "README.ko.md")
 REFERENCE = ROOT / "docs" / "REFERENCE.md"
 IMAGES = ROOT / "docs" / "images"
 
@@ -117,35 +120,50 @@ def test_slugify_matches_github():
     assert anchors(text) == {"a", "a-1"}
 
 
-def test_readme_is_short():
-    lines = README.read_text(encoding="utf-8").splitlines()
-    assert len(lines) <= MAX_LINES, f"README.md is {len(lines)} lines (max {MAX_LINES})"
+each_readme = pytest.mark.parametrize("readme", READMES, ids=lambda p: p.name)
 
 
-def test_readme_has_no_version_marks():
-    found = _VERSION.findall(README.read_text(encoding="utf-8"))
-    assert not found, f"README.md mentions versions: {found}"
+@each_readme
+def test_readme_is_short(readme):
+    lines = readme.read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= MAX_LINES, (
+        f"{readme.name} is {len(lines)} lines (max {MAX_LINES})"
+    )
 
 
-def test_readme_images_exist_and_are_small():
-    paths = _image_paths(README.read_text(encoding="utf-8"))
-    assert paths, "README.md shows no images"
-    used: set[Path] = set()
+@each_readme
+def test_readme_has_no_version_marks(readme):
+    found = _VERSION.findall(readme.read_text(encoding="utf-8"))
+    assert not found, f"{readme.name} mentions versions: {found}"
+
+
+@each_readme
+def test_readme_images_exist_and_are_small(readme):
+    paths = _image_paths(readme.read_text(encoding="utf-8"))
+    assert paths, f"{readme.name} shows no images"
     for p in paths:
         dest = (ROOT / p).resolve()
         assert dest.parent == IMAGES.resolve(), f"{p} is not under docs/images/"
         assert dest.is_file(), f"{p} does not exist"
         size = dest.stat().st_size
         assert size <= MAX_IMAGE_BYTES, f"{p} is {size} bytes"
-        used.add(dest)
+
+
+def test_every_image_is_used():
+    used = {
+        (ROOT / p).resolve()
+        for readme in READMES
+        for p in _image_paths(readme.read_text(encoding="utf-8"))
+    }
     unused = sorted(
         f.name for f in IMAGES.iterdir() if f.is_file() and f.resolve() not in used
     )
-    assert not unused, f"docs/images/ has images README.md does not use: {unused}"
+    assert not unused, f"docs/images/ has images no README uses: {unused}"
 
 
-def test_readme_links_resolve():
-    assert _broken_links(README) == []
+@each_readme
+def test_readme_links_resolve(readme):
+    assert _broken_links(readme) == []
 
 
 def test_reference_links_resolve():

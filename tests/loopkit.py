@@ -62,7 +62,7 @@ def static_binding(
     """부품 → 정적 `ModelBinding`. 방언 폴백은 명시 > ctx > 기본 (G2 — ctx 와 루프의
     포맷이 갈리는 split-brain 방지: ctx 를 만든 방언을 루프도 쓴다)."""
     from agent_cli.dialects import get as get_dialect
-    from agent_cli.providers.binding import ModelBinding
+    from agent_cli.providers.binding import ModelBinding, ModelTarget
     from agent_cli.providers.credentials import Credentials
 
     if isinstance(dialect, str):
@@ -70,12 +70,14 @@ def static_binding(
     if dialect is None:
         dialect = ctx.dialect if ctx is not None else get_dialect()
     return ModelBinding(
-        provider=provider,
-        provider_name=provider_name,
-        base_url=base_url,
-        credentials=credentials if credentials is not None else Credentials(),
-        model=model,
-        capabilities=capabilities,
+        ModelTarget(
+            provider=provider,
+            provider_name=provider_name,
+            base_url=base_url,
+            credentials=credentials if credentials is not None else Credentials(),
+            model=model,
+            capabilities=capabilities,
+        ),
         dialect=dialect,
     )
 

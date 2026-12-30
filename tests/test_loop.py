@@ -4501,9 +4501,7 @@ class TestCollaboratorsStandalone:
         from agent_cli.loop.tool_bridge import ToolBridge
         from tests.loopkit import make_config
 
-        bridge = ToolBridge(
-            make_config(tools_list=["shell"]), LoopState(), ctx=None, provider=None
-        )
+        bridge = ToolBridge(make_config(tools_list=["shell"]), LoopState(), ctx=None)
         r = bridge._dispatch_tool_with_hooks("shell", {"command": "echo standalone"})
         assert r.success and "standalone" in r.output
         assert bridge._run_ctx().tools_available == frozenset({"shell"})
@@ -4523,7 +4521,7 @@ class TestPR3Collaborators:
 
         cfg = make_config(tools_list=list(tools_list))
         st = LoopState(query="q")
-        bridge = ToolBridge(cfg, st, ctx=None, provider=None)
+        bridge = ToolBridge(cfg, st, ctx=None)
         return TurnDispatcher(cfg, st, ctx=None, tools=bridge, recorder=None), st
 
     def test_dispatcher_standalone_complete_op(self):
@@ -4581,9 +4579,7 @@ class TestPR3Collaborators:
 
         cfg = make_config()
         st = LoopState()
-        llm = LLMCaller(
-            cfg, st, ctx=None, provider=None, prompt=SystemPromptSvc(cfg, None)
-        )
+        llm = LLMCaller(cfg, st, ctx=None, prompt=SystemPromptSvc(cfg, None))
         assert llm._interrupt_check() is False
         st.stop_event.set()
         assert llm._interrupt_check() is True

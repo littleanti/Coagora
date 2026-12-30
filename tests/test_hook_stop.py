@@ -123,7 +123,6 @@ def test_a_stop_during_a_pre_hook_of_a_same_file_batch_applies_no_edit(tmp_path)
         make_config(hook_runner=_StoppingRunner(state.stop_event)),
         state,
         ctx=None,
-        provider=None,
     )
     edits = [
         {"op": "replace", "pos": f"{n}#{compute_line_hash(n, t)}", "lines": [t.upper()]}

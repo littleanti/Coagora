@@ -58,9 +58,15 @@ class ModelListing:
     #: 갈래 중 하나로, 타임아웃·HTTP 오류·빈 목록(서버는 있다)과 가른다. 호출부가
     #: ``reason`` 문자열을 다시 해석하지 않게 하는 필드다.
     unreachable: bool = False
+    #: 서버가 200 이 아닌 답을 했으면 그 HTTP 상태 (401·403 = 키 문제), 아니면 0.
+    status: int = 0
 
     def has(self, model: str) -> bool:
-        return model in self.models
+        """이 이름으로 부를 수 있는가. 목록에 앞뒤가 붙은 이름도 센다 (``+pt.37``) — 서버가 짧은 이름을 받는다:
+        Google AI Studio 의 ``models/<이름>``, Ollama 의 ``<이름>:latest``."""
+        return bool(model) and any(
+            m in (model, f"models/{model}", f"{model}:latest") for m in self.models
+        )
 
     def suggest(self, model: str) -> str:
         """오타로 보이는 근접 이름 하나 (없으면 "")."""
@@ -128,14 +134,16 @@ def _fetch(base_url: str, credentials: Credentials, provider: str) -> ModelListi
     if r.status_code != 200:
         # 404 = `/models` 미지원 서버, 401/403 = 키 문제. 둘 다 "모델 없음"이
         # 아니라 "묻지 못했다"이다.
-        return ModelListing((), False, f"HTTP {r.status_code}")
+        return ModelListing((), False, f"HTTP {r.status_code}", status=r.status_code)
     try:
-        data = r.json().get("data", [])
+        data = r.json().get("data")
     except Exception as e:
         return ModelListing(
             (), False, f"could not read the response: {type(e).__name__}"
         )
-    ids = tuple(m["id"] for m in data if isinstance(m, dict) and m.get("id"))
+    if not isinstance(data, list):
+        data = []
+    ids = tuple(str(m["id"]) for m in data if isinstance(m, dict) and m.get("id"))
     if not ids:
         # 200 인데 빈 목록: 형식이 다른 서버일 수 있어 단정하지 않는다.
         return ModelListing((), False, "empty model list")

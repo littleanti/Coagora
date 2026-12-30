@@ -64,6 +64,7 @@ Budgets (fixed)
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -147,6 +148,20 @@ def classify_connection_error(exc: BaseException) -> tuple[str, bool] | None:
     return None
 
 
+def without_key(text: str, r) -> str:
+    """서버의 글에서 이 요청의 키를 ``***`` 로 (``+pt.37``).
+
+    키를 거절하며 그 키를 되풀이하는 서버가 있다. 오류 문구는 화면·기록·다음 요청에 실리므로, 그대로 두면 방에서
+    더한 서버의 키가 모두에게, 모델을 바꾼 뒤에는 다른 서버에까지 간다."""
+    sent = getattr(getattr(r, "request", None), "headers", None) or {}
+    for name in ("Authorization", "x-api-key"):
+        key = str(sent.get(name) or "").removeprefix("Bearer ").strip()
+        # 키 없는 서버에 적은 "x" 같은 값은 비밀이 아니고, 가리면 글만 깨진다
+        if len(key) >= 8:
+            text = text.replace(key, "***")
+    return text
+
+
 def raise_for_status_with_body(r: requests.Response, max_body: int = 1000) -> None:
     """Like ``r.raise_for_status()`` but the raised ``HTTPError`` message INCLUDES
     the response body.
@@ -177,8 +192,11 @@ def raise_for_status_with_body(r: requests.Response, max_body: int = 1000) -> No
         # there destroyed history via force_fit (AUDIT-2026-08-09.md L-1).
         if r.status_code == 400 and is_context_overflow(body):
             actual, limit = parse_overflow_amounts(body)
-            raise ContextOverflowError(actual, limit, body[:max_body]) from e
-        raise requests.HTTPError(f"{e}: {body[:max_body]}", response=r) from e
+            raise ContextOverflowError(
+                actual, limit, without_key(body, r)[:max_body]
+            ) from e
+        shown = without_key(f"{e}: {body}", r)[: len(f"{e}: ") + max_body]
+        raise requests.HTTPError(shown, response=r) from e
 
 
 def make_stream_patient(r: requests.Response, read_timeout: float) -> None:
@@ -607,6 +625,93 @@ class StreamAccum:
     tool_calls: dict = field(default_factory=dict)
 
 
+class _Stopped(Exception):
+    """헤더를 기다리는 동안 정지가 섰다."""
+
+
+#: 진짜 ``requests.post`` — 테스트가 갈아 끼운 것이면 그대로 부른다.
+_REQUESTS_POST = requests.post
+
+
+class _CutAdapter(requests.adapters.HTTPAdapter):
+    """연 연결을 기억해 두었다가 끊을 수 있는 전송."""
+
+    conn = None
+
+    def get_connection_with_tls_context(self, *args, **kwargs):  # requests 2.32 부터
+        return self._watched(super().get_connection_with_tls_context(*args, **kwargs))
+
+    def get_connection(self, *args, **kwargs):  # 그 전 판
+        return self._watched(super().get_connection(*args, **kwargs))
+
+    def _watched(self, pool):
+        new_conn = pool._new_conn
+
+        def remember():
+            self.conn = new_conn()
+            return self.conn
+
+        pool._new_conn = remember
+        return pool
+
+    def cut(self) -> None:
+        sock = getattr(self.conn, "sock", None)
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+
+def _stoppable(post_fn, interrupt_check):
+    """헤더를 기다리는 동안에도 정지를 보는 ``post_fn`` (``+pt.37``) — 서면 :class:`_Stopped`.
+
+    첫 토큰이 나올 때까지 헤더를 안 보내는 서버(Ollama·llama.cpp)는 차례를 기다리는 요청을 몇 분도 붙잡는다.
+    요청은 제 스레드가 보내고, 정지가 서면 연결을 끊는다 — 안 끊으면 서버가 버려진 요청까지 차례로 답하느라 다음
+    메시지가 그만큼 늦는다."""
+    if interrupt_check is None:
+        return post_fn
+
+    def post(url, **kwargs):
+        box: queue.SimpleQueue = queue.SimpleQueue()
+        gone = threading.Event()
+        adapter = _CutAdapter()
+
+        def send() -> None:
+            try:
+                if post_fn is _REQUESTS_POST:
+                    with requests.Session() as session:
+                        session.mount("http://", adapter)
+                        session.mount("https://", adapter)
+                        r = session.post(url, **kwargs)
+                else:
+                    r = post_fn(url, **kwargs)
+            except BaseException as e:
+                box.put((None, e))
+                return
+            box.put((r, None))
+            if gone.is_set():
+                r.close()
+
+        threading.Thread(target=send, daemon=True, name="llm-headers").start()
+        while True:
+            try:
+                r, error = box.get(timeout=_INTERRUPT_POLL_SECONDS)
+            except queue.Empty:
+                if not interrupt_check():
+                    continue
+                gone.set()
+                adapter.cut()
+                with contextlib.suppress(queue.Empty):
+                    late = box.get_nowait()[0]  # 그 사이에 왔다
+                    if late is not None:
+                        late.close()
+                raise _Stopped from None
+            if error is not None:
+                raise error
+            return r
+
+    return post
+
+
 def stream_with_reconnect(
     url, *, headers, body, handle_stream, max_attempts=None, interrupt_check=None
 ):
@@ -648,16 +753,19 @@ def stream_with_reconnect(
     stalls = 0
     broken = 0
     while True:
-        r = post_with_retry(
-            requests.post,
-            url,
-            headers=headers,
-            json=body,
-            timeout=LLM_STREAM_TIMEOUT,
-            stream=True,
-            interrupt_check=interrupt_check,
-        )
-        if r is None:  # 정지가 섰다 — 보내지 않았다
+        try:
+            r = post_with_retry(
+                _stoppable(requests.post, interrupt_check),
+                url,
+                headers=headers,
+                json=body,
+                timeout=LLM_STREAM_TIMEOUT,
+                stream=True,
+                interrupt_check=interrupt_check,
+            )
+        except _Stopped:
+            r = None
+        if r is None:  # 정지가 섰다 — 보내지 않았거나 헤더를 더 기다리지 않는다
             render_stream_stall(kind="clear", attempt=stalls + 1, attempts=attempts)
             return LLMResponse(content="", stop_reason="interrupted")
         raise_for_status_with_body(r)
@@ -895,7 +1003,7 @@ def run_sse_stream(
         if ev.stop_reason:
             acc.stop_reason = ev.stop_reason
             if ev.stop_detail:
-                acc.stop_detail = ev.stop_detail
+                acc.stop_detail = without_key(ev.stop_detail, r)
         if ev.done:
             break
 

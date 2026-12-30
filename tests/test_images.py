@@ -12,7 +12,6 @@ import pytest
 from PIL import Image
 
 from agent_cli import images, media
-from agent_cli.providers.credentials import Credentials
 
 
 def make_png(path: Path, size=(64, 32), color=(255, 0, 0)) -> Path:
@@ -304,7 +303,6 @@ def _bridge(window):
         ),
         LoopState(),
         ctx=None,
-        provider=None,
     )
 
 
@@ -473,19 +471,15 @@ class TestCliStaging:
             def capability_transport(base_url, model, credentials):
                 raise AssertionError("registered value must short-circuit the probe")
 
-        class _Binding:
-            capabilities = ModelCapabilities(10_000, 100, False, supports_vision=False)
-            provider = _Provider()
-            base_url = "http://x"
-            model = "m"
-            credentials = Credentials()
+        from tests.binding_support import make_binding
+
+        def binding(sees):
+            caps = ModelCapabilities(10_000, 100, False, supports_vision=sees)
+            return make_binding(_Provider(), caps, base_url="http://x")
 
         with pytest.raises(typer.Exit):
-            _require_vision(_Binding())
-        _Binding.capabilities = ModelCapabilities(
-            10_000, 100, False, supports_vision=True
-        )
-        _require_vision(_Binding())  # 통과
+            _require_vision(binding(False))
+        _require_vision(binding(True))  # 통과
 
 
 # ── P2 웹 (v10.60.0) — 공용 업로드 자리·주입·콘솔 줄 ────────────────────
@@ -650,20 +644,16 @@ class TestWebNoVisionNotice:
             binding_sees_images,
         )
         from agent_cli.web.surface import NOT_SEEN_NOTICES
+        from tests.binding_support import make_binding
 
         class _Provider:
             @staticmethod
             def capability_transport(base_url, model, credentials):
                 raise AssertionError("registered value must short-circuit the probe")
 
-        class _Binding:
-            capabilities = ModelCapabilities(10_000, 100, False, supports_vision=False)
-            provider = _Provider()
-            base_url = "http://x"
-            model = "m"
-            credentials = Credentials()
-
-        assert binding_sees_images(_Binding()) is False
+        caps = ModelCapabilities(10_000, 100, False, supports_vision=False)
+        binding = make_binding(_Provider(), caps, base_url="http://x")
+        assert binding_sees_images(binding) is False
         assert "cannot view images" in NOT_SEEN_NOTICES["image"]
 
 

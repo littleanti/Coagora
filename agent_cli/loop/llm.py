@@ -23,7 +23,9 @@ from agent_cli.loop.state import _RETRY, LoopConfig, LoopState
 from agent_cli.prompts.compaction import SUMMARY_HEADINGS, SUMMARY_IMAGES_LINE
 from agent_cli.prompts.session_state import COMPACTION_NOTICE_STEPS
 from agent_cli.providers.base import CallSettings, thinking_switch
-from agent_cli.providers.capabilities import binding_sees_kind
+from agent_cli.providers.binding import ModelTarget
+from agent_cli.providers.capabilities import binding_sees_kind, target_sees_kind
+from agent_cli.providers.http import without_key
 from agent_cli.recovery.observability import CallMetrics
 from agent_cli.render import (
     render_media_view,
@@ -66,7 +68,9 @@ class LLMCaller:
     """LLM 콜 소유자 (C1 PR-3 승격 클러스터) — 스트리밍 호출, 예방 압축
     (ensure_within)·오버플로 재시도 카운터, 압축 요약 콜.
 
-    의존은 명시 주입 5종: cfg/state/ctx/provider/prompt(SystemPromptSvc).
+    의존은 명시 주입 4종: cfg/state/ctx/prompt(SystemPromptSvc). 어느 서버의 어느 모델인지는 호출마다
+    ``cfg.target``(`ModelTarget`) 을 **한 번** 읽는다 — 도는 중에 방의 모델이 바뀌어도 한 호출의 서버·키·모델·능력은
+    서로 맞는다(``+pt.37``).
     전유 상태 ``overflow_retries`` 소유. 턴 오케스트레이션(_execute_turn:
     훅 발화·truncation 처리·dispatch 진입)은 AgentLoop 에 남는다 — 이
     객체는 "한 번의 호출"만 안다.
@@ -77,13 +81,11 @@ class LLMCaller:
         config: LoopConfig,
         state: LoopState,
         ctx,
-        provider,
         prompt: SystemPromptSvc,
     ) -> None:
         self.cfg = config
         self.state = state
         self.ctx = ctx
-        self.provider = provider
         self.prompt = prompt
         # Reactive context-overflow recovery (flow 2) 카운터 — 현재 턴에서
         # 축소-재시도한 횟수. _MAX_OVERFLOW_RETRIES 로 유계.
@@ -188,8 +190,8 @@ class LLMCaller:
             )
         return self._function_schemas_cache
 
-    def _decoding_grammar(self, thinking: bool) -> tuple[bool, str] | None:
-        """이 콜의 디코딩 문법 (v9.24.0) — 서버가 강제하고(capabilities
+    def _decoding_grammar(self, thinking: bool, caps) -> tuple[bool, str] | None:
+        """이 콜의 디코딩 문법 (v9.24.0) — 서버가 강제하고(이 콜의 능력 ``caps`` 의
         ``supports_grammar``) 세션이 끄지 않았을 때만. 도구 집합과 스키마는
         **프롬프트와 같은 함수**에서 나온다(`effective_tool_names` ·
         `flat_param_schemas`) — 문법이 프롬프트가
@@ -197,7 +199,6 @@ class LLMCaller:
         열린 채 생성이 시작되는지는 thinking 정책에서 읽는다."""
         from agent_cli.context.manager import grammar_active
 
-        caps = self.cfg.capabilities
         override = self.ctx.grammar_override if self.ctx else None
         if getattr(self.cfg.dialect, "server_parsed", False):
             return None  # v10.2.0: 서버가 파싱한다 — 문법 없음
@@ -310,6 +311,9 @@ class LLMCaller:
 
     def _call_llm(self):
         """LLM call with overflow retry and streaming. Returns response or sentinel."""
+        # 이 호출의 서버와 모델 — 여기서 한 번만 읽는다
+        target = self.cfg.target
+        caps = target.capabilities
         self._describes = []
         # flow 1 — preventive compaction before the call. The threshold
         # uses the live system-prompt size and the model's window, so it
@@ -332,15 +336,15 @@ class LLMCaller:
             # 요청-시 클램프 + 기존 length 가드 / flow 2 가 담당한다.
             # v10.11.0: 최소 출력 몫(하한+여유)도 뺀다 — 비율 1.0 이면 캐시가 창을
             # 다 채워 아래 클램프가 하한 1024 를 내고도 창을 넘는 요청이 됐다.
-            target = max(
-                int(self.cfg.capabilities.context_window * self.ctx.compaction_ratio)
+            budget = max(
+                int(caps.context_window * self.ctx.compaction_ratio)
                 - sys_tokens
                 - self._state_tokens
                 - (self._MIN_REQUEST_OUTPUT_TOKENS + self._MAX_TOKENS_MARGIN),
                 1,
             )
-            self.ctx.ensure_within(target)
-            state = self._build_session_state(target)
+            self.ctx.ensure_within(budget)
+            state = self._build_session_state(budget)
             self._state_tokens = self.ctx.estimate_text_tokens(state)
             self._state_bytes = utf8_len(state)
             self.ctx.set_session_state(state)
@@ -356,21 +360,17 @@ class LLMCaller:
             prompt_est = (
                 sys_tokens + self._state_tokens + self.ctx.get_estimated_tokens()
             )
-            available = (
-                self.cfg.capabilities.context_window
-                - prompt_est
-                - self._MAX_TOKENS_MARGIN
-            )
+            available = caps.context_window - prompt_est - self._MAX_TOKENS_MARGIN
             clamped = max(
-                min(self.cfg.capabilities.max_output_tokens, available),
+                min(caps.max_output_tokens, available),
                 self._MIN_REQUEST_OUTPUT_TOKENS,
             )
-            if clamped != self.cfg.capabilities.max_output_tokens:
+            if clamped != caps.max_output_tokens:
                 clamped_max_tokens = clamped
         self.last_max_tokens_requested = (
             clamped_max_tokens
             if clamped_max_tokens is not None
-            else self.cfg.capabilities.max_output_tokens
+            else caps.max_output_tokens
         )
         self.last_max_tokens_clamped = clamped_max_tokens is not None
 
@@ -434,7 +434,7 @@ class LLMCaller:
         else:
             render_spinner_start()
         thinking = bool(self.ctx.thinking) if self.ctx else False
-        decoding = self._decoding_grammar(thinking)
+        decoding = self._decoding_grammar(thinking, caps)
         grammar = decoding[1] if decoding else None
         # Prompt Inspector snapshot: what THIS call's system prompt looks
         # like, as named sections. No-op for CLI renderers (store-only on
@@ -459,11 +459,11 @@ class LLMCaller:
         self.last_call = None
         started = time.monotonic()
         try:
-            response = self.provider.call(
+            response = target.provider.call(
                 messages=request_messages,
                 system=system,
-                model=self.cfg.model,
-                capabilities=self.cfg.capabilities,
+                model=target.model,
+                capabilities=caps,
                 on_chunk=on_chunk,
                 on_thinking=on_thinking,
                 on_tool_call=on_tool_call,
@@ -542,9 +542,8 @@ class LLMCaller:
                 # falls through to the normal failure path below.
                 # 서버가 한도를 말하지 않으면 모델의 창 — 한도는 창 하나(v10.185.0).
                 actual, limit = overflow_amounts
-                window = self.cfg.capabilities.context_window
-                target = int((limit or window) * self.ctx.compaction_ratio)
-                if self.ctx.force_fit(target, actual_tokens=actual):
+                fit = int((limit or caps.context_window) * self.ctx.compaction_ratio)
+                if self.ctx.force_fit(fit, actual_tokens=actual):
                     self.overflow_retries += 1
                     render_status(
                         "running",
@@ -567,7 +566,7 @@ class LLMCaller:
             self._leave_out = {}
             self._retry_steps = []
             _debug_log(
-                f"LLM call failed: model={self.cfg.model} iter={self.state.turn} skill={self.cfg.kind.skill_name} error={e}"
+                f"LLM call failed: model={target.model} iter={self.state.turn} skill={self.cfg.kind.skill_name} error={e}"
             )
             # 사람에게 보이는 줄의 연결 오류는 한 줄 분류로 (v10.126.0) — urllib3 객체
             # repr(``<…HTTPConnection object at 0x…>``)를 화면에 내지 않는다. 원문은
@@ -578,7 +577,7 @@ class LLMCaller:
             shown = f"{type(e).__name__}: {kind[0]}" if kind else str(e)
             render_step(
                 "error",
-                f"LLM call failed (model={self.cfg.model}, iter={self.state.turn}): "
+                f"LLM call failed (model={target.model}, iter={self.state.turn}): "
                 f"{shown}",
                 self.state.turn,
             )
@@ -610,7 +609,8 @@ class LLMCaller:
             }
             steps = [(fresh, IMAGE_RETRY_STATUS)] if fresh else []
         elif _video.is_video_rejection(e):
-            reason = _video.REJECTED.format(message=_video.server_message(e))
+            said = without_key(_video.server_message(e), e.response)
+            reason = _video.REJECTED.format(message=said)
             new_v = {r.sha256 for r in new if r.kind == "video"}
             earlier = {
                 r.sha256: reason
@@ -719,7 +719,7 @@ class LLMCaller:
         # 실제 capabilities + ``thinking=False`` 면 공급자가 지원 모델에 끔을 싣고
         # (OpenAI ``enable_thinking: false``, Anthropic 은 ``thinking`` 블록 없음),
         # 미지원 모델엔 종전대로 아무것도 안 싣는다(``thinking_switch``).
-        caps = self.cfg.capabilities
+        target = self.cfg.target
         # 요약기도 그림을 본다 (v10.77.0) — 압축이 내보내는 구간의 그림을
         # ContextManager 가 요약 입력에 붙인다(못 본다고 알려진 모델은 안 붙임).
         # 공급자 경계 ``media.expand`` 가 다른 요청처럼 조각으로 펼친다.
@@ -732,7 +732,10 @@ class LLMCaller:
         # 결과). 본 호출과 같은 ``stream_with_reconnect`` 경로·같은 무진전 노브를
         # 탄다. 요약 글은 화면에 그리지 않는다 — 콜백은 no-op, 결과는 응답에서.
         response = self._side_call(
-            summarisation_prompt, messages, summary_max_output_tokens(caps)
+            target,
+            summarisation_prompt,
+            messages,
+            summary_max_output_tokens(target.capabilities),
         )
         return self._summary_text(response)
 
@@ -773,7 +776,9 @@ class LLMCaller:
         for ref in refs:
             if ref.description or ref.sha256 in self._describe_failed:
                 continue
-            if binding is None or not binding_sees_kind(binding, ref.kind):
+            # 매체마다 한 번 읽는다 — 보는지 물은 그 모델이 설명한다 (``+pt.37``)
+            target = binding.target if binding is not None else None
+            if target is None or not target_sees_kind(target, ref.kind):
                 continue  # 못 보는 종류는 설명하지 않는다 (결정 17)
             if ref.sha256 in written:
                 continue
@@ -784,6 +789,7 @@ class LLMCaller:
             result, text, usage = "failed", "", None
             try:
                 response = self._side_call(
+                    target,
                     "",
                     _media.describe_request(ref),
                     DESCRIBE_MAX_OUTPUT_TOKENS,
@@ -819,23 +825,23 @@ class LLMCaller:
 
     def _side_call(
         self,
+        target: ModelTarget,
         system: str,
         messages: list[dict],
         max_tokens: int,
         *,
         interrupt_check=None,
     ):
-        """옆 호출 하나 — 본 호출이 아닌 짧은 요청(전사 모양 요약, 매체 설명). 사고는 끄고(명시), 출력은
+        """옆 호출 하나(``target`` 으로) — 본 호출이 아닌 짧은 요청(전사 모양 요약, 매체 설명). 사고는 끄고(명시), 출력은
         ``max_tokens`` 까지, 도구·문법 없음, 스트리밍(콜백은 버린다 — 글은 응답에서). 세션의 샘플링·무진전
         노브는 본 호출과 같다. 재시도 대기 중인 뺌(`_leave_out`)도 같이 얹는다.
 
         ``interrupt_check``: 사람의 정지를 볼지 — 요약은 보지 않고(종전 그대로), 설명은 본다."""
-        caps = self.cfg.capabilities
-        return self.provider.call(
+        return target.provider.call(
             messages=_media.with_marks(messages, "blocked", self._leave_out),
             system=system,
-            model=self.cfg.model,
-            capabilities=caps,
+            model=target.model,
+            capabilities=target.capabilities,
             on_chunk=_discard_chunk,
             interrupt_check=interrupt_check,
             settings=CallSettings(
@@ -860,17 +866,17 @@ class LLMCaller:
         템플릿이 그 값을 접두에 그리는지는 실측 대상, DESIGN §8.11), ``max_tokens``,
         문법 없음, 화면 콜백 없음.
         """
-        caps = self.cfg.capabilities
+        target = self.cfg.target
         system, shared = self._request_head()
-        return self.provider.call(
+        return target.provider.call(
             messages=_media.with_marks(messages, "blocked", self._leave_out),
             system=system,
-            model=self.cfg.model,
-            capabilities=caps,
+            model=target.model,
+            capabilities=target.capabilities,
             on_chunk=_discard_chunk,
             settings=CallSettings(
                 thinking=False,
-                max_output_tokens=summary_max_output_tokens(caps),
+                max_output_tokens=summary_max_output_tokens(target.capabilities),
                 **shared,
             ),
         )

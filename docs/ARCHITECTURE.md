@@ -98,7 +98,7 @@ agent_cli/
 ├── ctrl_c.py                `run` 의 Ctrl+C — 한 번은 main 의 런만, 2초 안에 두 번은 전부(main + 모든 에이전트), 주입 시계
 ├── terminate.py             SIGTERM 을 받으면 정상 정리 경로로 — 표시·정리 기한(`TEARDOWN_BUDGET_S`)·정리 뒤 신호 15 로 죽기
 ├── verbose.py               `--verbose` 기록기 — 모든 루프의 LLM 호출을 `<session>/verbose.jsonl` 에
-├── default_models.json      패키지 기본 모델 정의 (서버와 무관한 바닥 — 서버의 models.json 칸이 그 위에 덮인다)
+├── default_models.json      패키지 기본 모델 정의 (배포본은 비어 있다; 서버와 무관한 바닥 — 서버의 models.json 칸이 그 위에 덮인다)
 ├── default_web_sources.json 기본 정보원 목록 (`web_sources.py` 가 읽는다)
 ├── loop/                    루프 엔진 — `AgentLoop` 와 협력자들, 루프 종류 (docs/loop-kinds/DESIGN.md)
 │   ├── __init__.py          패키지 표식(docstring) — 재수출하지 않는다, 서브모듈을 직접 import
@@ -146,12 +146,13 @@ agent_cli/
 ├── providers/               LLM 프로바이더 어댑터
 │   ├── __init__.py          프로바이더 self-register 와 `create_provider` 팩토리
 │   ├── base.py              `LLMProvider` 프로토콜, `LLMResponse`·`TokenUsage`·`CallSettings`, 샘플링·사고 스위치
-│   ├── binding.py           `ModelBinding` — 세션이 지금 쓰는 모델 하나(이름·능력·방언·예산)
+│   ├── binding.py           `ModelBinding` — 세션이 지금 쓰는 모델 하나(`ModelTarget`: 서버·키·모델·능력)와 방언, 고를 수 있는 것(시작 모델·방에서 더한 모델)
 │   ├── capabilities.py      `ModelCapabilities` 조회(models.json > 런타임 탐지 > 기본값), vision·문법 프로브
 │   ├── credentials.py       `Credentials` — API 키 + 추가 헤더, 요청 헤더를 만드는 유일한 곳·`extra_headers` 검증
 │   ├── http.py              HTTP 재시도·SSE 스트림 읽기·재접속·연결 오류 분류
+│   ├── room_model.py        방에서 모델 더하기(web `POST /api/models`) — 주소·키·모델 확인과 능력 탐지 → `ModelTarget`, 저장하지 않는다
 │   ├── runaway.py           스트리밍 경로의 내용 무관 폭주 감지기 `RunawayDetector`
-│   ├── openai.py            `OpenAIProvider` — `/v1/chat/completions` 호환 서버(vLLM·LM Studio·omlx)
+│   ├── openai.py            `OpenAIProvider` — `/v1/chat/completions` 호환 서버(vLLM·LM Studio·omlx). 출력 상한의 키는 `capabilities.output_limit_key`(OpenAI 자신의 서버만 `max_completion_tokens`)
 │   └── anthropic.py         `AnthropicProvider` — Anthropic Messages API
 ├── context/                 컨텍스트·세션 영속화 (docs/context-compaction/DESIGN.md)
 │   ├── __init__.py          `ContextManager`·`is_context_overflow` 재수출
@@ -353,6 +354,7 @@ agent_cli/
             ├── workspace.js     📁 워크스페이스 파일 서랍(다운로드·업로드)
             ├── theme.js         🎨 테마 메뉴
             ├── knobs_client.js  노브 클라이언트(`api/knobs`)
+            ├── add_model.js     🤖 팝업의 모델 더하기 폼(`api/models`)
             ├── knob_chips.js    서버 노브 표에서 칩 렌더
             ├── knob_popup.js    노브 칩 팝업 토글
             ├── mcp.js           🔌 MCP 상태 칩(읽기 전용)
@@ -1110,7 +1112,7 @@ OpenAIProvider 하나로 OpenAI·vLLM·LM Studio·omlx 를 `--base-url` 만 바�
 
 각 프로바이더 모듈이 import 될 때 `register_provider` 로 스스로 등록한다. 내장 목록은 `_BUILTIN_MODULES`(openai·anthropic).
 `create_provider(name, base_url, credentials)` 가 이름으로 클래스를 찾고, 프로바이더 클래스는 능력 프로브 전송을 `capability_transport` 로 소유한다.
-키는 `main._resolve_provider` 에서 `Credentials` 로 감싸여 provider·`ModelBinding.credentials`·능력 프로브·`model_check`(/models) 로 하나로 흐르고,
+키는 `main._resolve_provider` 에서 `Credentials` 로 감싸여 provider·`ModelBinding.credentials`·능력 프로브·`model_check`(/models) 로 하나로 흐르고(방에서 더한 모델의 키는 `room_model.connect` 가 감싸 그 `ModelTarget` 에만 둔다),
 요청 헤더(OpenAI `Authorization: Bearer` / Anthropic `anthropic-version` + `x-api-key`, 그 뒤에 config 의 켜진 `extra_headers`)는 모든 자리가 `Credentials.headers(provider)` 로 만든다. `Content-Type` 은 POST 하는 쪽이 붙인다.
 `extra_headers` 검증(`validate_extra_headers` — 이름 token·줄바꿈/NUL·하니스 소유 이름·켜진 이름 중복)은 이 모듈 하나이고 보드 admin 도 이것을 부른다. 위반은 `ExtraHeaderError`(이름만, 값 없음) → `_resolve_provider` 가 종료 코드 2.
 

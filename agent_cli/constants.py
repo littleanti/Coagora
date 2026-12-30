@@ -14,19 +14,22 @@ SHELL_COMMAND_TIMEOUT = 30
 #   - LLM_API_TIMEOUT (non-streaming, read=1200s): the post() reads the whole
 #     body, so the read timeout is the full-generation idle bound — generous so
 #     a slow cold 27B isn't killed mid-generation.
-#   - LLM_STREAM_TIMEOUT (streaming, read=30s): the post() only reads the
-#     response HEADERS, so 30s bounds the header wait (a broken server that
-#     never responds fails fast + retries, instead of the old ~20min hang) AND
-#     interrupt during the header wait. After post() returns, the provider
-#     RESETS the socket read timeout to patient (LLM_READ_TIMEOUT) so body reads
-#     don't inherit the 30s — the poll-loop idle detector owns body stalls. (A
+#   - LLM_STREAM_TIMEOUT (streaming, read=120s): the post() only reads the
+#     response HEADERS, so 120s bounds the header wait (a broken server that
+#     never responds is retried, instead of the old ~20min hang). Not shorter
+#     (30s until +pt.37): Ollama and llama.cpp send the headers with the first
+#     token and may serve one request at a time, so a second turn waits for its
+#     place; cut off early it lines up at the end again and starves. A stop does
+#     not wait for it (``providers.http._stoppable``). After post() returns, the
+#     provider RESETS the socket read timeout to patient (LLM_READ_TIMEOUT) so
+#     body reads don't inherit the 120s — the poll-loop idle detector owns body stalls. (A
 #     single socket timeout can't be both short-for-header and patient-for-body;
 #     the reset is how we get both. Empirically verified; best-effort with a
 #     fallback to the configured read timeout if the urllib3 socket is
 #     unreachable.)
 LLM_CONNECT_TIMEOUT = 30
 LLM_READ_TIMEOUT = 1200
-LLM_STREAM_READ_TIMEOUT = 30
+LLM_STREAM_READ_TIMEOUT = 120
 LLM_API_TIMEOUT = (LLM_CONNECT_TIMEOUT, LLM_READ_TIMEOUT)
 LLM_STREAM_TIMEOUT = (LLM_CONNECT_TIMEOUT, LLM_STREAM_READ_TIMEOUT)
 # Streaming idle/stall handling (poll-loop on the patient body socket):

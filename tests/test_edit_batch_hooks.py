@@ -74,7 +74,7 @@ class _FakeHookRunner:
 
 def _bridge(runner=None) -> ToolBridge:
     cfg = make_config(hook_runner=runner)
-    return ToolBridge(cfg, LoopState(), ctx=None, provider=None)
+    return ToolBridge(cfg, LoopState(), ctx=None)
 
 
 def _two_edits(lines):

@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from agent_cli.command_table import IMAGES_NOT_TAKEN
+from tests.binding_support import set_capabilities
 from tests.browser import test_image_attach as _ia
 
 _png_bytes, _wait = _ia._png_bytes, _ia._wait
@@ -44,7 +45,7 @@ def main_pump(stack, ws, monkeypatch, tmp_path):
     reg = AgentRegistry(tmp_path / "agents", runtime={"model": "m"}, runner=runner)
     stack.server.agent_registry = reg
     caps = ModelCapabilities(32768, 4096, True, supports_vision=True)
-    stack.server.binding.capabilities = caps
+    set_capabilities(stack.server.binding, caps)
     spec = SimpleNamespace(
         binding=None,
         max_turns=0,

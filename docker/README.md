@@ -13,8 +13,9 @@ address (`UI: http://localhost:8080/?token=...`) in two browser windows, one of 
 people. Then send these messages:
 
 1. First window: `Fix the failing tests`. This turn takes about a minute.
-2. Second window, while the first turn runs: `Which modules use average_price?`. The answer comes after about 10
-   seconds, and the first turn goes on.
+2. Second window, while the first turn runs: press **Join** on that turn and send `Which modules use average_price?`. The
+   answer appears inside the first turn after 10 to 25 seconds, and that turn goes on. Without *Join* the question gets a
+   turn of its own, which runs beside the first one.
 3. Second window, after the answer: `Add type hints to every function in shop/cart.py`. The first turn changes the same
    file. The script times its write so that the two meet: the tool refuses the write, because the file has changed since
    this turn read it, and the turn makes its change again on the new version. If the first turn has already made its last
@@ -31,10 +32,17 @@ link; read **Security** below first. It holds for the demo too: only the model i
 All it needs is the address of an OpenAI-compatible model server (oMLX, vLLM, LM Studio, Ollama, llama.cpp, ...).
 
 ```bash
-docker run --rm -it -p 127.0.0.1:8080:8080 --add-host host.docker.internal:host-gateway \
+docker run --rm -p 127.0.0.1:8080:8080 --add-host host.docker.internal:host-gateway \
   -e AGENT_CLI_BASE_URL=http://localhost:8000/v1 \
   ghcr.io/littleanti/coagora
 ```
+
+With a key, put the settings into a file, one `NAME=value` in a line and without quotes, and write `--env-file coagora.env`
+instead of `-e ...`: the key then stays out of your shell's history. [The main README](../README.md#2-use-your-own-model)
+has the addresses of common services.
+
+You can also type the address, the key, and the model into a running room, the demo too: press the model chip 🤖 at the top
+and fill in **Add an OpenAI-compatible model**. This lasts as long as the room; nothing is written to a file.
 
 Open the printed address in two browser windows, one of them private, and pick two nicknames. The room starts with a
 small sample project; its `TRY.md` says what to ask.
@@ -48,7 +56,7 @@ server that listens only on `127.0.0.1`. Docker Desktop (Windows, macOS) can.
 | `-e AGENT_CLI_BASE_URL=...` | the server's address, usually ending in `/v1`. `localhost` means the computer that runs Docker |
 | `-e AGENT_CLI_API_KEY=...` | the server's key, if it needs one |
 | `-e AGENT_CLI_MODEL=...` | the model's name. Not needed if the server has one model; with several, the start lists them |
-| `-v "$PWD":/workspace` | work on your own folder instead of the sample. On Linux, also `--user $(id -u):$(id -g)` |
+| `-v "${PWD}:/workspace"` | work on your own folder instead of the sample. On Linux, also `--user $(id -u):$(id -g)`; in Git Bash on Windows, put `MSYS_NO_PATHCONV=1` before `docker` |
 | `-e GIT_AUTHOR_NAME=... -e GIT_AUTHOR_EMAIL=... -e GIT_COMMITTER_NAME=... -e GIT_COMMITTER_EMAIL=...` | who makes the commits in the room. Without them, and without `user.name` and `user.email` in the repository's own configuration, it is `Coagora room` |
 | `-p 8080:8080` | let others on a trusted network join: send them the link with this computer's IP address |
 
@@ -62,7 +70,7 @@ settings above, and win over them:
 ```
 
 The start guesses the *dialect*, the form in which a model writes tool calls, from the model's name: `glm_argkey` for
-GLM, `xml_fc` for Qwen Coder, otherwise `json_fc`. If the room shows format errors, try another one;
+GLM, `xml_fc` for Qwen3-Coder, otherwise `json_fc`. If the room shows format errors, try another one;
 `native_fc` uses the server's own function calling.
 
 OpenAI and Anthropic work too. Give a key, a model name, and these settings:

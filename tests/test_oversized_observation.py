@@ -52,7 +52,7 @@ def _loop(cap: int, tools: list[str] | None = None) -> AgentLoop:
     loop._state = LoopState()
     loop.ctx = None  # seam reads self.ctx.session_dir if self.ctx else None
     # C1 PR-2: 도구 seam 은 ToolBridge 소유 — cap 은 브리지에 직접 단다.
-    loop._tools = ToolBridge(loop._config, loop._state, ctx=None, provider=None)
+    loop._tools = ToolBridge(loop._config, loop._state, ctx=None)
     loop._tools._oversized_cap = cap
     return loop
 
@@ -377,7 +377,6 @@ def _bridge(window):
         ),
         LoopState(),
         ctx=None,
-        provider=None,
     )
 
 

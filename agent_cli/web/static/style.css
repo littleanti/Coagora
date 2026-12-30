@@ -301,7 +301,7 @@ header {
 .knob-pop label.knob-check { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
 .knob-pop input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 .knob-pop input[type="range"] { width: 84px; height: 3px; cursor: pointer; accent-color: var(--accent); }
-.knob-pop input[type="number"], .knob-pop input[type="text"] {
+.knob-pop input[type="number"], .knob-pop input[type="text"], .knob-pop input[type="password"] {
   width: 44px; font-size: 11px; padding: 1px 4px;
   background: var(--surface); color: var(--text);
   border: 1px solid var(--border); border-radius: 4px;
@@ -312,6 +312,21 @@ header {
 .knob-pop input:disabled, .knob-pop select:disabled { opacity: 0.4; cursor: not-allowed; }
 /* 설명 줄(서버의 note·묶음 note) — 팝업 폭 전체를 차지하는 마지막 줄 */
 .knob-note { flex-basis: 100%; grid-column: 1 / -1; color: var(--text-2); font-size: 11px; line-height: 1.5; }
+/* 🤖 팝업 아래의 폼 — 모델을 이 방에 더한다 (+pt.37) */
+.add-model {
+  flex-basis: 100%; min-width: min(300px, 78vw);
+  display: grid; grid-template-columns: auto 1fr; gap: 6px 8px; align-items: center;
+  border-top: 1px solid var(--border); padding-top: 8px;
+}
+.add-model b, .add-model button, .add-model .knob-note { grid-column: 1 / -1; }
+.knob-pop .add-model input { width: 100%; padding: 3px 6px; box-sizing: border-box; }
+.add-model button {
+  justify-self: start; font-size: 12px; cursor: pointer; padding: 3px 10px;
+  background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+}
+.add-model button:disabled { opacity: 0.6; cursor: progress; }
+.add-model .knob-note { overflow-wrap: anywhere; }
+.add-model .knob-note:empty { display: none; }
 /* 묶음 팝업(⏳ 한도 × 시도, 🧠 사고 × 노력) — 한 줄 flex 로는 6칸이 헤더를 넘치므로
    3열 그리드로 멤버 입력을 라벨 정렬하고, 설명 줄을 아래 폭 전체에 둔다 (v8.60.0). */
 /* ``:not([hidden])`` 필수 — 그냥 ``display:grid`` 로 쓰면 hidden 속성을 이겨

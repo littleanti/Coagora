@@ -160,7 +160,6 @@ class AgentLoop:
         # 유형별 일관성: 사용자 요청은 어디로 오든 `complete` 과 짝이다.
         self.user_requests = list(start.user_requests)
         self._opening = start.opening
-        self.provider = binding.provider  # 엔드포인트 객체는 세션 수명 — 모델만 바뀐다
         self.ctx = ctx
 
         # Derived wiring (finalized below, then frozen into LoopConfig)
@@ -287,11 +286,9 @@ class AgentLoop:
         self._prompt = SystemPromptSvc(self._config, ctx)
         # C1 PR-3: LLM 콜은 LLMCaller 소유(overflow_retries 포함) — 위임/
         # property 가 기존 표면 유지.
-        self._llm = LLMCaller(
-            self._config, self._state, ctx, self.provider, self._prompt
-        )
-        # C1 PR-2: 도구 호출 브리지 — cfg/state/ctx/provider 명시 주입.
-        self._tools = ToolBridge(self._config, self._state, ctx, self.provider)
+        self._llm = LLMCaller(self._config, self._state, ctx, self._prompt)
+        # C1 PR-2: 도구 호출 브리지 — cfg/state/ctx 명시 주입.
+        self._tools = ToolBridge(self._config, self._state, ctx)
 
         # Observability — per-turn record. Disabled when no session
         # (headless / subagent) or when user opted out.

@@ -14,6 +14,8 @@ import time
 
 import pytest
 
+from tests.binding_support import set_capabilities
+
 
 def _wait(cond, timeout=8.0, step=0.05):
     deadline = time.time() + timeout
@@ -204,8 +206,8 @@ class TestLockedAndGrouped:
         "미지원" — 숨기지 않는다(사실을 말한다)."""
         from agent_cli.providers.capabilities import ModelCapabilities
 
-        stack.binding.capabilities = ModelCapabilities(
-            32768, 4096, False, supports_grammar=None
+        set_capabilities(
+            stack.binding, ModelCapabilities(32768, 4096, False, supports_grammar=None)
         )
         _open(page, stack, "thinking")
         assert page.locator("#knob-thinking").is_disabled()

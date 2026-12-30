@@ -194,3 +194,20 @@ class TestInteractiveGate:
 
         monkeypatch.setattr("sys.stdin", _Pipe())
         assert model_check.is_interactive() is False
+
+
+@pytest.mark.parametrize(
+    "listed, model, there",
+    [
+        ("models/gemini-3.1-flash-lite", "gemini-3.1-flash-lite", True),
+        ("qwen3:latest", "qwen3", True),
+        ("qwen3:8b", "qwen3", False),
+        ("models/gemini-3.1-flash-lite", "flash-lite", False),
+        ("models/", "", False),
+    ],
+)
+def test_a_name_that_the_server_lists_in_a_longer_form(listed, model, there):
+    """``+pt.37``: 서버가 받는 짧은 이름을 "없는 모델" 로 막지 않는다."""
+    from agent_cli.model_check import ModelListing
+
+    assert ModelListing((listed,), True).has(model) is there

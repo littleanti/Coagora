@@ -299,27 +299,32 @@ def _grammar_locked(s: KnobSession) -> str | None:
 
 
 def _model_info(s: KnobSession) -> dict:
-    caps = _caps(s)
+    target = s.binding.target
+    caps = target.capabilities
     return {
         "dialect": s.binding.dialect.name,
         "context_window": caps.context_window if caps is not None else None,
+        # 방에서 더한 모델은 재시작이 모른다 — 다음 부팅의 ``--model`` 이 될 값(status.json)은 시작 모델이다
+        **({"restart_value": s.binding.home.model} if target.label else {}),
     }
 
 
 def _model_options(s: KnobSession) -> list[str]:
-    """models.json 에 등록되고 이 세션의 방언으로 풀리는 모델들 — `binding.switch`
-    가 받는 것과 같은 규칙(`resolve_dialect` 가 `--dialect` 강제를 안다)."""
+    """고를 수 있는 모델 — 시작 모델, models.json 에 등록되고 이 세션의 방언으로 풀리는
+    모델들, 방에서 더한 모델들. `binding.switch` 가 받는 것과 같은 규칙(`resolve_dialect`
+    가 `--dialect` 강제를 안다)."""
     from agent_cli.config import model_names
     from agent_cli.dialects import resolve_dialect
 
-    out = []
+    home = s.binding.home.model
+    out = [home]
     for name in model_names():
         try:
-            if resolve_dialect(name).name == s.binding.dialect.name:
+            if name != home and resolve_dialect(name).name == s.binding.dialect.name:
                 out.append(name)
         except KeyError:  # 방언 바인딩 없는 모델 — switch 도 거부한다
             continue
-    return out
+    return out + list(s.binding.added)
 
 
 def _grammar_badge(s: KnobSession) -> str:
@@ -496,7 +501,7 @@ def _model_set(s: KnobSession, v: str) -> str:
     error = s.binding.switch(v)
     if error:
         raise ValueError(error)
-    return s.binding.model
+    return s.binding.choice
 
 
 KNOBS: tuple[Knob, ...] = (
@@ -509,12 +514,13 @@ KNOBS: tuple[Knob, ...] = (
         help=(
             "Model ID (default: the server's default_model in config.json). "
             "Mid-session switches apply from the next LLM call; the model must be "
-            "in the server's models.json entries and bound to this session's dialect."
+            "in the server's models.json entries and bound to this session's dialect, "
+            "or added in the room (web)."
         ),
         kind=Text(),
         default=None,
         owner="binding",
-        get=lambda s: s.binding.model,
+        get=lambda s: s.binding.choice,
         set=_model_set,
         ui=KnobUI(icon="🤖", control="options"),
         badge=lambda s: s.binding.model,

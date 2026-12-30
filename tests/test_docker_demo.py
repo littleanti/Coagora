@@ -143,6 +143,24 @@ def test_the_three_messages_repair_the_sample_and_meet_at_the_file(room):
     assert "if count else 0" in cart and "items: list[Item]" in cart
 
 
+def test_a_question_that_joins_the_repair_is_answered_first(room):
+    demo = room.demo
+    fix = room.ask("u-1", demo.FIX)
+    fix.step()
+    fix.ledger.add_request("u-3", "Ben", demo.WHERE)
+    assert fix.step().startswith("./shop/cart.py:")
+    answer = fix.call()
+    assert (answer["action"], answer["answers"]) == ("complete", ["u-3"])
+    assert "2 modules" in answer["result"]
+    fix.room.talk.append({"role": "assistant", "content": fix.said})
+
+    fix.ledger = Ledger()  # the question is closed, and the repair goes on
+    fix.ledger.add_request("u-1", "Anna", demo.FIX)
+    assert fix.call()["action"] == "read_file"
+    fix.run()
+    assert "All 4 tests pass" in fix.finish()
+
+
 def test_a_stopped_repair_goes_on_with_the_next_request(room):
     stopped = room.ask("u-1", room.demo.FIX)
     for _ in range(3):
@@ -261,6 +279,34 @@ class TestServer:
         assert "not a language model" in message
 
 
+def test_the_room_learns_what_localhost_means(modules, monkeypatch, tmp_path):
+    """The address that a person types in the room gets the same change as ``AGENT_CLI_BASE_URL``."""
+    from agent_cli.providers.room_model import LOCALHOST_ENV, _address
+
+    start = modules.start
+    monkeypatch.setattr(start, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(start.os, "execvp", lambda name, line: None)
+    monkeypatch.setattr(start, "models_of", lambda address, key: ["m"])
+    monkeypatch.setenv(LOCALHOST_ENV, "")  # so that the test leaves nothing behind
+    monkeypatch.delenv(LOCALHOST_ENV)
+    for name in ("AGENT_CLI_PROVIDER", "AGENT_CLI_MODEL"):
+        monkeypatch.setenv(name, "")
+    typed = "http://localhost:8000/v1"
+    monkeypatch.setenv("AGENT_CLI_BASE_URL", typed)
+    start.main([])
+    assert _address(typed) == start.seen_from_container(typed)
+    assert start.HOST_NAME in _address(typed)
+
+
+def test_without_an_address_the_message_leads_to_the_demo(modules, monkeypatch):
+    monkeypatch.delenv("AGENT_CLI_BASE_URL", raising=False)
+    monkeypatch.setenv("AGENT_CLI_LOCALHOST_AS", "")
+    with pytest.raises(modules.start.CannotStart) as why:
+        modules.start.main([])
+    said = str(why.value)
+    assert "start with --demo" in said and "add your model in the room" in said
+
+
 def test_the_image_option(modules, monkeypatch, tmp_path, capsys):
     start, demo = modules.start, modules.demo
     began, became = [], []
@@ -276,6 +322,7 @@ def test_the_image_option(modules, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(start, "WORKSPACE", tmp_path)
     monkeypatch.setattr(start.os, "execvp", lambda name, line: became.append(line))
     monkeypatch.setenv("AGENT_CLI_BASE_URL", "http://real.example/v1")
+    monkeypatch.setenv("AGENT_CLI_LOCALHOST_AS", "")
     try:
         start.main(["--demo", "--concurrency-contract", "serial", "--model", "real"])
         (line,) = became
