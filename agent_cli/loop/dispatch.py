@@ -17,6 +17,7 @@ from agent_cli.hooks.events import PRE_WAIT
 from agent_cli.loop.kind import Caller
 from agent_cli.loop.ledger import (
     early_answer_note,
+    says_no_time,
     several_requests,
     wrong_closer_hint,
 )
@@ -1556,13 +1557,18 @@ class TurnDispatcher:
             if self.cfg.kind.ports.mailbox.wake_sources(self.cfg.origin_turn)
             else ""
         )
-        how = (
-            "Close each one when it is ready: `complete` again with `answers` for the "
-            "items it covers."
-            if several_requests(requests)
-            else "Close them in that order — by action first, then `complete` again "
-            "with `answers` for the items it covers."
-        )
+        if says_no_time(requests):
+            how = "Close each one: `complete` again with `answers` for the items it covers."
+        elif several_requests(requests):
+            how = (
+                "Close each one when it is ready: `complete` again with `answers` for "
+                "the items it covers."
+            )
+        else:
+            how = (
+                "Close them in that order — by action first, then `complete` again "
+                "with `answers` for the items it covers."
+            )
         return self._intervene(
             llm_text,
             (

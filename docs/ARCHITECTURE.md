@@ -77,7 +77,7 @@ agent_cli/
 ├── token_estimator.py       토큰 추정(chars/4)과 `utf8_len` — import 없는 잎
 ├── instance_file.py         세션별 `web.json`·`status.json` 쓰기·읽기·지우기 — 서버와 렌더러가 같이 쓴다(`fsio` 만 import)
 ├── concurrency_metrics.py   동시성 계측 `--concurrency-metrics` — 프로세스 전역 `<session>/concurrency.jsonl` 기록(`emit`), main 앞 말의 단계 `turn` 줄, 계측 시계 `now_ms`(`fsio` 만 import)
-├── early_answers.py         먼저 한 답(`web --early-answers`)을 켰는지 — 프로세스 전역 스위치 하나(import 없는 잎)
+├── early_answers.py         먼저 한 답(`web --early-answers`)을 켰는지, 언제 답하라고 말하는지 — 프로세스 전역 스위치 하나(import 없는 잎)
 ├── main_input.py            main 앞 사람의 입력 `MainInput` — 창구의 main 상자에 봉투로 넣기·보이기·취소·런(병렬이면 턴)을 열 것 기다리기·턴 닫기
 ├── turns.py                 턴 장부 `TurnRegistry` — 창구의 턴 칸 위에 `t-N` id·동시 턴 상한, 다음 턴 열기·닫기·목록 (PORT_DESIGN F7)
 ├── item_ids.py              열린 항목 id `<접두>-<토큰>` 의 할당·해석 — 접두가 닫는 법을 말한다 (docs/ledger/DESIGN.md)
@@ -701,6 +701,7 @@ provider.call() → 예외
     나가고, 되돌림(`_nag_open_items`) 대신 무엇이 닫혔고 무엇이 남았는지 적은 성공 관찰이 붙고, 예산을 쓰지 않고 런이 이어진다
     (`TurnDispatcher._go_on_after_early_answer`). 같은 응답의 뒤의 호출도 돈다 — `_answer_and_go_on` 이 응답을 앞의 호출·답·뒤의 호출로
     나눠 저마다 자기 기록을 남긴다. 스위치는 `early_answers`(web `--early-answers`)이고, 끄면 두 갈래 모두 하나일 때의 길로 간다.
+    `plain` 은 동작은 켠 것과 같고 글만 다르다 — 사람의 요청이 하나라도 열려 있으면 언제 답하라는 말이 없다(`says_no_time`).
   - 병렬 턴의 요청은 마지막 레코드가 다른 턴의 assistant 일 수 있다 — 그때 꼬리는 user 메시지로 따로 붙는다
     (`ContextManager.get_messages`).
 - **관측**: 압축마다 `TurnRecorder.record_compaction` 이 turns.jsonl 에 `event: "compaction"` 줄을 쓴다 (§7.7).

@@ -212,6 +212,21 @@ class TestSeveralRequestsSamples:
         )
         assert "Still open: [u-5]." in texts["early_answer_note"]
 
+    def test_a_plain_room(self, inv):
+        """`--early-answers plain` 의 글 셋 — 표본을 지은 뒤 스위치는 제자리다."""
+        from agent_cli import early_answers
+        from agent_cli.tools import TOOLS
+
+        texts = {r["id"]: r["text"] for r in inv["dialects"]["json_fc"]["runtime"]}
+        one, several = texts["open_items_plain"], texts["open_items_several_plain"]
+        assert one.startswith("## Open Items — close each one\n")
+        assert several.startswith("## Open Items — close each one; the run goes on")
+        assert '`complete` with only its id in `answers` ("u-5", "u-7")' in several
+        said = texts["complete_description_plain"]
+        assert said.startswith("Call this tool to answer. ")
+        assert said != TOOLS["complete"].description
+        assert early_answers.enabled() and not early_answers.plain()
+
 
 class TestTurnBlockSamples:
     """꼬리 `## Your turn` 의 네 꼴이 inventory 에 표본으로 실린다 — 표기 가드가 거기까지 보게."""

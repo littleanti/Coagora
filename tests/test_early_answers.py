@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +35,11 @@ LOOK = _call("read_file", path="nope.txt")
 @pytest.fixture
 def off(monkeypatch):
     monkeypatch.setattr(early_answers, "_on", False)
+
+
+@pytest.fixture
+def plain(monkeypatch):
+    monkeypatch.setattr(early_answers, "_advice", False)
 
 
 def _items(text: str) -> str:
@@ -68,8 +75,76 @@ NEW = """\
      `result` is your whole answer: the answer first; when it rests on work you did, end with a `Checked:` line and a `Not checked:` line
   The run stays open until every item is closed."""
 
+#: NEW 에서 언제 답하라는 말만 뺀 것
+PLAIN = """\
+## Open Items — close each one; the run goes on with the rest
+  2. by `complete` (one call per answer)
+     [u-1] (ann) "words of u-1"
+     [u-2] (ann) "words of u-2"
+     → to answer one of these: `complete` with only its id in `answers` ("u-1", "u-2"). It is delivered at once and the run goes on with the rest
+     `result` is your whole answer: the answer first; when it rests on work you did, end with a `Checked:` line and a `Not checked:` line
+  The run stays open until every item is closed."""
+PLAIN_ONE = """\
+## Open Items — close each one
+  2. by `complete`
+     [u-1] (ann) "words of u-1"
+     → `complete`, listing in `answers` the ids it covers ("u-1")
+     `result` is your whole answer: the answer first; when it rests on work you did, end with a `Checked:` line and a `Not checked:` line
+  The run stays open until every item is closed."""
+#: 언제 답하라는 말 — `plain` 의 글에는 하나도 없다
+TIMING = re.compile(
+    r"\blast\b|as soon as|\bnow\b|before any|when it is ready|for the end|\bthen\b"
+    r"|in th(is|at) order|task is done|ends the turn"
+)
+
+
+def _governed(tmp_path) -> dict[str, str]:
+    """스위치가 정하는 글 전부를 네 자리에서 — 요청 하나, 둘, 먼저 한 답 뒤, 되돌림. ``finals`` 아래에서 부른다."""
+    lp = _loop(tmp_path, requests=[_req(1, "A"), _req(2, "B", "bob")], debts=[_REPLY])
+    ledger = lp._state.ledger
+    out = {"tool": TOOLS["complete"].description}
+    out["one"] = _ledger("u-1").block(can_wait=True)
+    out["two"] = ledger.block(can_wait=True)
+    out["reminder_two"] = _complete(lp, result="hm", answers=[])[1]
+    out["early_answer"] = _complete(lp, result="B done", answers=["u-2"])[1]
+    out["after_early_answer"] = ledger.block(can_wait=True)
+    out["reminder_one"] = _complete(lp, result="hm", answers=[])[1]
+    return out
+
+
+class TestPrompts:
+    #: 215be1f7(`plain` 이 생기기 전)에서 `_governed` 가 낸 글
+    BEFORE = json.loads(
+        (
+            Path(__file__).parent / "fixtures" / "early_answers_before_plain.json"
+        ).read_text(encoding="utf-8")
+    )
+
+    @pytest.mark.parametrize("mode", ["on", "off"])
+    def test_on_and_off_read_as_before_plain(self, tmp_path, finals, monkeypatch, mode):
+        monkeypatch.setattr(early_answers, "_on", mode == "on")
+        assert _governed(tmp_path) == self.BEFORE[mode]
+
+    def test_plain_never_says_when(self, tmp_path, finals, plain):
+        for name, text in _governed(tmp_path).items():
+            head = text.partition("`result` is your final")[
+                0
+            ]  # 도구 설명의 공통 부분은 뺀다
+            assert not TIMING.search(head), (name, TIMING.search(head))
+        before = self.BEFORE["on"]
+        assert all(TIMING.search(t) for n, t in before.items() if n != "early_answer")
+
 
 class TestText:
+    def test_plain(self, plain):
+        assert _ledger("u-1", "u-2").block() == PLAIN
+        assert _ledger("u-1").block() == PLAIN_ONE
+
+    def test_plain_without_a_request_of_a_person_reads_as_before(self, monkeypatch):
+        on = _ledger("n-1", "n-2").block(can_wait=True)
+        monkeypatch.setattr(early_answers, "_advice", False)
+        assert _ledger("n-1", "n-2").block(can_wait=True) == on and LAST_STEP in on
+
     def test_two_requests(self):
         assert _ledger("u-1", "u-2").block() == NEW
 
@@ -99,6 +174,16 @@ class TestText:
         before = "Call this tool when the task is done — always the last call. "
         assert off.startswith(before + "`result` is your final answer")
         assert on.partition("`result` is")[2] == off.partition("`result` is")[2] != ""
+
+    def test_the_tool_in_a_plain_room(self, monkeypatch):
+        on = TOOLS["complete"].description
+        monkeypatch.setattr(early_answers, "_advice", False)
+        said, _, rest = TOOLS["complete"].description.partition("`result` is")
+        assert said == (
+            "Call this tool to answer. While `## Open Items` lists several user requests "
+            "(`u-…`), answer each with its own `complete`; the run goes on with the rest. "
+        )
+        assert rest == on.partition("`result` is")[2]
 
 
 # ── 한 번의 `complete` ─────────────────────────────────────────
@@ -162,6 +247,15 @@ class TestOneComplete:
         lp._state.ledger.add_request("n-2", "mail", "job #1 finished")
         _out, obs = _complete(lp, result="A done", answers=["u-1"])
         assert "1 item is still open" in obs and "in that order" in obs
+
+    def test_plain_works_as_on(self, tmp_path, finals, plain):
+        lp = _loop(tmp_path, requests=[_req(1, "A"), _req(2, "B")])
+        out, obs = _complete(lp, result="B done", answers=["u-2"])
+        assert out is None and finals == ["B done"] and NOTE in obs
+        assert lp._state.ledger.budget == NAG_BUDGET
+        _out, obs = _complete(lp, result="hm", answers=[])
+        assert "Close each one: `complete` again with `answers`" in obs
+        assert f"({NAG_BUDGET - 1} more reminders" in obs
 
     def test_off_reminds_as_before(self, tmp_path, finals, off):
         lp = _loop(tmp_path, requests=[_req(1, "A"), _req(2, "B")])
@@ -264,6 +358,21 @@ class TestInARoom:
         got = _two(room, how, _bobs_answer, empty, _complete_all("A done"))
         assert f"({NAG_BUDGET - 1} more reminders" in got.seen[-1].last
         assert [c for c, _ in got.finals] == ["in x.py", "hm", "A done"]
+
+    @both
+    def test_plain_goes_on_and_says_no_time(self, room, how, plain):
+        got = _two(room, how, _bobs_answer_then_a_look, LOOK, _complete_all("A done"))
+        assert got.finals == [("in x.py", [got.bob]), ("A done", [got.ann])]
+        _alone, two, after, _again = [q.last for q in got.seen]
+        assert f'with only its id in `answers` ("{got.ann}", "{got.bob}")' in two
+        assert f"your answer to [{got.bob}] {NOTE} Still open: [{got.ann}]." in str(
+            got.history
+        )
+        assert "reminder" not in after
+        for q in got.seen:
+            assert SEND_NOW not in q.text() and LAST_STEP not in q.text()
+            items = _items(q.last).partition("until every item is closed.")[0]
+            assert not TIMING.search(items)
 
     @both
     def test_off_is_the_old_room(self, room, how, off):

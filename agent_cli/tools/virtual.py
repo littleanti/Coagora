@@ -39,6 +39,11 @@ class CompleteTool(Tool):
         "while `## Open Items` lists several user requests (`u-…`), answer each with "
         "its own `complete` as soon as you have that answer, and go on with the rest. "
     )
+    #: `_WHEN_EARLY` 에서 언제 부르라는 말만 뺀 것 (`--early-answers plain`)
+    _WHEN_PLAIN = (
+        "Call this tool to answer. While `## Open Items` lists several user requests "
+        "(`u-…`), answer each with its own `complete`; the run goes on with the rest. "
+    )
     _WHAT = (
         "`result` is your final answer for the person who asked you here, or for the "
         "caller that ran you inline (a skill or a harness job); what you wrote "
@@ -58,6 +63,8 @@ class CompleteTool(Tool):
 
     @property
     def description(self) -> str:
+        if early_answers.plain():
+            return self._WHEN_PLAIN + self._WHAT
         when = self._WHEN_EARLY if early_answers.enabled() else self._WHEN
         return when + self._WHAT
 

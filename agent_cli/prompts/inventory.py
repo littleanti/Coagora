@@ -875,6 +875,41 @@ def _several_requests_samples() -> list[tuple[str, str, str]]:
     ]
 
 
+def _plain_samples() -> list[tuple[str, str, str]]:
+    """What the same run reads with web --early-answers plain, where the texts differ."""
+    from agent_cli import early_answers
+    from agent_cli.loop.ledger import Ledger
+    from agent_cli.tools import TOOLS
+
+    one, several = Ledger(), Ledger()
+    for ledger in (one, several):
+        ledger.add_request("u-5", "amy", "rename the parser module")
+    several.add_request("u-7", "bob", "in which file is Parser defined?")
+    on, advice = early_answers.enabled(), not early_answers.plain()
+    early_answers.set_enabled(True, advice=False)
+    try:
+        when = "with --early-answers plain"
+        return [
+            (
+                "open_items_plain",
+                f"The tail while one request of a person is open, {when}",
+                one.block(can_wait=True),
+            ),
+            (
+                "open_items_several_plain",
+                f"The tail while two or more requests of people are open, {when}",
+                several.block(can_wait=True),
+            ),
+            (
+                "complete_description_plain",
+                f"The description of `complete` {when}",
+                TOOLS["complete"].description,
+            ),
+        ]
+    finally:
+        early_answers.set_enabled(on, advice=advice)
+
+
 def _runtime_texts(dialect) -> list[dict]:
     """Texts the harness injects mid-run. Hand-kept: add an entry when a new
     model-facing text is introduced outside the system prompt."""
@@ -915,6 +950,7 @@ def _runtime_texts(dialect) -> list[dict]:
         ("tail_boundary", "Separates the tail block from the message", TAIL_BOUNDARY),
         *_turn_block_samples(),
         *_several_requests_samples(),
+        *_plain_samples(),
         ("compaction_notice", "First turn after a compaction", COMPACTION_NOTICE),
         (
             "restart_notice",

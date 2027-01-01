@@ -12,6 +12,8 @@ can each ask, watch, and stop the agent. [한국어 안내](README.ko.md)
   file changes in order and refuses a write that is based on an outdated copy.
 - **Stay in control together.** Everybody sees every step, anybody can stop any turn, and the card shows who did.
 
+Joining is the default of `agent-cli web`. The Docker image starts with own turns, where you can press **Join** instead.
+
 ![A Coagora room: B's question joins A's turn and is answered there while the turn goes on](docs/images/coagora-room.png)
 
 *Excerpts of a room: (1) the invitation link and the people, (2) A's turn, which B's question joined and which answers it,
@@ -117,9 +119,9 @@ What to know about models:
 - **Cost.** With a paid service, every step of every turn sends the conversation again. Set a spending limit first. The
   free tier of Google AI Studio is enough for the three messages, but Google may
   [use what you send](https://ai.google.dev/gemini-api/docs/pricing) to improve its products: keep it to the sample.
-- **What we tested.** The paper's measurements used oMLX. This image we also ran with Google AI Studio
-  (`gemini-3.1-flash-lite`, all conditions of the table below) and with Ollama. For OpenAI and OpenRouter we followed
-  their documentation and did not test with a live account.
+- **What we tested.** The paper's main study (280 runs) used DeepSeek V4.1 Flash through OpenRouter, pinned to one provider;
+  its first two studies used oMLX. This image we also ran with Google AI Studio (`gemini-3.1-flash-lite`, all conditions of
+  the table below) and with Ollama. For OpenAI we followed the documentation and did not test with a live account.
 
 All settings, and how to let others on your network join, are in [docker/README.md](docker/README.md).
 
@@ -191,8 +193,8 @@ computer. Open it to others only on a network that you trust.
 - [docs/REFERENCE.md](docs/REFERENCE.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): every command and option, and the
   structure of the code (Korean)
 
-Coagora is a fork of [dujeonglee/agent-cli](https://github.com/dujeonglee/agent-cli). From it come the agent, its tools, and
-a shared room with a queue. Coagora adds early answers, simultaneous turns with the choice to join, the gate for conflicting
-changes, and a card and a stop button for each turn. Versions are `<agent-cli version>+pt.<N>`.
+Coagora is a fork of [dujeonglee/agent-cli](https://github.com/dujeonglee/agent-cli). From it come the agent, its tools,
+and a shared room whose messages join the one running turn. Coagora adds early answers, simultaneous turns with the choice
+to join, the gate for conflicting changes, and a card and a stop button per turn. Versions are `<agent-cli version>+pt.<N>`.
 
 Apache License 2.0: [LICENSE](LICENSE), [NOTICE](NOTICE).

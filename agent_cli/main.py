@@ -428,18 +428,18 @@ def _apply_lock_scope(scope: str) -> None:
 
 
 def _apply_early_answers(value: str) -> None:
-    """``--early-answers on|off`` 를 프로세스에 한 번 정한다(`agent_cli.early_answers`) — 모르는 값은 종료 코드 2."""
+    """``--early-answers on|off|plain`` 을 프로세스에 한 번 정한다(`agent_cli.early_answers`) — 모르는 값은 종료 코드 2."""
     from agent_cli import early_answers
 
-    if value not in ("on", "off"):
+    if value not in ("on", "off", "plain"):
         console.print(
-            f"unknown --early-answers value {value!r} (expected: on | off)",
+            f"unknown --early-answers value {value!r} (expected: on | off | plain)",
             style=C["error"],
             markup=False,
             highlight=False,
         )
         raise typer.Exit(2)
-    early_answers.set_enabled(value == "on")
+    early_answers.set_enabled(value != "off", advice=value != "plain")
 
 
 #: ``web --concurrency-contract`` 의 값 — main 이 여러 사람의 요청을 받는 법(docs/parallel-turns/PORT_DESIGN.md F7)
@@ -517,7 +517,7 @@ def _record_room(server, pump, binding) -> None:
         lock_scope=effect_lock.get_scope(),
         max_concurrent_turns=pump.max_concurrent if parallel else 1,
         turn_scoping=parallel and pump.deps.main.turn_scoping,
-        early_answers=early_answers.enabled(),
+        early_answers="plain" if early_answers.plain() else early_answers.enabled(),
         dialect=binding.dialect.name,
         model_entry=caps_to_entry(binding.capabilities),
     )
@@ -1292,7 +1292,8 @@ _CONCURRENCY_CONTRACT_OPTION = typer.Option(
     "serial",
     "--concurrency-contract",
     help="How main takes requests from several people: serial | reject | "
-    "parallel. 'serial' runs one turn at a time and queues the rest; 'parallel' "
+    "parallel. 'serial' runs one turn at a time: a message sent during a turn waits "
+    "in the queue until that turn's next step and joins it there; 'parallel' "
     "runs one turn per person at once, up to --max-concurrent-turns, and a "
     "person's next words wait for their own turn; 'reject' is serial without the "
     "queue: a message sent while main is busy gets a 409 and must be sent again "
@@ -1316,11 +1317,12 @@ _TURN_SCOPING_OPTION = typer.Option(
 _EARLY_ANSWERS_OPTION = typer.Option(
     "on",
     "--early-answers",
-    help="on | off. With 'on', a run that holds several people's requests is told to "
+    help="on | off | plain. With 'on', a run that holds several people's requests is told to "
     "answer each one as soon as it has that answer and to go on with the rest, and "
     "such an answer does not count as an attempt to finish. 'off' leaves out that "
-    "text and that rule (a baseline for measurements). Applies to every "
-    "--concurrency-contract. Fixed at startup.",
+    "text and that rule (a baseline for measurements). 'plain' keeps the rule but "
+    "says nothing about when to answer (for comparison, not for daily use). Applies "
+    "to every --concurrency-contract. Fixed at startup.",
 )
 _CONCURRENCY_METRICS_OPTION = typer.Option(
     False,

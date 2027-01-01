@@ -192,15 +192,22 @@ class TestLockScopeOption:
             r = self._invoke(tmp_path, monkeypatch, *web, flag, *args)
             assert r.exit_code == 7, r.output
             assert early_answers.enabled() is on
-        early_answers.set_enabled(False)
+            assert early_answers.plain() is False
+        r = self._invoke(tmp_path, monkeypatch, *web, flag, "plain")
+        assert r.exit_code == 7, r.output
+        assert early_answers.enabled() and early_answers.plain()
         # 주지 않으면 on — 앞선 값이 남지 않는다
+        assert self._invoke(tmp_path, monkeypatch, *web).exit_code == 7
+        assert early_answers.enabled() and not early_answers.plain()
+        early_answers.set_enabled(False)
         assert self._invoke(tmp_path, monkeypatch, *web).exit_code == 7
         assert early_answers.enabled() is True
         for bad in ("yes", "OFF", ""):
             r = self._invoke(tmp_path, monkeypatch, *web, flag, bad)
             assert r.exit_code == 2, r.output
-            assert f"unknown --early-answers value {bad!r} (expected: on | off)" in (
-                " ".join(r.output.split())
+            assert (
+                f"unknown --early-answers value {bad!r} (expected: on | off | plain)"
+                in (" ".join(r.output.split()))
             )
             assert early_answers.enabled() is True
         # `run` 에는 없다 — 기본(켬)이다

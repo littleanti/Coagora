@@ -38,6 +38,9 @@ _HEAD = "## Open Items — close them in this order; `complete` is always the la
 _HEAD_SEVERAL = (
     "## Open Items — close each one when it is ready; the run goes on with the rest"
 )
+#: 같은 두 머리에서 언제 답하라는 말만 뺀 것 (`--early-answers plain`, `says_no_time`)
+_HEAD_PLAIN = "## Open Items — close each one"
+_HEAD_SEVERAL_PLAIN = "## Open Items — close each one; the run goes on with the rest"
 _TAIL = "  The run stays open until every item is closed."
 #: wait 가 있는 루프에만 (v10.67.1) — 열린 항목을 보며 `complete` 를 고민하는 바로
 #: 그 자리에 대안을 둔다. 도구 설명은 프롬프트 머리에 있어 그 순간 읽히지 않는다
@@ -123,13 +126,28 @@ def several_requests(requests: list[dict]) -> bool:
     return several and early_answers.enabled()
 
 
-def complete_line(ids: list[str], *, several: bool = False) -> str:
+def says_no_time(requests: list[dict]) -> bool:
+    """언제 답하라는 말을 모두 빼는가 (`--early-answers plain`) — 사람의 요청이 하나라도 열린 동안. 메일과 빚만 남은 런의
+    글은 그대로다."""
+    return early_answers.plain() and any(
+        is_person_request(r.get("id")) for r in requests
+    )
+
+
+def complete_line(
+    ids: list[str], *, several: bool = False, no_time: bool = False
+) -> str:
     """``complete`` 절의 마지막 줄 — **문장**이지 호출 모양이 아니다 (§11.6).
 
     방언마다 호출이 생긴 모양이 다르다(native_fc 는 서버 함수 호출, 텍스트
     문법이 없다). 꼬리에 ``complete(result=…)`` 같은 텍스트 호출을 그리면 그
     모양을 산문으로 베껴 쓰는 길을 연다 — 도구 이름과 id 만 말한다."""
     quoted = ", ".join(f'"{i}"' for i in ids)
+    if several and no_time:
+        return (
+            "     → to answer one of these: `complete` with only its id in `answers` "
+            f"({quoted}). It is delivered at once and the run goes on with the rest"
+        )
     if several:
         return (
             "     → you already have the answer to one of these? Send it now, before "
@@ -137,7 +155,8 @@ def complete_line(ids: list[str], *, several: bool = False) -> str:
             f"({quoted}). It is delivered at once and the run goes on with the "
             "rest; do not keep a finished answer for the end"
         )
-    return f"     → then `complete`, listing in `answers` the ids it covers ({quoted})"
+    then = "" if no_time else "then "
+    return f"     → {then}`complete`, listing in `answers` the ids it covers ({quoted})"
 
 
 def early_answer_note(answered: list[dict], still_open: list[dict]) -> str:
@@ -425,6 +444,7 @@ class Ledger:
         마지막이 아니다 — 답이 선 요청마다 하나씩이다."""
         out: list[str] = []
         several = several_requests(requests)
+        no_time = says_no_time(requests)
         if debts:
             out.append("  1. by action")
             out += [_debt_line(d) for d in debts]
@@ -432,11 +452,15 @@ class Ledger:
             out.append(f"  2. {_AWAITED_HEAD}")
             out += [_awaited_line(r) for r in awaited]
         if requests:
-            when = "one call per answer" if several else "last"
-            out.append(f"  {3 if awaited else 2}. by `complete` ({when})")
+            when = " (one call per answer)" if several else "" if no_time else " (last)"
+            out.append(f"  {3 if awaited else 2}. by `complete`{when}")
             out += [_request_line(r) for r in requests]
             out.append(
-                complete_line([str(r.get("id")) for r in requests], several=several)
+                complete_line(
+                    [str(r.get("id")) for r in requests],
+                    several=several,
+                    no_time=no_time,
+                )
             )
             out.append(RESULT_SHAPE_LINE)
         return "\n".join(out)
@@ -452,7 +476,11 @@ class Ledger:
             return ""
         tail = f"{_TAIL}\n{_TAIL_WAIT}" if can_wait else _TAIL
         lines = self.items_lines(self.requests, debts, awaited)
-        head = _HEAD_SEVERAL if several_requests(self.requests) else _HEAD
+        several = several_requests(self.requests)
+        if says_no_time(self.requests):
+            head = _HEAD_SEVERAL_PLAIN if several else _HEAD_PLAIN
+        else:
+            head = _HEAD_SEVERAL if several else _HEAD
         return f"{head}\n{lines}\n{tail}"
 
     def awaited_for_notice(self, awaited: list[dict]) -> str:

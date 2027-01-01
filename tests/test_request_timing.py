@@ -403,6 +403,7 @@ class TestRoomRow:
         [
             ((), ("serial", "off", 1, False, True)),
             (("--early-answers", "off"), ("serial", "off", 1, False, False)),
+            (("--early-answers", "plain"), ("serial", "off", 1, False, "plain")),
             (
                 ("--concurrency-contract", "reject"),
                 ("reject", "off", 1, False, True),

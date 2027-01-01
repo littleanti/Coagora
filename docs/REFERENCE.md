@@ -592,7 +592,7 @@ main 과 상주 에이전트는 같은 작업공간에서 동시에 돕니다. `
 - `mono_ms` 는 그 단계의 때이고 줄은 그 뒤에 씁니다 — **파일의 줄 순서가 단계의 순서와 다를 수 있으니 `mono_ms` 로 정렬해
   읽으세요.**
 - **`room` 줄**: `web` 방이 열릴 때 한 줄 — `version`, `contract`, `lock_scope`, `max_concurrent_turns`, `turn_scoping`,
-  `early_answers`(`--early-answers`, 참·거짓),
+  `early_answers`(`--early-answers` — `on` 은 `true`, `off` 는 `false`, `plain` 은 글자 `"plain"`, `+pt.40`),
   `dialect`(대화 형식), `model_entry`(방이 아는 모델의 능력 — 문맥 창·출력 한도·사고·문법·비전, `models.json` 의 모양. [`request_fields`](#요청에-더-싣는-필드-pt39) 가 있으면 그 값까지 — 공급자를 고정했다는 증거입니다). 준 옵션이 아니라
   실제로 선 방의 값입니다. 모델 이름과 서버 주소는 없습니다. 재개한 방은 같은 파일에 이어 쓰고 `room` 줄로 시작합니다 — `mono_ms` 와 번호는 한 `room` 줄부터 다음
   `room` 줄까지에서만 견주세요.
@@ -1125,10 +1125,10 @@ agent-cli 인스턴스 하나를 단일 세션으로 브라우저 UI 에 노출.
 | `--allowed-host NAME` | **`Host` 로 받을 이름을 더한다**(반복 가능, v10.189.0). IP 주소·`localhost`·이 컴퓨터의 이름(과 그 `.local` 꼴)은 언제나 받는다 — 그 밖의 이름은 403. 브라우저가 방을 부르는 이름(예: 게이트웨이의 이름)을 적는다. 아래 "요청 출처" | (없음) |
 | `--lock-scope` | **부수효과 락** — `run` 과 같다(`off`·`conflict`·`workspace`, 시작할 때 고정, 모르는 값은 종료 코드 `2`). 주지 않으면 `--concurrency-contract parallel` 에서는 `conflict` 다(준 값이 이긴다). 설명은 "부수효과 락 (`--lock-scope`)" 절 | `off` (parallel 이면 `conflict`) |
 | `--concurrency-metrics` | **동시성 계측** — `run` 과 같다(세션 폴더의 `concurrency.jsonl` — 락 요청 한 줄씩, 말의 단계 한 줄씩, 거절된 말과 방의 계약도). 설명은 "동시성 계측 (`--concurrency-metrics`)" 절 | 끔 |
-| `--concurrency-contract` | **여러 사람의 요청을 받는 법** (`+pt.15`) — `serial`(한 번에 한 턴, 나머지는 대기열) · `reject`(직렬에서 대기열을 뺀 것 — 바쁠 때 온 말은 `409`; 재서 견주는 기준선, `+pt.19`) · `parallel`(사람마다 턴 하나씩 함께, `--max-concurrent-turns` 까지). 시작할 때 고정. 모르는 값은 `unknown concurrency contract '<값>' (expected: serial \| reject \| parallel)` 과 종료 코드 `2`(다른 옵션보다 먼저 본다). 설명은 "바쁘면 받지 않는 방"·"여러 사람이 동시에" 절. `run` 에는 없다 | `serial` |
+| `--concurrency-contract` | **여러 사람의 요청을 받는 법** (`+pt.15`) — `serial`(한 번에 한 턴 — 도는 동안 온 말은 대기열에 있다가 그 턴의 다음 단계에서 그 턴에 들어간다) · `reject`(직렬에서 대기열을 뺀 것 — 바쁠 때 온 말은 `409`; 재서 견주는 기준선, `+pt.19`) · `parallel`(사람마다 턴 하나씩 함께, `--max-concurrent-turns` 까지). 시작할 때 고정. 모르는 값은 `unknown concurrency contract '<값>' (expected: serial \| reject \| parallel)` 과 종료 코드 `2`(다른 옵션보다 먼저 본다). 설명은 "바쁘면 받지 않는 방"·"여러 사람이 동시에" 절. `run` 에는 없다 | `serial` |
 | `--max-concurrent-turns` | **함께 도는 턴의 상한** (`+pt.15`) — `--concurrency-contract parallel` 에서만 쓴다. 1 보다 작으면 `--max-concurrent-turns must be at least 1, got <N>` 과 종료 코드 `2`. `serial`·`reject` 에서는 무시한다(값을 보지 않는다). `run` 에는 없다 | `4` |
 | `--turn-scoping` / `--no-turn-scoping` | **턴 안내** (`+pt.18`) — `--concurrency-contract parallel` 에서, 턴의 모델 호출마다 이 턴이 누구의 어느 요청에 답하는지 꼬리의 `## Your turn` 으로 알린다. 안내이지 보장이 아니다. `serial`·`reject` 에서는 아무 일도 하지 않는다. `run` 에는 없다. 설명은 "여러 사람이 동시에" | 켬 |
-| `--early-answers` | **먼저 한 답** (`+pt.36`) — `on` 이면 여러 요청을 든 런에게 답이 선 요청에 먼저 답하고 나머지를 이어서 하라고 말하고, 그 답을 끝내려던 것으로 세지 않는다. `off` 는 그 글과 규칙을 모두 뺀다(측정용 기준선). 모든 `--concurrency-contract` 에 같다. 시작할 때 고정. 모르는 값은 `unknown --early-answers value '<값>' (expected: on \| off)` 과 종료 코드 `2`. 방의 값은 `concurrency.jsonl` 의 `room` 줄에 남는다. `run` 에는 없다(언제나 켬). 설명은 "답이 선 요청에 먼저 답합니다" | `on` |
+| `--early-answers` | **먼저 한 답** (`+pt.36`) — `on` 이면 여러 요청을 든 런에게 답이 선 요청에 먼저 답하고 나머지를 이어서 하라고 말하고, 그 답을 끝내려던 것으로 세지 않는다. `off` 는 그 글과 규칙을 모두 뺀다(측정용 기준선). `plain`(`+pt.40`)은 규칙은 그대로 두고 언제 답하라는 말만 뺀다(견주기 위한 것이지 평소에 쓸 것이 아니다). 모든 `--concurrency-contract` 에 같다. 시작할 때 고정. 모르는 값은 `unknown --early-answers value '<값>' (expected: on \| off \| plain)` 과 종료 코드 `2`. 방의 값은 `concurrency.jsonl` 의 `room` 줄에 남는다. `run` 에는 없다(언제나 켬). 설명은 "답이 선 요청에 먼저 답합니다" | `on` |
 | `--title` | **방 제목** (v10.71.0) — 헤더 첫 줄(제목만의 줄 — 칩·노브·아이콘은 그 아래 줄, v10.74.1)과 브라우저 탭(`<제목> · agent-cli`), 배너 `Title:` 줄, `web.json` 의 `title`. 세션 메타에 남아 `--resume` 이 지킨다. agent-board 는 글의 topic 을 spawn 마다 넘기므로 보드에서 고친 제목은 다음 재시작에 들어온다. 없으면 제목 줄 없이 탭은 `agent-cli` | (없음) |
 | `--endpoint NAME` | 쓸 모델 서버 이름 (v10.144.0; env `AGENT_CLI_ENDPOINT`) — `run` 과 같은 순서로 고르고 세션에 기록한다. 배너 `Server:` 줄, 머리 줄의 서버 칩, `web.json` 의 `endpoint`. 방이 뜬 뒤에는 바뀌지 않는다(다른 서버는 보드에서 복제). agent-board 는 글에 기록된 서버를 spawn 마다 넘긴다 | 세션 기록 → config `endpoint` |
 
@@ -1830,6 +1830,7 @@ LLM이 작업을 완료했을 때 호출하는 가상 도구입니다. `result` 
 - **먼저 한 답**: 그런 `complete` 는 곧바로 모두에게 나가고 그 번호만 닫습니다. 끝내려던 것으로 세지 않으므로 되돌림도 되돌림 예산도 쓰지 않습니다. 다음 호출은 `your answer to [u-7] is delivered and closed — do not repeat it in a later answer. Still open: [u-5]. Go on with what is left.` 를 읽습니다. 닫은 것이 없는 `complete`(이미 답한 번호, 빈 `answers`)와 사람의 요청은 다 닫고 회신·메일만 남긴 `complete` 는 종전대로 되돌립니다.
 - **같은 응답의 뒤의 호출도 돕니다**: 런이 이어지기 때문입니다. 기록에는 앞의 호출·답·뒤의 호출이 따로 온 응답처럼 남습니다. 앞의 호출이 실패해 미뤄진 `complete` 는 종전대로 뒤의 호출과 함께 실행되지 않습니다.
 - 모델에게 주는 안내이지 보장이 아닙니다. `--early-answers off` 이면 이 글과 규칙이 모두 빠집니다(측정에서 견주기 위한 것입니다).
+- `--early-answers plain`(`+pt.40`)은 규칙은 `on` 과 같고 모델에게 언제 답하라는 말만 하지 않습니다 — 사람의 요청이 열린 동안의 꼬리·되돌림과 `complete` 의 설명에서 "지금"·"마지막" 이 모두 빠지고, 무엇이 열려 있고 어떻게 닫는지만 남습니다. 견주기 위한 것이지 평소에 쓸 것이 아닙니다. 언제 답하라는 말의 몫만 보려면 `on` 과 견주세요 — `off` 와는 규칙 말고 글도 다릅니다(`off` 에는 "언제나 마지막" 이 있고, `plain` 에는 답마다 `complete` 를 하나씩 하라는 말이 있습니다). 세 값에서 모두 같은 글이 셋 있습니다: 형식 규칙("When the task is done, end with a `complete` …"), 가장 새 도구 결과 끝의 "(If nothing remains to do, call `complete`.)", 사람의 말이 와 있어 거절된 `wait` 의 "Answer the user now with `complete`"(그 말만 왔으면 "Answer now with `complete`").
 
 **미답이 남으면 런이 끝나지 않습니다 (v9.17.0)**. `answers` 가 일부만 가리키면 최종 답변은 **그대로 즉시** 나가고(붙잡지 않습니다 — 답은 이미 렌더되고 기록됩니다), 루프는 닫히지 않은 채 남은 요청을 가리켜 계속 일합니다. 주장된 요청은 회계에서 지워져 다음 턴 꼬리에서 사라집니다. 독촉은 **요청당 한 번**입니다 — 그래도 남으면 최종 답변 말미에 `⏳ … were not answered` 각주로 닫습니다. `answers` 를 아예 안 밝힌 경우는 무엇이 남았는지 알 수 없어 독촉하지 않고 `📋 … is undeclared` 로 적습니다.
 

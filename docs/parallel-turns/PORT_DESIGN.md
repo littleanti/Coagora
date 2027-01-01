@@ -679,12 +679,16 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
   - 같은 응답의 뒤의 호출은 돌린다. 런이 이어지므로 버릴 까닭이 없다. 관찰의 순서를 지키려고 응답 하나를 기록 셋(앞의 호출·답·뒤의 호출)으로 나눈다.
   - 끄는 스위치 `--early-answers off` 는 측정용이다. 꼬리·도구 설명·되돌림 셋을 함께 되돌려 모델의 입력이 `+pt.35` 와 바이트까지 같다. 도구 설명을 모든 루프가
     나눠 쓰므로 프로세스 전역이다. 켰는지는 `room` 줄의 `early_answers` 에 남는다.
+  - `--early-answers plain` (`+pt.40`) 도 측정용이다: 동작은 `on` 그대로 두고 언제 답하라는 말만 뺀다. 요청이 하나일 때의 "`complete` 는 언제나 마지막" 도
+    뺀다 — 그것도 언제 답하라는 말이다. 그 말의 몫만 가르는 비교는 `on` 과 `plain` 이다. `plain` 과 `off` 의 차이는 동작만이 아니다 — `plain` 에는 "언제나
+    마지막" 이 없고 "답마다 `complete` 를 하나씩" 이 있다. `room` 줄에는 글자 `"plain"` 으로 남는다. 아래 "반대로 당기는 글" 은 세 값에서 모두 같다.
 - **실제 모델 (한 번)**: 같은 모델·직렬 방에서 뒤에 온 질문을 읽고 17초 뒤에 그 번호만 닫는 `complete` 로 답했고, 먼저 온 일은 이어서 끝나 테스트를 통과했다.
   글을 정하는 데 쓴 확인이지 측정값이 아니다.
 - **알려진 것 — 반대로 당기는 글이 남아 있다**: ① 모든 방언의 규칙 "When the task is done, end with a `complete` call carrying your final answer" 와 그 형식의
   되돌림("To finish, call `complete`…"). ② 관찰 끝의 `(If nothing remains to do, call `complete`.)`(`context/manager.py`). ③ 회복 안내의 "Call `complete` only if the
   task itself is finished"(`recovery/primitives.py`). ④ 상주 에이전트의 "`complete` … only ends your run"(`prompts/system_prompt.py`) — 에이전트의 런에는
-  사람의 요청이 둘 이상 드는 일이 드물다. 모두 요청이 하나인 런에서도 읽는 글이라 그대로 두었다.
+  사람의 요청이 둘 이상 드는 일이 드물다. 모두 요청이 하나인 런에서도 읽는 글이라 그대로 두었다. 거꾸로 지금 답하라고 하는 글도 하나 있다 — ⑤ 사람의
+  말이 와 있어 거절된 `wait` 의 "Answer the user now with `complete`"(그 말만 왔으면 "Answer now with …", `loop/wait_sentences.py`).
 - **남은 것**: 디코딩 문법을 쓰는 서버는 종결 호출을 끝에만 허용하므로 거기서는 먼저 한 답 뒤의 호출이 다음 응답에서 온다. 모델이 따르는지는 안내이지 보장이 아니다.
 - **테스트**: `tests/test_early_answers.py`, 끈 방의 글은 `tests/test_ledger_golden.py`·`tests/oracle/`.
 
@@ -795,5 +799,5 @@ main 의 락 전수(참고): `item_ids._ALLOC_LOCK`, `PostOffice.cv`, `memory._i
 | `--turn-local-context/--shared-inflight-context` | off | — | 보류 |
 | `--lock-scope {conflict\|workspace\|off}` | None → parallel 이면 conflict, 아니면 off | 잘못된 값이면 exit 2 | F2(run·web, 기본 off), F3.1 에서 기본 conflict |
 | `--turn-metrics/--no-turn-metrics` | off | — | F3(`--concurrency-metrics`, D8) |
-| `--early-answers {on\|off}` (연구 분기에 없음) | on | 모르는 값이면 exit 2 | F14 |
+| `--early-answers {on\|off\|plain}` (연구 분기에 없음) | on | 모르는 값이면 exit 2 | F14 |
 | `--spectators` / `--view-token` | off / None | 보기 토큰이 `--token` 과 같거나 영문·숫자·`. _ ~ -` 밖의 글자가 있으면 exit 2. `--view-token` 은 `--spectators` 를 겸한다 | F11 |
